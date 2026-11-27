@@ -154,7 +154,9 @@ the package writes a manifest with a relative `library_path`.
   diagnose the D3D8/9 blank-image path; #30 bounds that logging. Hotfix #31
   instruments Mesa's X11 WSI present path, and #32 restores the CPU/SHM WSI
   default lost during a source-tree reorganisation. D3D10/11 render; D3D8/9
-  still present a blank image. D3D12 needs vkd3d-proton, not DXVK.
+  still present a blank image. Hotfix #33 disables DXVK 3.x feature spoofing
+  for DXVK 1.10.3 so D3D9 sees the real driver feature set, matching the
+  original wrapper. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 

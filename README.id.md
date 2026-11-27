@@ -157,7 +157,9 @@ paket menulis manifest dengan `library_path` relatif.
   `QueuePresentKHR`/`AcquireNextImageKHR`; #30 membatasi logging itu. Hotfix #31
   menginstrumentasi jalur present X11 WSI Mesa, dan #32 mengembalikan default
   WSI CPU/SHM yang hilang saat reorganisasi source tree. D3D10/11 berhasil;
-  D3D8/9 masih blank. D3D12 butuh vkd3d-proton, bukan DXVK.
+  D3D8/9 masih blank. Hotfix #33 mematikan spoofing fitur DXVK 3.x untuk
+  DXVK 1.10.3 supaya D3D9 melihat feature set driver asli, seperti wrapper
+  original. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
