@@ -102,7 +102,10 @@ the package writes a manifest with a relative `library_path`.
   Android Vulkan loader still strips it, so hotfix #6 ships the tiny
   `VK_LAYER_DXVM_WSI` implicit layer. Keep `VK_LOADER_LAYERS_DISABLE=*` but add
   `VK_LOADER_LAYERS_ALLOW=VK_LAYER_DXVM_WSI`; otherwise the layer stays off and
-  DXVK 3.x never reaches the ICD. D3D12 needs vkd3d-proton, not DXVK.
+  DXVK 3.x never reaches the ICD. Hotfix #7 also forces
+  `VK_EXT_depth_clip_enable` and `depthClipEnable=true` into the enumerated
+  device extensions/features, which DXVK 3.x requires before it accepts the
+  adapter. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
