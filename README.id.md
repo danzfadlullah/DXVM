@@ -121,7 +121,8 @@ paket menulis manifest dengan `library_path` relatif.
   (`/data/user/0/com.winlator.banner/files/imagefs/usr/lib/libdxvm_wsi_layer.so`);
   hotfix #14 memindahkan manifest ke `explicit_layer.d` sebagai layer eksplisit,
   karena loader ini hanya mencocokkan `VK_INSTANCE_LAYERS` dengan layer
-  eksplisit. Pakai
+  eksplisit; hotfix #15 menghapus `disable_environment`, yang hanya boleh untuk
+  layer implisit dan membuat manifest eksplisit invalid. Pakai
   `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (bukan cuma `..._ALLOW`) bersama
   `VK_LOADER_LAYERS_DISABLE=*`. D3D12 butuh vkd3d-proton, bukan DXVK.
 
