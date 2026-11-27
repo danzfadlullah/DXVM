@@ -52,3 +52,14 @@ condenses the hotfix sequence that led to the verified build.
 With that last change, DXVK 1.10.3 renders D3D8, D3D9, D3D10 and D3D11. See
 [verification.md](verification.md). DXVK 3.x remains experimental and D3D12
 requires vkd3d-proton, not DXVK.
+
+## v0.2.0 — performance release
+
+- Removed per-frame `QueuePresentKHR` / `AcquireNextImageKHR` logging. The
+  direct WSI wrappers remain, but no longer write one log line per frame.
+- Restored Mesa's native X11 DRM WSI path as the default. The CPU/SHM fallback
+  is still available with `MESA_VK_WSI_DEBUG=sw`.
+- Downgraded the one-time `VkImageUsageFlags2CreateInfoKHR` filter message from
+  error to debug.
+
+The release is versioned with semver from this point on; `v0.1` is kept intact.

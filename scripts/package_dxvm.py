@@ -19,7 +19,7 @@ LAYER_SO = Path(os.environ.get("DXVM_LAYER_SO", REPO / "build-wsi/libdxvm_wsi_la
 HELPERS_DIR = Path(os.environ.get("DXVM_HELPERS", REPO / "vendor/helpers"))
 SYSROOT_LIB = Path(os.environ.get("DXVM_SYSROOT_LIB", "/tmp/opencode/android-sysroot/sysroot/usr/lib/aarch64-linux-android"))
 STAGE = Path(os.environ.get("DXVM_STAGE", "/tmp/dxvm-pkg"))
-OUT = Path(os.environ.get("DXVM_ASSET", REPO / "dxvm-v0.1.tzst"))
+OUT = Path(os.environ.get("DXVM_ASSET", REPO / "dxvm-v0.2.0.tzst"))
 
 HELPERS = [
     "libadrenotools.so",

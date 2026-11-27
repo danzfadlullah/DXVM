@@ -51,7 +51,7 @@ DXVM_CreateImage(VkDevice _device,
             const VkImageUsageFlags2CreateInfoKHR *usage2 =
                (const VkImageUsageFlags2CreateInfoKHR *)item;
             create_info->usage = (VkImageUsageFlags)usage2->usage;
-            WLOGE("Dropping IMAGE_USAGE_FLAGS_2_CREATE_INFO_KHR from CreateImage pNext");
+            WLOGD("Dropping IMAGE_USAGE_FLAGS_2_CREATE_INFO_KHR from CreateImage pNext");
             item = next;
             continue;
          }

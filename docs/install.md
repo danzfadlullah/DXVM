@@ -4,7 +4,7 @@
 
 ## On Winlator / Bannerlator
 
-1. Download `dxvm-v0.1.tzst` from the
+1. Download the latest `dxvm-vX.Y.Z.tzst` from the
    [Releases page](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it with the in-app Wrapper Manager, or extract `usr/` into the
    container imagefs root.

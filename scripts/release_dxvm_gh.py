@@ -6,9 +6,9 @@ from pathlib import Path
 import subprocess
 
 REPO = os.environ.get("DXVM_GH_REPO", "danzfadlullah/DXVM")
-TAG = os.environ.get("DXVM_GH_TAG", "dxvm-v0.1")
+TAG = os.environ.get("DXVM_GH_TAG", "dxvm-v0.2.0")
 ROOT = Path(__file__).resolve().parents[1]
-ASSET = Path(os.environ.get("DXVM_ASSET", ROOT / "dxvm-v0.1.tzst"))
+ASSET = Path(os.environ.get("DXVM_ASSET", ROOT / "dxvm-v0.2.0.tzst"))
 
 
 def sha256(path):
@@ -21,10 +21,13 @@ def sha256(path):
 
 def main():
     digest = sha256(ASSET)
-    notes = f"""DXVM v0.1 — hotfix release for Winlator / Bannerlator on Mali-G615 MC2.
+    notes = f"""DXVM v0.2.0 — performance release for Winlator / Bannerlator on Mali-G615 MC2.
 
-Verified with DXVK 1.10.3: D3D8, D3D9, D3D10 and D3D11 all start and render.
-DXVK 3.x remains experimental. D3D12 requires vkd3d-proton, not DXVK.
+Optimization release: removed per-frame QueuePresent/Acquire logging and
+restored Mesa's native X11 DRM WSI path (CPU/SHM remains available via
+MESA_VK_WSI_DEBUG=sw). Verified baseline v0.1 with DXVK 1.10.3: D3D8, D3D9,
+D3D10 and D3D11 all start and render. DXVK 3.x remains experimental. D3D12
+requires vkd3d-proton, not DXVK.
 
 Asset: `{ASSET.name}`
 SHA256: `{digest}`

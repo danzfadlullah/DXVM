@@ -382,10 +382,8 @@ static VkResult dxvm_vulkan_init()
    uint32_t prop_count = VK_INSTANCE_EXTENSION_COUNT;
    VkResult result;
 
-   /* The Mali ICD rejects Mesa's DRM/external-memory swapchain images.  Force
-    * the CPU/SHM WSI path unless the user explicitly overrides it. */
-   setenv("MESA_VK_WSI_DEBUG", "sw", 0);
-
+   /* Use Mesa's native X11 DRM WSI by default.  Users can still select the
+    * CPU/SHM path explicitly with MESA_VK_WSI_DEBUG=sw. */
    if (supported_instance_extensions)
       return VK_SUCCESS;
 
