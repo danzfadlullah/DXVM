@@ -1,0 +1,7 @@
+/build*/
+/dxvm-v0.1.tzst
+/out/
+*.o
+*.so
+*.a
+__pycache__/

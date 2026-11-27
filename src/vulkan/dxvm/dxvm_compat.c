@@ -1,0 +1,334 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * DXVM — DXVK 3.x compatibility shims.
+ *
+ * This file implements the Vulkan 1.3 entrypoints that DXVK 3.x requires but
+ * the Mali blob (and some PanVK builds) do not expose.  Emulated extensions
+ * are advertised in dxvm_device.c / dxvm_physical_device.c and never
+ * forwarded to the underlying ICD.
+ */
+#include "dxvm_private.h"
+#include "dxvm_entrypoints.h"
+#include "dxvm_trampolines.h"
+#include "dxvm_checks.h"
+#include "vk_alloc.h"
+#include "util/list.h"
+#include "vk_unwrappers.h"
+
+#include <string.h>
+
+static uint32_t
+dxvm_null_memory_type(struct dxvm_device *device, uint32_t type_bits)
+{
+   for (uint32_t i = 0; i < device->physical->memory_properties.memoryTypeCount; i++) {
+      if ((type_bits & (1u << i)) &&
+          (device->physical->memory_properties.memoryTypes[i].propertyFlags &
+           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+         return i;
+   }
+   return 0;
+}
+
+/* Lazily create a set of valid dummy resources.  nullDescriptor allows an
+ * application to leave a descriptor handle VK_NULL_HANDLE; the underlying
+ * Mali driver rejects that, so we swap in these resources at update time. */
+static void
+dxvm_ensure_null_descriptors(struct dxvm_device *device)
+{
+   if (device->null_descriptors_ready)
+      return;
+
+   simple_mtx_lock(&device->resource_mutex);
+   if (device->null_descriptors_ready) {
+      simple_mtx_unlock(&device->resource_mutex);
+      return;
+   }
+
+   VkBufferCreateInfo buffer_ci = {
+      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+      .size = 64,
+      .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+               VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
+               VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT,
+      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+   };
+   if (CHECK(CreateBuffer((VkDevice) device, &buffer_ci, NULL,
+                          &device->null_buffer)) == VK_SUCCESS) {
+      VkMemoryRequirements reqs;
+      CHECKV(GetBufferMemoryRequirements((VkDevice) device,
+                                         device->null_buffer, &reqs));
+      VkMemoryAllocateInfo alloc = {
+         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+         .allocationSize = reqs.size,
+         .memoryTypeIndex = dxvm_null_memory_type(device, reqs.memoryTypeBits),
+      };
+      if (CHECK(AllocateMemory((VkDevice) device, &alloc, NULL,
+                               &device->null_buffer_memory)) == VK_SUCCESS)
+         CHECK(BindBufferMemory((VkDevice) device, device->null_buffer,
+                                device->null_buffer_memory, 0));
+   }
+
+   VkImageCreateInfo image_ci = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = VK_FORMAT_R8G8B8A8_UNORM,
+      .extent = { 1, 1, 1 },
+      .mipLevels = 1,
+      .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .tiling = VK_IMAGE_TILING_LINEAR,
+      .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+               VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+   };
+   if (CHECK(CreateImage((VkDevice) device, &image_ci, NULL,
+                         &device->null_image)) == VK_SUCCESS) {
+      VkMemoryRequirements reqs;
+      CHECKV(GetImageMemoryRequirements((VkDevice) device,
+                                        device->null_image, &reqs));
+      VkMemoryAllocateInfo alloc = {
+         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+         .allocationSize = reqs.size,
+         .memoryTypeIndex = dxvm_null_memory_type(device, reqs.memoryTypeBits),
+      };
+      if (CHECK(AllocateMemory((VkDevice) device, &alloc, NULL,
+                               &device->null_image_memory)) == VK_SUCCESS) {
+         CHECK(BindImageMemory((VkDevice) device, device->null_image,
+                               device->null_image_memory, 0));
+
+         VkImageViewCreateInfo view = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = device->null_image,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D,
+            .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .subresourceRange = {
+               .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+               .levelCount = 1,
+               .layerCount = 1,
+            },
+         };
+         CHECK(CreateImageView((VkDevice) device, &view, NULL,
+                               &device->null_image_view));
+      }
+   }
+
+   VkSamplerCreateInfo sampler = {
+      .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+      .magFilter = VK_FILTER_NEAREST,
+      .minFilter = VK_FILTER_NEAREST,
+      .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+   };
+   CHECK(CreateSampler((VkDevice) device, &sampler, NULL,
+                       &device->null_sampler));
+
+   device->null_descriptors_ready = true;
+   simple_mtx_unlock(&device->resource_mutex);
+}
+
+DXVM_UpdateDescriptorSets(VkDevice device,
+                          uint32_t descriptorWriteCount,
+                          const VkWriteDescriptorSet *pDescriptorWrites,
+                          uint32_t descriptorCopyCount,
+                          const VkCopyDescriptorSet *pDescriptorCopies)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   bool need_null = false;
+   for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
+      const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+      if (w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+          w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+          w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+          w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+         for (uint32_t j = 0; j < w->descriptorCount; j++)
+            if (w->pBufferInfo && w->pBufferInfo[j].buffer == VK_NULL_HANDLE)
+               need_null = true;
+      } else if (w->pImageInfo) {
+         for (uint32_t j = 0; j < w->descriptorCount; j++)
+            if (w->pImageInfo[j].imageView == VK_NULL_HANDLE ||
+                w->pImageInfo[j].sampler == VK_NULL_HANDLE)
+               need_null = true;
+      }
+   }
+
+   VkWriteDescriptorSet *writes = (VkWriteDescriptorSet *) pDescriptorWrites;
+   if (need_null) {
+      dxvm_ensure_null_descriptors(wdev);
+      struct temporary_objects temp;
+      list_inithead(&temp.objects);
+      writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
+                          descriptorWriteCount, pDescriptorWrites);
+      for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+         VkWriteDescriptorSet *w = &writes[i];
+         if (w->pBufferInfo) {
+            VkDescriptorBufferInfo *infos = TEMP_ARRAY(
+               wdev, &temp, VkDescriptorBufferInfo, w->descriptorCount,
+               w->pBufferInfo);
+            for (uint32_t j = 0; j < w->descriptorCount; j++) {
+               if (infos[j].buffer == VK_NULL_HANDLE) {
+                  infos[j].buffer = wdev->null_buffer;
+                  infos[j].offset = 0;
+                  infos[j].range = VK_WHOLE_SIZE;
+               }
+            }
+            w->pBufferInfo = infos;
+         } else if (w->pImageInfo) {
+            VkDescriptorImageInfo *infos = TEMP_ARRAY(
+               wdev, &temp, VkDescriptorImageInfo, w->descriptorCount,
+               w->pImageInfo);
+            for (uint32_t j = 0; j < w->descriptorCount; j++) {
+               if (infos[j].sampler == VK_NULL_HANDLE)
+                  infos[j].sampler = wdev->null_sampler;
+               if (infos[j].imageView == VK_NULL_HANDLE) {
+                  infos[j].imageView = wdev->null_image_view;
+                  if (infos[j].imageLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+                     infos[j].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+               }
+            }
+            w->pImageInfo = infos;
+         }
+      }
+      CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                  writes, descriptorCopyCount,
+                                  pDescriptorCopies));
+      free_temp_objects(&temp);
+      return;
+   }
+
+   CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                               pDescriptorWrites, descriptorCopyCount,
+                               pDescriptorCopies));
+}
+
+DXVM_CreateRenderPass2(VkDevice device,
+                       const VkRenderPassCreateInfo2 *pCreateInfo,
+                       const VkAllocationCallbacks *pAllocator,
+                       VkRenderPass *pRenderPass)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+
+   VkRenderPassCreateInfo2 *ci = TEMP_OBJECT(wdev, &temp,
+                                             VkRenderPassCreateInfo2,
+                                             pCreateInfo);
+   if (ci->attachmentCount) {
+      VkAttachmentDescription2 *atts = TEMP_ARRAY(
+         wdev, &temp, VkAttachmentDescription2, ci->attachmentCount,
+         ci->pAttachments);
+      for (uint32_t i = 0; i < ci->attachmentCount; i++) {
+         atts[i].loadOp = atts[i].loadOp == VK_ATTACHMENT_LOAD_OP_NONE ?
+                          VK_ATTACHMENT_LOAD_OP_DONT_CARE : atts[i].loadOp;
+         atts[i].stencilLoadOp = atts[i].stencilLoadOp == VK_ATTACHMENT_LOAD_OP_NONE ?
+                                 VK_ATTACHMENT_LOAD_OP_DONT_CARE : atts[i].stencilLoadOp;
+         atts[i].storeOp = atts[i].storeOp == VK_ATTACHMENT_STORE_OP_NONE ?
+                           VK_ATTACHMENT_STORE_OP_DONT_CARE : atts[i].storeOp;
+         atts[i].stencilStoreOp = atts[i].stencilStoreOp == VK_ATTACHMENT_STORE_OP_NONE ?
+                                  VK_ATTACHMENT_STORE_OP_DONT_CARE : atts[i].stencilStoreOp;
+      }
+      ci->pAttachments = atts;
+   }
+
+   VkResult result = CHECK(CreateRenderPass2((VkDevice) device, ci, pAllocator,
+                                             pRenderPass));
+   free_temp_objects(&temp);
+   return result;
+}
+
+DXVM_CmdBeginRendering(VkCommandBuffer commandBuffer,
+                       const VkRenderingInfo *pRenderingInfo)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, cmd, commandBuffer);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+
+   VkRenderingInfo *info = TEMP_OBJECT(cmd->device, &temp, VkRenderingInfo,
+                                       pRenderingInfo);
+   uint32_t total = info->colorAttachmentCount + (info->pDepthAttachment ? 1 : 0) +
+                    (info->pStencilAttachment ? 1 : 0);
+   VkRenderingAttachmentInfo *atts = TEMP_ALLOC(
+      cmd->device, &temp, VkRenderingAttachmentInfo,
+      sizeof(VkRenderingAttachmentInfo) * (total ? total : 1));
+   uint32_t n = 0;
+   if (info->pColorAttachments) {
+      for (uint32_t i = 0; i < info->colorAttachmentCount; i++)
+         atts[n++] = info->pColorAttachments[i];
+      info->pColorAttachments = atts;
+   }
+   if (info->pDepthAttachment)
+      atts[n++] = *info->pDepthAttachment;
+   if (info->pStencilAttachment)
+      atts[n++] = *info->pStencilAttachment;
+   for (uint32_t i = 0; i < n; i++) {
+      atts[i].loadOp = atts[i].loadOp == VK_ATTACHMENT_LOAD_OP_NONE ?
+                       VK_ATTACHMENT_LOAD_OP_DONT_CARE : atts[i].loadOp;
+      atts[i].storeOp = atts[i].storeOp == VK_ATTACHMENT_STORE_OP_NONE ?
+                        VK_ATTACHMENT_STORE_OP_DONT_CARE : atts[i].storeOp;
+   }
+   if (info->pDepthAttachment)
+      info->pDepthAttachment = &atts[info->colorAttachmentCount];
+   if (info->pStencilAttachment)
+      info->pStencilAttachment = &atts[info->colorAttachmentCount +
+                                       (info->pDepthAttachment ? 1 : 0)];
+
+   CHECKV(CmdBeginRendering(commandBuffer, info));
+   free_temp_objects(&temp);
+}
+
+/* VK_KHR_maintenance5/6 aliases are intentionally not defined.  Mesa resolves
+ * alias names to the canonical entrypoint through the dispatch-table
+ * compaction table; defining both would trip the dispatch-table assert. */
+
+/* Descriptor buffers are not available on the target drivers.  Accept the
+ * commands so DXVK can proceed; the emulated descriptor state is unused. */
+DXVM_CmdSetDescriptorBufferOffsets2EXT(
+   VkCommandBuffer commandBuffer,
+   const VkSetDescriptorBufferOffsetsInfoEXT *pInfo)
+{
+   WLOG("vkCmdSetDescriptorBufferOffsets2EXT ignored (descriptor buffers unavailable)");
+}
+
+DXVM_CmdBindDescriptorBufferEmbeddedSamplers2EXT(
+   VkCommandBuffer commandBuffer,
+   const VkBindDescriptorBufferEmbeddedSamplersInfoEXT *pInfo)
+{
+   WLOG("vkCmdBindDescriptorBufferEmbeddedSamplers2EXT ignored (descriptor buffers unavailable)");
+}
+
+/* --- multiViewport approximation ----------------------------------------- */
+
+static uint32_t
+dxvm_max_viewports(struct dxvm_command_buffer *cmd)
+{
+   return cmd->device->physical->properties2.properties.limits.maxViewports;
+}
+
+DXVM_CmdSetViewport(VkCommandBuffer commandBuffer, uint32_t firstViewport,
+                    uint32_t viewportCount, const VkViewport *pViewports)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, cmd, commandBuffer);
+   uint32_t max = dxvm_max_viewports(cmd);
+   if (viewportCount > max) {
+      WLOG("multiViewport approximation: clamping viewportCount %u to %u",
+           viewportCount, max);
+      viewportCount = max;
+   }
+   CHECKV(CmdSetViewport(commandBuffer, firstViewport, viewportCount, pViewports));
+}
+
+DXVM_CmdSetViewportWithCount(VkCommandBuffer commandBuffer,
+                             uint32_t viewportCount,
+                             const VkViewport *pViewports)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, cmd, commandBuffer);
+   uint32_t max = dxvm_max_viewports(cmd);
+   if (viewportCount > max) {
+      WLOG("multiViewport approximation: clamping viewportCount %u to %u",
+           viewportCount, max);
+      viewportCount = max;
+   }
+   CHECKV(CmdSetViewportWithCount(commandBuffer, viewportCount, pViewports));
+}

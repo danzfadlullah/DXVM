@@ -1,0 +1,11 @@
+diff --git a/src/vulkan/meson.build b/src/vulkan/meson.build
+index c4945c5..82ee8b2 100644
+--- a/src/vulkan/meson.build
++++ b/src/vulkan/meson.build
+@@ -98,3 +98,6 @@ endif
+ if with_vulkan_vram_report_limit_layer
+   subdir('vram-report-limit-layer')
+ endif
++if with_dxvm_vk
++  subdir('dxvm')
++endif
