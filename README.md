@@ -12,7 +12,8 @@ Vulkan loader sees DXVM as the ICD, and DXVM forwards work to the real driver.
 ## Status
 
 - Target device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`),
-  Vulkan 1.3.247, Mali driver `v1.r44p1-01eac0...`.
+  Vulkan 1.4.0 at driver level (some layers report 1.3.247), Mali driver
+  `v1.r44p1-01eac0...`.
 - Also detects PanVK and other drivers via `VkPhysicalDeviceDriverProperties`
   (`DXVM_DRIVER_MALI`, `DXVM_DRIVER_PANVK`, `DXVM_DRIVER_OTHER`).
 - Experimental. It has not been validated on a real device yet.
@@ -95,6 +96,10 @@ the package writes a manifest with a relative `library_path`.
 - Some platform/vendor-specific entrypoints (Android AHB, Win32/XCB surfaces,
   debug callbacks) return `NULL` from `vkGetDeviceProcAddr`.
 - Struct print logging is stubbed out; command logging still works.
+- DXVK 3.x on Winlator/Bannerlator fails before DXVM's `vkCreateInstance` is
+  reached: winevulkan/the loader rejects the instance. The original wrapper
+  fails the same way, so this is not DXVM-specific. Use DXVK 1.10.3 for
+  D3D8/9/10/11.
 
 ## Credits
 

@@ -13,7 +13,8 @@ melihat DXVM sebagai ICD, lalu DXVM meneruskan kerja ke driver asli.
 ## Status
 
 - Perangkat target: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`),
-  Vulkan 1.3.247, driver Mali `v1.r44p1-01eac0...`.
+  Vulkan 1.4.0 di level driver (beberapa layer melaporkan 1.3.247), driver Mali
+  `v1.r44p1-01eac0...`.
 - Juga mendeteksi PanVK dan driver lain lewat
   `VkPhysicalDeviceDriverProperties` (`DXVM_DRIVER_MALI`, `DXVM_DRIVER_PANVK`,
   `DXVM_DRIVER_OTHER`).
@@ -98,6 +99,10 @@ paket menulis manifest dengan `library_path` relatif.
 - Beberapa entrypoint spesifik platform/vendor (AHB Android, surface Win32/XCB,
   debug callback) mengembalikan `NULL` dari `vkGetDeviceProcAddr`.
 - Logging struct print dinonaktifkan; logging perintah masih berfungsi.
+- DXVK 3.x di Winlator/Bannerlator gagal sebelum `vkCreateInstance` DXVM
+  dipanggil: winevulkan/loader yang menolak instance. Wrapper original gagal
+  dengan cara yang sama, jadi ini bukan bug DXVM. Pakai DXVK 1.10.3 untuk
+  D3D8/9/10/11.
 
 ## Kredit
 
