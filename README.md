@@ -146,8 +146,10 @@ the package writes a manifest with a relative `library_path`.
   in the pNext copier, avoiding an assert in `vk_structure_type_size`. Hotfix
   #25 rewrites that filter as a direct linked-list walk so the usage2 struct is
   reliably removed; #26 clears copied nodes' stale `pNext` pointers so the last
-  node no longer points back at the filtered struct. For this build, leave layer
-  env vars unset. D3D12 needs vkd3d-proton, not DXVK.
+  node no longer points back at the filtered struct. Hotfix #27 forces the
+  CPU/SHM WSI path and makes debug object naming a no-op, avoiding a crash on
+  WSI-created swapchain objects. For this build, leave layer env vars unset.
+  D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
