@@ -111,7 +111,11 @@ paket menulis manifest dengan `library_path` relatif.
   memaksa `VK_KHR_win32_surface` masuk daftar ekstensi instance ICD sendiri dan
   menyembunyikan `VK_EXT_surface_maintenance1` /
   `VK_KHR_surface_protected_capabilities` walau driver Mali melaporkannya. Layer
-  tetap dipakai sebagai cadangan. D3D12 butuh vkd3d-proton, bukan DXVK.
+  tetap dipakai sebagai cadangan. Hotfix #9 juga mendeklarasikan
+  `VK_KHR_win32_surface` di `instance_extensions` manifest layer agar loader
+  menyuntikkannya tanpa perlu memuat library layer. Pakai
+  `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (bukan cuma `..._ALLOW`) bersama
+  `VK_LOADER_LAYERS_DISABLE=*`. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
