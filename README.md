@@ -105,7 +105,10 @@ the package writes a manifest with a relative `library_path`.
   DXVK 3.x never reaches the ICD. Hotfix #7 also forces
   `VK_EXT_depth_clip_enable` and `depthClipEnable=true` into the enumerated
   device extensions/features, which DXVK 3.x requires before it accepts the
-  adapter. D3D12 needs vkd3d-proton, not DXVK.
+  adapter. Hotfix #8 hard-forces `VK_KHR_win32_surface` into the ICD's own
+  instance extension list and hides `VK_EXT_surface_maintenance1` /
+  `VK_KHR_surface_protected_capabilities` even if the Mali driver reports them.
+  The layer remains as a fallback. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
