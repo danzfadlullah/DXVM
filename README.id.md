@@ -149,8 +149,10 @@ paket menulis manifest dengan `library_path` relatif.
   assert di `vk_structure_type_size`. Hotfix #25 menulis ulang filter itu sebagai
   traversal linked-list langsung supaya struct usage2 benar-benar terbuang; #26
   mengosongkan `pNext` lama pada node hasil salinan agar node terakhir tidak
-  menunjuk kembali ke struct yang sudah dibuang. Untuk build ini, jangan set env
-  var layer. D3D12 butuh vkd3d-proton, bukan DXVK.
+  menunjuk kembali ke struct yang sudah dibuang. Hotfix #27 memaksa jalur WSI
+  CPU/SHM dan membuat penamaan objek debug menjadi no-op, menghindari crash pada
+  objek swapchain buatan WSI. Untuk build ini, jangan set env var layer. D3D12
+  butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
