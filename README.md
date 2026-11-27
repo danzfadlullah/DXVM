@@ -61,8 +61,10 @@ usr/share/vulkan/icd.d/wrapper_icd.aarch64.json
 | `ADRENOTOOLS_HOOKS_PATH` | Directory containing adrenotools hook libraries |
 | `USE_VVL` | Enable intercepted Vulkan Validation Layers path |
 
-Without those variables, DXVM tries known Mali/PanVK driver paths and then
-falls back to `/system/lib64/libvulkan.so`.
+Without those variables, DXVM resolves known Mali/PanVK paths (including
+`/vendor/lib64/hw/mt6878/vulkan.mali.so`) and loads them through Adrenotools
+using the hook libraries shipped next to `libvulkan_wrapper.so`. Direct
+`dlopen()` and `/system/lib64/libvulkan.so` are only last-resort fallbacks.
 
 ## Build from source
 
