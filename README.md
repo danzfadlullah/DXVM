@@ -129,8 +129,10 @@ the package writes a manifest with a relative `library_path`.
   Hotfix #18 enables Mesa's native XLIB WSI in the Android cross-build
   (`platforms=android,x11`, xcb/X11 headers, runtime-resolved
   libxcb/libX11-xcb dependencies) and removes the headless shim, matching the
-  original wrapper's real XLIB surface path. For this build, leave layer env
-  vars unset. D3D12 needs vkd3d-proton, not DXVK.
+  original wrapper's real XLIB surface path. Hotfix #19 stops forwarding WSI
+  surface queries to the underlying Android driver: those entrypoints are now
+  served only by Mesa's WSI table instead of DXVM trampolines. For this build,
+  leave layer env vars unset. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
