@@ -105,8 +105,10 @@ paket menulis manifest dengan `library_path` relatif.
   Loader Vulkan Android Bannerlator tetap membuangnya, jadi hotfix #6 menyertakan
   layer implisit kecil `VK_LAYER_DXVM_WSI`. Biarkan `VK_LOADER_LAYERS_DISABLE=*`
   tapi tambahkan `VK_LOADER_LAYERS_ALLOW=VK_LAYER_DXVM_WSI`; kalau tidak, layer
-  mati dan DXVK 3.x tidak pernah sampai ke ICD. D3D12 butuh vkd3d-proton,
-  bukan DXVK.
+  mati dan DXVK 3.x tidak pernah sampai ke ICD. Hotfix #7 juga memaksa
+  `VK_EXT_depth_clip_enable` dan `depthClipEnable=true` masuk daftar ekstensi/
+  fitur device, yang dibutuhkan DXVK 3.x sebelum adapter diterima. D3D12 butuh
+  vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
