@@ -137,8 +137,10 @@ the package writes a manifest with a relative `library_path`.
   driver. Hotfix #21 enables X11 DRM support in the build (`dri-platform=drm`),
   which `wsi_common_x11.c` requires for swapchain creation; previously it hit
   `assert("X11 DRM support missing!")`. The ICD now records `libdrm.so` as a
-  runtime dependency, like the original wrapper. For this build, leave layer
-  env vars unset. D3D12 needs vkd3d-proton, not DXVK.
+  runtime dependency, like the original wrapper. Hotfix #22 logs the failing
+  `VkImageCreateInfo` when swapchain image creation returns
+  `VK_ERROR_FORMAT_NOT_SUPPORTED`. For this build, leave layer env vars unset.
+  D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
