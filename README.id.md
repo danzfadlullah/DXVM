@@ -154,8 +154,10 @@ paket menulis manifest dengan `library_path` relatif.
   objek swapchain buatan WSI. Hotfix #28 juga membuat penghancuran
   swapchain/surface menjadi no-op, menghilangkan crash terakhir saat teardown.
   Untuk build ini, jangan set env var layer. Hotfix #29 mencatat
-  `QueuePresentKHR`/`AcquireNextImageKHR` untuk mendiagnosis gambar kosong D3D8/9.
-  D3D12 butuh vkd3d-proton, bukan DXVK.
+  `QueuePresentKHR`/`AcquireNextImageKHR`; #30 membatasi logging itu. Hotfix #31
+  menginstrumentasi jalur present X11 WSI Mesa, dan #32 mengembalikan default
+  WSI CPU/SHM yang hilang saat reorganisasi source tree. D3D10/11 berhasil;
+  D3D8/9 masih blank. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
