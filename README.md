@@ -131,8 +131,11 @@ the package writes a manifest with a relative `library_path`.
   libxcb/libX11-xcb dependencies) and removes the headless shim, matching the
   original wrapper's real XLIB surface path. Hotfix #19 stops forwarding WSI
   surface queries to the underlying Android driver: those entrypoints are now
-  served only by Mesa's WSI table instead of DXVM trampolines. For this build,
-  leave layer env vars unset. D3D12 needs vkd3d-proton, not DXVK.
+  served only by Mesa's WSI table instead of DXVM trampolines. Hotfix #20 does
+  the same for device-level swapchain entrypoints (`CreateSwapchainKHR`,
+  `QueuePresentKHR`, acquire, etc.), which were still forwarded to the Android
+  driver. For this build, leave layer env vars unset. D3D12 needs vkd3d-proton,
+  not DXVK.
 
 ## Credits
 

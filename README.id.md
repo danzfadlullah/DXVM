@@ -134,8 +134,10 @@ paket menulis manifest dengan `library_path` relatif.
   di-resolve saat runtime) dan menghapus shim headless, mengikuti jalur surface
   XLIB wrapper original. Hotfix #19 menghentikan forwarding query WSI surface ke
   driver Android asli: entrypoint tersebut kini hanya dilayani oleh tabel WSI
-  Mesa, bukan trampoline DXVM. Untuk build ini, jangan set env var layer. D3D12
-  butuh vkd3d-proton, bukan DXVK.
+  Mesa, bukan trampoline DXVM. Hotfix #20 melakukan hal yang sama untuk entrypoint
+  swapchain level device (`CreateSwapchainKHR`, `QueuePresentKHR`, acquire, dll),
+  yang masih diteruskan ke driver Android. Untuk build ini, jangan set env var
+  layer. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
