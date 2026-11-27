@@ -16,7 +16,8 @@ Vulkan loader sees DXVM as the ICD, and DXVM forwards work to the real driver.
   `v1.r44p1-01eac0...`.
 - Also detects PanVK and other drivers via `VkPhysicalDeviceDriverProperties`
   (`DXVM_DRIVER_MALI`, `DXVM_DRIVER_PANVK`, `DXVM_DRIVER_OTHER`).
-- Experimental. It has not been validated on a real device yet.
+- Verified on device with DXVK 1.10.3: D3D8, D3D9, D3D10 and D3D11 all start
+  and render. DXVK 3.x remains experimental.
 
 ## What it emulates
 
