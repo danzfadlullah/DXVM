@@ -1,0 +1,42 @@
+DXVM target device — recorded VK Probe (condensed from the user-provided dump)
+=============================================================================
+
+Device
+  vendorID                : 0x13b5 (ARM)
+  deviceID                : 0xb8a31030
+  deviceName              : Mali-G615 MC2
+  apiVersion              : Vulkan 1.3.247
+  driverVersion           : 44.1.0
+  driver                  : v1.r44p1-01eac0.148b774f93332d7e562320793fb6c4c9
+  driverID                : VK_DRIVER_ID_ARM_PROPRIETARY
+
+Features missing / reported false (DXVK 3.x requires them)
+  dualSrcBlend                              : false
+  fillModeNonSolid                          : false
+  multiViewport                             : false
+  shaderClipDistance                        : false
+  shaderCullDistance                        : false
+  textureCompressionBC                      : false
+  VK_EXT_depth_clip_enable.depthClipEnable  : absent
+  VK_EXT_robustness2.robustBufferAccess2    : absent
+  VK_EXT_robustness2.nullDescriptor         : absent
+  VK_KHR_load_store_op_none                 : absent (VK_EXT_load_store_op_none present)
+  VK_KHR_maintenance5.maintenance5          : absent
+  VK_KHR_maintenance6.maintenance6          : absent
+
+Features/extensions already usable
+  robustBufferAccess, depthClamp, depthBiasClamp, geometryShader,
+  tessellationShader, fullDrawIndexUint32, multiDrawIndirect,
+  fragmentStoresAndAtomics, shaderInt64, shaderInt16, samplerAnisotropy,
+  ETC2, ASTC, VK_EXT_transform_feedback, VK_KHR_dynamic_rendering,
+  VK_KHR_synchronization2, VK_KHR_maintenance4,
+  VK_EXT_swapchain_maintenance1, VK_KHR_16bit_storage, VK_KHR_8bit_storage,
+  VK_KHR_buffer_device_address, VK_EXT_descriptor_indexing,
+  VK_EXT_scalar_block_layout, VK_KHR_shader_float16_int8,
+  256-byte push constants, VK_KHR_swapchain, VK_EXT_load_store_op_none.
+
+Notes
+  - computeFullSubgroups / subgroupSizeControl were not in the dump; DXVM
+    queries them at runtime through VkPhysicalDeviceVulkan11Properties.
+  - The full raw probe text from the original report should be appended here
+    verbatim when available; this file records the values DXVM emulates.

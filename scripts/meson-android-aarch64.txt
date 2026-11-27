@@ -1,0 +1,22 @@
+[binaries]
+c = ['clang-18', '--target=aarch64-linux-android33', '--sysroot=/tmp/opencode/android-sysroot/sysroot', '-resource-dir=/tmp/opencode/android-clang-resource']
+cpp = ['clang++-18', '--target=aarch64-linux-android33', '--sysroot=/tmp/opencode/android-sysroot/sysroot', '-resource-dir=/tmp/opencode/android-clang-resource', '-stdlib=libc++']
+ar = 'llvm-ar-18'
+strip = 'llvm-strip-18'
+pkg-config = 'pkg-config'
+
+[built-in options]
+c_args = ['-fPIC']
+cpp_args = ['-fPIC', '-stdlib=libc++']
+c_link_args = ['-fuse-ld=lld-18', '-rtlib=compiler-rt', '-unwindlib=none', '-Wl,--unresolved-symbols=ignore-all']
+cpp_link_args = ['-fuse-ld=lld-18', '-rtlib=compiler-rt', '-unwindlib=none', '-stdlib=libc++', '-Wl,--unresolved-symbols=ignore-all']
+
+[properties]
+needs_exe_wrapper = true
+pkg_config_libdir = ['/tmp/opencode/android-sysroot/sysroot/usr/lib/aarch64-linux-android/pkgconfig', '/tmp/opencode/x11-pc']
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
