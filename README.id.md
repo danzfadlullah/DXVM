@@ -102,7 +102,11 @@ paket menulis manifest dengan `library_path` relatif.
 - DXVK 3.x selalu mengaktifkan `VK_KHR_win32_surface`. WineVulkan menolak
   `vkCreateInstance` kalau ICD host tidak mengiklankan ekstensi itu. Hotfix #5
   memaksa DXVM melaporkannya meskipun filter `ANDROID_STRICT` Mesa aktif.
-  Wine / Proton tetap harus cukup baru. D3D12 butuh vkd3d-proton, bukan DXVK.
+  Loader Vulkan Android Bannerlator tetap membuangnya, jadi hotfix #6 menyertakan
+  layer implisit kecil `VK_LAYER_DXVM_WSI`. Biarkan `VK_LOADER_LAYERS_DISABLE=*`
+  tapi tambahkan `VK_LOADER_LAYERS_ALLOW=VK_LAYER_DXVM_WSI`; kalau tidak, layer
+  mati dan DXVK 3.x tidak pernah sampai ke ICD. D3D12 butuh vkd3d-proton,
+  bukan DXVK.
 
 ## Kredit
 
