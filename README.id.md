@@ -129,7 +129,11 @@ paket menulis manifest dengan `library_path` relatif.
   ke headless surface, mengembalikan jalur win32→xlib yang dipakai WineVulkan.
   Hotfix #17 mengganti query WSI surface dengan jawaban statis supaya WineVulkan
   tidak crash di `vkGetPhysicalDeviceSurfaceSupportKHR` pada surface shim.
-  Untuk build ini, jangan set env var layer. D3D12 butuh vkd3d-proton, bukan DXVK.
+  Hotfix #18 mengaktifkan XLIB WSI asli Mesa di build Android
+  (`platforms=android,x11`, header xcb/X11, dependency libxcb/libX11-xcb yang
+  di-resolve saat runtime) dan menghapus shim headless, mengikuti jalur surface
+  XLIB wrapper original. Untuk build ini, jangan set env var layer. D3D12 butuh
+  vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
