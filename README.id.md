@@ -136,8 +136,11 @@ paket menulis manifest dengan `library_path` relatif.
   driver Android asli: entrypoint tersebut kini hanya dilayani oleh tabel WSI
   Mesa, bukan trampoline DXVM. Hotfix #20 melakukan hal yang sama untuk entrypoint
   swapchain level device (`CreateSwapchainKHR`, `QueuePresentKHR`, acquire, dll),
-  yang masih diteruskan ke driver Android. Untuk build ini, jangan set env var
-  layer. D3D12 butuh vkd3d-proton, bukan DXVK.
+  yang masih diteruskan ke driver Android. Hotfix #21 mengaktifkan dukungan DRM
+  X11 di build (`dri-platform=drm`) yang dibutuhkan `wsi_common_x11.c` saat
+  membuat swapchain; sebelumnya kena `assert("X11 DRM support missing!")`. ICD
+  kini mencatat `libdrm.so` sebagai dependency runtime seperti wrapper original.
+  Untuk build ini, jangan set env var layer. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
