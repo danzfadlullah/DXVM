@@ -134,8 +134,11 @@ the package writes a manifest with a relative `library_path`.
   served only by Mesa's WSI table instead of DXVM trampolines. Hotfix #20 does
   the same for device-level swapchain entrypoints (`CreateSwapchainKHR`,
   `QueuePresentKHR`, acquire, etc.), which were still forwarded to the Android
-  driver. For this build, leave layer env vars unset. D3D12 needs vkd3d-proton,
-  not DXVK.
+  driver. Hotfix #21 enables X11 DRM support in the build (`dri-platform=drm`),
+  which `wsi_common_x11.c` requires for swapchain creation; previously it hit
+  `assert("X11 DRM support missing!")`. The ICD now records `libdrm.so` as a
+  runtime dependency, like the original wrapper. For this build, leave layer
+  env vars unset. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
