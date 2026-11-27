@@ -121,7 +121,10 @@ the package writes a manifest with a relative `library_path`.
   layers; hotfix #15 removes `disable_environment`, which is implicit-only and
   made the explicit manifest invalid. Use
   `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (not just `..._ALLOW`) together
-  with `VK_LOADER_LAYERS_DISABLE=*`. D3D12 needs vkd3d-proton, not DXVK.
+  with `VK_LOADER_LAYERS_DISABLE=*`. Hotfix #16 adds the missing XLIB shim:
+  DXVM now advertises `VK_KHR_xlib_surface` and maps `vkCreateXlibSurfaceKHR`
+  to a headless surface, restoring the win32→xlib path WineVulkan uses. For
+  this build, leave layer env vars unset. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
