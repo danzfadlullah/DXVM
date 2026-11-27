@@ -148,8 +148,9 @@ the package writes a manifest with a relative `library_path`.
   reliably removed; #26 clears copied nodes' stale `pNext` pointers so the last
   node no longer points back at the filtered struct. Hotfix #27 forces the
   CPU/SHM WSI path and makes debug object naming a no-op, avoiding a crash on
-  WSI-created swapchain objects. For this build, leave layer env vars unset.
-  D3D12 needs vkd3d-proton, not DXVK.
+  WSI-created swapchain objects. Hotfix #28 also makes swapchain/surface
+  destruction a no-op, removing the last teardown crash. For this build, leave
+  layer env vars unset. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
