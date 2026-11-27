@@ -117,9 +117,10 @@ paket menulis manifest dengan `library_path` relatif.
   `vkEnumerateInstanceExtensionProperties`-nya benar-benar menyuntikkan
   `VK_KHR_win32_surface`. Hotfix #11 menghapus field `instance_extensions` dari
   manifest: field itu membuat loader ini melewati layer sama sekali. Hotfix #12
-  memperbaiki `library_path` jadi path relatif terhadap manifest
-  (`../../../lib/libdxvm_wsi_layer.so`); nama file saja membuat loader melewati
-  layer dengan status "not found". Pakai
+  memperbaiki `library_path` jadi path absolut imagefs Bannerlator
+  (`/data/user/0/com.winlator.banner/files/imagefs/usr/lib/libdxvm_wsi_layer.so`);
+  nama file saja atau path relatif manifest membuat loader melewati layer dengan
+  status "not found". Pakai
   `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (bukan cuma `..._ALLOW`) bersama
   `VK_LOADER_LAYERS_DISABLE=*`. D3D12 butuh vkd3d-proton, bukan DXVK.
 
