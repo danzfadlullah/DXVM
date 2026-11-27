@@ -1,2 +1,119 @@
 # DXVM
-Standalone open Mesa Vulkan ICD
+
+**English** | [Bahasa Indonesia](README.id.md)
+
+DXVM is an experimental Vulkan-on-Vulkan ICD for Winlator / Bannerlator. It
+wraps an existing Vulkan driver (the Mali blob or PanVK) and advertises the
+features DXVK 3.x needs, emulating the gaps at runtime.
+
+The module lives in Mesa as `src/vulkan/dxvm/`. It is not a Vulkan layer: the
+Vulkan loader sees DXVM as the ICD, and DXVM forwards work to the real driver.
+
+## Status
+
+- Target device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`),
+  Vulkan 1.3.247, Mali driver `v1.r44p1-01eac0...`.
+- Also detects PanVK and other drivers via `VkPhysicalDeviceDriverProperties`
+  (`DXVM_DRIVER_MALI`, `DXVM_DRIVER_PANVK`, `DXVM_DRIVER_OTHER`).
+- Experimental. It has not been validated on a real device yet.
+
+## What it emulates
+
+| Area | Strategy |
+|---|---|
+| BC1–BC7 | Compute-shader decode shaders (`s3tc`, `bc6`, `bc7`) |
+| `dualSrcBlend` | Advertise; rewrite dual-source factors to single-source |
+| `fillModeNonSolid` | Advertise; line/point modes map to fill |
+| `multiViewport` | Advertise; clamp viewport count to driver maximum |
+| `shaderClipDistance` / `shaderCullDistance` | Advertise; SPIR-V lowering when patched SPIRV-Tools is linked |
+| `VK_EXT_depth_clip_enable` | Map depth-clip-disable to core depth clamping |
+| `VK_EXT_robustness2` | Core `robustBufferAccess` + dummy-resource substitution for null descriptors |
+| `VK_KHR_load_store_op_none` | Translate `NONE` load/store ops to `DONT_CARE` |
+| `VK_KHR_maintenance5` / `VK_KHR_maintenance6` | Forward new commands to core equivalents |
+
+See the full [gap matrix](docs/dxvm/gap-matrix.md) and the recorded
+[device probe](docs/dxvm/vkprobe_Mali-G615_MC2.txt).
+
+## Install on Winlator / Bannerlator
+
+1. Download `dxvm-v0.1.tzst` from the
+   [Releases](https://github.com/danzfadlullah/DXVM/releases) page.
+2. Import it in the in-app Wrapper Manager (or extract the `usr/` directory into
+   the container imagefs root).
+3. Select **DXVM** as the Vulkan wrapper for the container/game.
+
+The package contains:
+
+```
+usr/lib/libvulkan_wrapper.so
+usr/lib/libadrenotools.so
+usr/lib/lib{file_redirect_hook,hook_impl,main_hook,gsl_alloc_hook}.so
+usr/lib/libc++_shared.so
+usr/share/vulkan/icd.d/wrapper_icd.aarch64.json
+```
+
+### Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `ADRENOTOOLS_DRIVER_PATH` | Directory or file of the real Vulkan driver |
+| `ADRENOTOOLS_DRIVER_NAME` | Driver filename inside that directory |
+| `ADRENOTOOLS_HOOKS_PATH` | Directory containing adrenotools hook libraries |
+| `USE_VVL` | Enable intercepted Vulkan Validation Layers path |
+
+Without those variables, DXVM tries known Mali/PanVK driver paths and then
+falls back to `/system/lib64/libvulkan.so`.
+
+## Build from source
+
+The Mesa checkout provides the ICD module. A host smoke build:
+
+```sh
+meson setup build-dxvm \
+  -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
+  -Dgles1=false -Dgles2=false -Dvulkan-layers= -Dtools= \
+  -Dplatforms= -Dllvm=false
+ninja -C build-dxvm
+python3 tests/dxvm/test_dxvm_entrypoints.py \
+  build-dxvm/src/vulkan/dxvm/libvulkan_dxvm.so
+```
+
+For Android, cross-build with `host_machine.system = 'android'`,
+`-Dplatforms=android`, `-Dandroid-stub=true`, and static SPIRV-Tools libraries
+for `aarch64-linux-android`. The release package renames the result to
+`libvulkan_wrapper.so` and writes a manifest with a relative `library_path`.
+
+## Known limitations
+
+- Dual-source blending and multi-viewport are approximations, not bit-exact.
+- Clip/cull distance lowering requires leegao's patched SPIRV-Tools. Distro
+  SPIRV-Tools passes the module through unchanged.
+- Null descriptors created outside `vkUpdateDescriptorSets` are not substituted.
+- Some platform/vendor-specific entrypoints (Android AHB, Win32/XCB surfaces,
+  debug callbacks) return `NULL` from `vkGetDeviceProcAddr`.
+- Struct print logging is stubbed out; command logging still works.
+
+## Credits
+
+No upstream commits have been cherry-picked into this repository so far. The
+code was ported from the following projects and reference trees:
+
+- [Mesa](https://gitlab.freedesktop.org/mesa/mesa) — Vulkan runtime, dispatch
+  tables, WSI and build system.
+- [leegao / bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper)
+  — original Vulkan-on-Vulkan wrapper, BC decoders, SPIR-V edits, adrenotools
+  integration.
+- `fristonerr-wrapper-reference` — additional wrapper reference used during
+  the port.
+- [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) — SPIR-V
+  optimization passes.
+- [Vulkan Loader](https://github.com/KhronosGroup/Vulkan-Loader) — ICD
+  manifest conventions.
+
+AI-generated portions are labelled with the `Generated-by: LLM` commit trailer
+as required by Mesa's `AGENTS.md`.
+
+## License
+
+DXVM follows the licenses of the upstream projects it is derived from. See the
+SPDX headers in individual source files for details.

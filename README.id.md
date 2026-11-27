@@ -1,0 +1,120 @@
+# DXVM
+
+[Bahasa Indonesia] | [English](README.md)
+
+DXVM adalah ICD Vulkan-on-Vulkan eksperimental untuk Winlator / Bannerlator.
+Modul ini membungkus driver Vulkan yang sudah ada (blob Mali atau PanVK), lalu
+mengiklankan fitur yang dibutuhkan DXVK 3.x dan meniru (emulasi) kekurangannya
+saat runtime.
+
+Modul ini berada di Mesa sebagai `src/vulkan/dxvm/`. Bukan Vulkan layer: loader
+melihat DXVM sebagai ICD, lalu DXVM meneruskan kerja ke driver asli.
+
+## Status
+
+- Perangkat target: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`),
+  Vulkan 1.3.247, driver Mali `v1.r44p1-01eac0...`.
+- Juga mendeteksi PanVK dan driver lain lewat
+  `VkPhysicalDeviceDriverProperties` (`DXVM_DRIVER_MALI`, `DXVM_DRIVER_PANVK`,
+  `DXVM_DRIVER_OTHER`).
+- Masih eksperimental. Belum divalidasi di perangkat nyata.
+
+## Yang ditiru
+
+| Bagian | Strategi |
+|---|---|
+| BC1–BC7 | Shader decode berbasis compute (`s3tc`, `bc6`, `bc7`) |
+| `dualSrcBlend` | Diklankan; faktor dual-source ditulis ulang jadi single-source |
+| `fillModeNonSolid` | Diklankan; mode line/point dipetakan ke fill |
+| `multiViewport` | Diklankan; jumlah viewport dibatasi maksimum driver |
+| `shaderClipDistance` / `shaderCullDistance` | Diklankan; penurunan SPIR-V bila SPIRV-Tools patch tersedia |
+| `VK_EXT_depth_clip_enable` | Depth-clip-disable dipetakan ke depth clamping bawaan |
+| `VK_EXT_robustness2` | `robustBufferAccess` bawaan + substitusi resource dummy untuk null descriptor |
+| `VK_KHR_load_store_op_none` | Operasi load/store `NONE` diterjemahkan ke `DONT_CARE` |
+| `VK_KHR_maintenance5` / `VK_KHR_maintenance6` | Perintah baru diteruskan ke ekuivalen inti |
+
+Lihat [matrix kekurangan](docs/dxvm/gap-matrix.md) dan
+[hasil probe perangkat](docs/dxvm/vkprobe_Mali-G615_MC2.txt).
+
+## Pasang di Winlator / Bannerlator
+
+1. Unduh `dxvm-v0.1.tzst` dari halaman
+   [Releases](https://github.com/danzfadlullah/DXVM/releases).
+2. Impor di Wrapper Manager di dalam aplikasi (atau ekstrak direktori `usr/`
+   ke root imagefs container).
+3. Pilih **DXVM** sebagai Vulkan wrapper untuk container/game.
+
+Isi paket:
+
+```
+usr/lib/libvulkan_wrapper.so
+usr/lib/libadrenotools.so
+usr/lib/lib{file_redirect_hook,hook_impl,main_hook,gsl_alloc_hook}.so
+usr/lib/libc++_shared.so
+usr/share/vulkan/icd.d/wrapper_icd.aarch64.json
+```
+
+### Variabel lingkungan
+
+| Variabel | Fungsi |
+|---|---|
+| `ADRENOTOOLS_DRIVER_PATH` | Direktori atau file driver Vulkan asli |
+| `ADRENOTOOLS_DRIVER_NAME` | Nama file driver di dalam direktori tersebut |
+| `ADRENOTOOLS_HOOKS_PATH` | Direktori berisi library hook adrenotools |
+| `USE_VVL` | Aktifkan jalur Vulkan Validation Layers yang di-intercept |
+
+Tanpa variabel tersebut, DXVM mencoba jalur driver Mali/PanVK yang dikenal,
+lalu jatuh ke `/system/lib64/libvulkan.so`.
+
+## Build dari source
+
+Checkout Mesa menyediakan modul ICD. Build smoke di host:
+
+```sh
+meson setup build-dxvm \
+  -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
+  -Dgles1=false -Dgles2=false -Dvulkan-layers= -Dtools= \
+  -Dplatforms= -Dllvm=false
+ninja -C build-dxvm
+python3 tests/dxvm/test_dxvm_entrypoints.py \
+  build-dxvm/src/vulkan/dxvm/libvulkan_dxvm.so
+```
+
+Untuk Android, lakukan cross-build dengan `host_machine.system = 'android'`,
+`-Dplatforms=android`, `-Dandroid-stub=true`, dan library SPIRV-Tools statis
+untuk `aarch64-linux-android`. Paket rilis mengganti nama hasil menjadi
+`libvulkan_wrapper.so` dan menulis manifest dengan `library_path` relatif.
+
+## Keterbatasan
+
+- Dual-source blending dan multi-viewport bersifat aproksimasi, bukan bit-exact.
+- Penurunan clip/cull distance memerlukan SPIRV-Tools patch dari leegao.
+  SPIRV-Tools distro hanya meneruskan modul apa adanya.
+- Null descriptor yang dibuat di luar `vkUpdateDescriptorSets` tidak disubstitusi.
+- Beberapa entrypoint spesifik platform/vendor (AHB Android, surface Win32/XCB,
+  debug callback) mengembalikan `NULL` dari `vkGetDeviceProcAddr`.
+- Logging struct print dinonaktifkan; logging perintah masih berfungsi.
+
+## Kredit
+
+Belum ada commit upstream yang di-cherry-pick ke repository ini. Kode di-port
+dari proyek dan pohon referensi berikut:
+
+- [Mesa](https://gitlab.freedesktop.org/mesa/mesa) — Vulkan runtime, dispatch
+  table, WSI, dan sistem build.
+- [leegao / bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper)
+  — wrapper Vulkan-on-Vulkan asli, decoder BC, edit SPIR-V, integrasi
+  adrenotools.
+- `fristonerr-wrapper-reference` — referensi wrapper tambahan saat porting.
+- [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) — pass optimasi
+  SPIR-V.
+- [Vulkan Loader](https://github.com/KhronosGroup/Vulkan-Loader) — konvensi
+  manifest ICD.
+
+Bagian yang dihasilkan AI diberi trailer commit `Generated-by: LLM` sesuai
+`AGENTS.md` Mesa.
+
+## Lisensi
+
+DXVM mengikuti lisensi proyek upstream tempat kode ini berasal. Lihat header
+SPDX pada masing-masing file source untuk detailnya.
