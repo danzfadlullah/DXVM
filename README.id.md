@@ -77,13 +77,14 @@ meson setup build-dxvm \
   -Dplatforms= -Dllvm=false
 ninja -C build-dxvm
 python3 tests/dxvm/test_dxvm_entrypoints.py \
-  build-dxvm/src/vulkan/dxvm/libvulkan_dxvm.so
+  build-dxvm/src/vulkan/dxvm/libvulkan_wrapper.so
 ```
 
 Untuk Android, lakukan cross-build dengan `host_machine.system = 'android'`,
 `-Dplatforms=android`, `-Dandroid-stub=true`, dan library SPIRV-Tools statis
-untuk `aarch64-linux-android`. Paket rilis mengganti nama hasil menjadi
-`libvulkan_wrapper.so` dan menulis manifest dengan `library_path` relatif.
+untuk `aarch64-linux-android`. ICD dibangun langsung sebagai
+`libvulkan_wrapper.so`, sesuai nama yang dicari Winlator / Bannerlator, dan
+paket menulis manifest dengan `library_path` relatif.
 
 ## Keterbatasan
 
