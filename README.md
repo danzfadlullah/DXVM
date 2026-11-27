@@ -139,8 +139,10 @@ the package writes a manifest with a relative `library_path`.
   `assert("X11 DRM support missing!")`. The ICD now records `libdrm.so` as a
   runtime dependency, like the original wrapper. Hotfix #22 logs the failing
   `VkImageCreateInfo` when swapchain image creation returns
-  `VK_ERROR_FORMAT_NOT_SUPPORTED`. For this build, leave layer env vars unset.
-  D3D12 needs vkd3d-proton, not DXVK.
+  `VK_ERROR_FORMAT_NOT_SUPPORTED`. Hotfix #23 strips
+  `VkImageUsageFlags2CreateInfoKHR` from `VkImageCreateInfo::pNext` before
+  forwarding to the older Mali ICD and folds its usage into the legacy field.
+  For this build, leave layer env vars unset. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 

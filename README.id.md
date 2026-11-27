@@ -141,8 +141,11 @@ paket menulis manifest dengan `library_path` relatif.
   membuat swapchain; sebelumnya kena `assert("X11 DRM support missing!")`. ICD
   kini mencatat `libdrm.so` sebagai dependency runtime seperti wrapper original.
   Hotfix #22 mencatat `VkImageCreateInfo` yang gagal dengan
-  `VK_ERROR_FORMAT_NOT_SUPPORTED` saat membuat image swapchain. Untuk build ini,
-  jangan set env var layer. D3D12 butuh vkd3d-proton, bukan DXVK.
+  `VK_ERROR_FORMAT_NOT_SUPPORTED` saat membuat image swapchain. Hotfix #23
+  membuang `VkImageUsageFlags2CreateInfoKHR` dari `pNext` `VkImageCreateInfo`
+  sebelum diteruskan ke driver Mali lama, lalu menggabungkan `usage`-nya ke field
+  legacy. Untuk build ini, jangan set env var layer. D3D12 butuh vkd3d-proton,
+  bukan DXVK.
 
 ## Kredit
 
