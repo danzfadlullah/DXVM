@@ -123,8 +123,10 @@ the package writes a manifest with a relative `library_path`.
   `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (not just `..._ALLOW`) together
   with `VK_LOADER_LAYERS_DISABLE=*`. Hotfix #16 adds the missing XLIB shim:
   DXVM now advertises `VK_KHR_xlib_surface` and maps `vkCreateXlibSurfaceKHR`
-  to a headless surface, restoring the win32→xlib path WineVulkan uses. For
-  this build, leave layer env vars unset. D3D12 needs vkd3d-proton, not DXVK.
+  to a headless surface, restoring the win32→xlib path WineVulkan uses. Hotfix
+  #17 replaces the WSI surface queries with static answers so WineVulkan no
+  longer crashes in `vkGetPhysicalDeviceSurfaceSupportKHR` on the shim surface.
+  For this build, leave layer env vars unset. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 

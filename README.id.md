@@ -127,6 +127,8 @@ paket menulis manifest dengan `library_path` relatif.
   `VK_LOADER_LAYERS_DISABLE=*`. Hotfix #16 menambahkan shim XLIB: DXVM kini
   mengiklankan `VK_KHR_xlib_surface` dan memetakan `vkCreateXlibSurfaceKHR`
   ke headless surface, mengembalikan jalur win32→xlib yang dipakai WineVulkan.
+  Hotfix #17 mengganti query WSI surface dengan jawaban statis supaya WineVulkan
+  tidak crash di `vkGetPhysicalDeviceSurfaceSupportKHR` pada surface shim.
   Untuk build ini, jangan set env var layer. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
