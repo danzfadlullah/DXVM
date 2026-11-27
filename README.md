@@ -98,8 +98,11 @@ the package writes a manifest with a relative `library_path`.
 - Struct print logging is stubbed out; command logging still works.
 - DXVK 3.x enables `VK_KHR_win32_surface` unconditionally. WineVulkan rejects
   `vkCreateInstance` if the host ICD did not advertise that extension. Hotfix
-  #5 makes DXVM report it even under Mesa's `ANDROID_STRICT` filter. A recent
-  Wine / Proton build is still required. D3D12 needs vkd3d-proton, not DXVK.
+  #5 makes DXVM report it even under Mesa's `ANDROID_STRICT` filter. Bannerlator's
+  Android Vulkan loader still strips it, so hotfix #6 ships the tiny
+  `VK_LAYER_DXVM_WSI` implicit layer. Keep `VK_LOADER_LAYERS_DISABLE=*` but add
+  `VK_LOADER_LAYERS_ALLOW=VK_LAYER_DXVM_WSI`; otherwise the layer stays off and
+  DXVK 3.x never reaches the ICD. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
