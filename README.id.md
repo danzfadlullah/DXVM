@@ -115,8 +115,8 @@ paket menulis manifest dengan `library_path` relatif.
   mengekspor `vkNegotiateLoaderLayerInterfaceVersion`, `vkCreateInstance` dan
   `vkEnumerateInstanceLayerProperties` sehingga loader menerimanya dan
   `vkEnumerateInstanceExtensionProperties`-nya benar-benar menyuntikkan
-  `VK_KHR_win32_surface`. `instance_extensions` di manifest saja tidak cukup
-  karena loader menyaring jalur itu. Pakai
+  `VK_KHR_win32_surface`. Hotfix #11 menghapus field `instance_extensions` dari
+  manifest: field itu membuat loader ini melewati layer sama sekali. Pakai
   `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (bukan cuma `..._ALLOW`) bersama
   `VK_LOADER_LAYERS_DISABLE=*`. D3D12 butuh vkd3d-proton, bukan DXVK.
 

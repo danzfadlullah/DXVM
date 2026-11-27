@@ -112,8 +112,8 @@ the package writes a manifest with a relative `library_path`.
   exports `vkNegotiateLoaderLayerInterfaceVersion`, `vkCreateInstance` and
   `vkEnumerateInstanceLayerProperties`, so the loader accepts it and its
   `vkEnumerateInstanceExtensionProperties` actually injects
-  `VK_KHR_win32_surface`. Manifest-only `instance_extensions` was not enough
-  because the loader filters that path. Use
+  `VK_KHR_win32_surface`. Hotfix #11 removes the manifest `instance_extensions`
+  field again: that field made this loader skip the layer entirely. Use
   `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (not just `..._ALLOW`) together
   with `VK_LOADER_LAYERS_DISABLE=*`. D3D12 needs vkd3d-proton, not DXVK.
 
