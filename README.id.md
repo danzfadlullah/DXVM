@@ -99,10 +99,11 @@ paket menulis manifest dengan `library_path` relatif.
 - Beberapa entrypoint spesifik platform/vendor (AHB Android, surface Win32/XCB,
   debug callback) mengembalikan `NULL` dari `vkGetDeviceProcAddr`.
 - Logging struct print dinonaktifkan; logging perintah masih berfungsi.
-- DXVK 3.x di Winlator/Bannerlator gagal sebelum `vkCreateInstance` DXVM
-  dipanggil: winevulkan/loader yang menolak instance. Wrapper original gagal
-  dengan cara yang sama, jadi ini bukan bug DXVM. Pakai DXVK 1.10.3 untuk
-  D3D8/9/10/11.
+- DXVK 3.x butuh Windows Vulkan loader (`vulkan-1.dll`) yang baru. Wine /
+  Proton lama bawaan Winlator / Bannerlator bisa menolak `vkCreateInstance`
+  sebelum ICD host dipanggil. Hotfix #4 menyembunyikan
+  `VK_EXT_surface_maintenance1` supaya DXVK tidak memintanya. Jika masih gagal,
+  perbarui komponen Wine / Proton atau pakai DXVK 1.10.3.
 
 ## Kredit
 
