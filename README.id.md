@@ -151,8 +151,9 @@ paket menulis manifest dengan `library_path` relatif.
   mengosongkan `pNext` lama pada node hasil salinan agar node terakhir tidak
   menunjuk kembali ke struct yang sudah dibuang. Hotfix #27 memaksa jalur WSI
   CPU/SHM dan membuat penamaan objek debug menjadi no-op, menghindari crash pada
-  objek swapchain buatan WSI. Untuk build ini, jangan set env var layer. D3D12
-  butuh vkd3d-proton, bukan DXVK.
+  objek swapchain buatan WSI. Hotfix #28 juga membuat penghancuran
+  swapchain/surface menjadi no-op, menghilangkan crash terakhir saat teardown.
+  Untuk build ini, jangan set env var layer. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
