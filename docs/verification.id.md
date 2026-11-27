@@ -29,10 +29,10 @@ PASS: device: 583 entrypoints, no duplicate slots
 ## Aset rilis
 
 ```
-sha256  3a80e1f959b509bd43c0ef663de8fbe301385e7c3143b05f85ba4949e92e3756
-size    15,642,424 byte
+sha256  18d217eec298214539186f406eab42a44db685841af9a481f743b79c6008948d
+size    15,629,843 byte
 libvulkan_wrapper.so
-sha256  67a418a65cbf37a89520082ec0a73f94b7e4d9d6ce38d98c37546961ad6e3067
+sha256  4b360e7665a53437e89311b0446d497ef66d36f9aa0fae491e90baa78cb6a701
 ```
 
 Aset adalah prerelease pada tag `dxvm-v0.1` yang sudah ada. Download rilis
@@ -50,5 +50,6 @@ AIO Graphics Test dijalankan untuk setiap API:
 | D3D11 | berjalan, menghasilkan gambar |
 
 Tidak ada exception tersisa di `vkCreateInstance`, `vkCreateSwapchainKHR`,
-`vkQueuePresentKHR`, atau teardown pada run tersebut. DXVK 3.x tidak termasuk
-dalam verifikasi ini.
+`vkQueuePresentKHR`, atau teardown pada run tersebut. Hasil runtime itu adalah
+baseline v0.1; v0.2.0 adalah rebuild performa yang masih perlu diuji ulang di
+perangkat. DXVK 3.x tidak termasuk dalam verifikasi ini.

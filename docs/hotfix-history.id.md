@@ -52,3 +52,13 @@ urutan hotfix yang menghasilkan build terverifikasi.
 Dengan perubahan terakhir itu, DXVK 1.10.3 merender D3D8, D3D9, D3D10 dan
 D3D11. Lihat [verification.id.md](verification.id.md). DXVK 3.x masih
 eksperimen dan D3D12 butuh vkd3d-proton, bukan DXVK.
+
+## v0.2.0 — rilis performa
+
+- Menghapus log per-frame `QueuePresentKHR` / `AcquireNextImageKHR`. Wrapper WSI
+  langsung tetap dipakai, tapi tidak lagi menulis satu baris log per frame.
+- Mengembalikan jalur X11 DRM WSI asli Mesa sebagai default. Fallback CPU/SHM
+  tetap tersedia lewat `MESA_VK_WSI_DEBUG=sw`.
+- Menurunkan pesan filter `VkImageUsageFlags2CreateInfoKHR` dari error ke debug.
+
+Mulai rilis ini versi memakai semver; `v0.1` dibiarkan apa adanya.

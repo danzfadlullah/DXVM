@@ -1,5 +1,5 @@
 /build*/
-/dxvm-v0.1.tzst
+/dxvm-v*.tzst
 /out/
 *.o
 *.so

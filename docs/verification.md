@@ -29,10 +29,10 @@ PASS: device: 583 entrypoints, no duplicate slots
 ## Release asset
 
 ```
-sha256  3a80e1f959b509bd43c0ef663de8fbe301385e7c3143b05f85ba4949e92e3756
-size    15,642,424 bytes
+sha256  18d217eec298214539186f406eab42a44db685841af9a481f743b79c6008948d
+size    15,629,843 bytes
 libvulkan_wrapper.so
-sha256  67a418a65cbf37a89520082ec0a73f94b7e4d9d6ce38d98c37546961ad6e3067
+sha256  4b360e7665a53437e89311b0446d497ef66d36f9aa0fae491e90baa78cb6a701
 ```
 
 The asset is a prerelease under the existing `dxvm-v0.1` tag. The release
@@ -50,4 +50,6 @@ The AIO Graphics Test was run for each API:
 | D3D11 | starts, renders |
 
 No `vkCreateInstance`, `vkCreateSwapchainKHR`, `vkQueuePresentKHR` or teardown
-exception remains in that test run. DXVK 3.x is not part of this verification.
+exception remains in that test run. That runtime result is the v0.1 baseline;
+v0.2.0 is a performance-only rebuild that still needs a device retest. DXVK 3.x
+is not part of this verification.

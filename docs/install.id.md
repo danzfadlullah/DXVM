@@ -4,7 +4,7 @@
 
 ## Di Winlator / Bannerlator
 
-1. Unduh `dxvm-v0.1.tzst` dari
+1. Unduh `dxvm-vX.Y.Z.tzst` terbaru dari
    [halaman Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import lewat Wrapper Manager di aplikasi, atau ekstrak `usr/` ke root imagefs
    container.

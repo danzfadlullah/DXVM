@@ -15,7 +15,7 @@ eksperimen.
 
 ## Pasang
 
-1. Unduh `dxvm-v0.1.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Unduh `dxvm-vX.Y.Z.tzst` terbaru dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import lewat Wrapper Manager di aplikasi (atau ekstrak `usr/` ke root imagefs container).
 3. Pilih **DXVM** sebagai Vulkan wrapper untuk container/game.
 
@@ -40,7 +40,7 @@ dan patch Meson di `patches/`.
 
 - [Instalasi](docs/install.id.md)
 - [Build](docs/build.id.md)
-- [Riwayat hotfix](docs/hotfix-history.id.md)
+- [Changelog](CHANGELOG.md) · [Riwayat hotfix](docs/hotfix-history.id.md)
 - [Gap matrix](docs/gap-matrix.id.md) · [English](docs/gap-matrix.md)
 - [Verifikasi](docs/verification.id.md)
 - [Probe perangkat](docs/device-probe.txt)

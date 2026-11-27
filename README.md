@@ -14,7 +14,7 @@ start and render. DXVK 3.x support is experimental.
 
 ## Install
 
-1. Download `dxvm-v0.1.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Download the latest `dxvm-vX.Y.Z.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager (or extract `usr/` into the container imagefs root).
 3. Select **DXVM** as the Vulkan wrapper for the container/game.
 
@@ -39,7 +39,7 @@ and the Meson patches in `patches/`.
 
 - [Installation](docs/install.md)
 - [Build](docs/build.md)
-- [Hotfix history](docs/hotfix-history.md)
+- [Changelog](CHANGELOG.md) · [Hotfix history](docs/hotfix-history.md)
 - [Gap matrix](docs/gap-matrix.md) · [Indonesian](docs/gap-matrix.id.md)
 - [Verification](docs/verification.md)
 - [Device probe](docs/device-probe.txt)
