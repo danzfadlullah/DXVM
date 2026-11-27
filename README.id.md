@@ -107,8 +107,11 @@ paket menulis manifest dengan `library_path` relatif.
   tapi tambahkan `VK_LOADER_LAYERS_ALLOW=VK_LAYER_DXVM_WSI`; kalau tidak, layer
   mati dan DXVK 3.x tidak pernah sampai ke ICD. Hotfix #7 juga memaksa
   `VK_EXT_depth_clip_enable` dan `depthClipEnable=true` masuk daftar ekstensi/
-  fitur device, yang dibutuhkan DXVK 3.x sebelum adapter diterima. D3D12 butuh
-  vkd3d-proton, bukan DXVK.
+  fitur device, yang dibutuhkan DXVK 3.x sebelum adapter diterima. Hotfix #8
+  memaksa `VK_KHR_win32_surface` masuk daftar ekstensi instance ICD sendiri dan
+  menyembunyikan `VK_EXT_surface_maintenance1` /
+  `VK_KHR_surface_protected_capabilities` walau driver Mali melaporkannya. Layer
+  tetap dipakai sebagai cadangan. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
