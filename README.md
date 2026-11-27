@@ -108,7 +108,11 @@ the package writes a manifest with a relative `library_path`.
   adapter. Hotfix #8 hard-forces `VK_KHR_win32_surface` into the ICD's own
   instance extension list and hides `VK_EXT_surface_maintenance1` /
   `VK_KHR_surface_protected_capabilities` even if the Mali driver reports them.
-  The layer remains as a fallback. D3D12 needs vkd3d-proton, not DXVK.
+  The layer remains as a fallback. Hotfix #9 also declares
+  `VK_KHR_win32_surface` in the layer's manifest `instance_extensions` so the
+  loader injects it without having to load the layer library. Use
+  `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (not just `..._ALLOW`) together
+  with `VK_LOADER_LAYERS_DISABLE=*`. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
