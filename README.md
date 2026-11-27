@@ -116,8 +116,9 @@ the package writes a manifest with a relative `library_path`.
   field again: that field made this loader skip the layer entirely. Hotfix #12
   fixes `library_path` to the absolute Bannerlator imagefs path
   (`/data/user/0/com.winlator.banner/files/imagefs/usr/lib/libdxvm_wsi_layer.so`);
-  a bare filename or manifest-relative path made the loader skip the layer as
-  "not found". Use
+  hotfix #14 moves the manifest to `explicit_layer.d` as an explicit layer,
+  because this loader only resolved `VK_INSTANCE_LAYERS` against explicit
+  layers. Use
   `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (not just `..._ALLOW`) together
   with `VK_LOADER_LAYERS_DISABLE=*`. D3D12 needs vkd3d-proton, not DXVK.
 
