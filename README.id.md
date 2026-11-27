@@ -147,8 +147,10 @@ paket menulis manifest dengan `library_path` relatif.
   legacy. Hotfix #24 juga menangani struct privat Mesa
   `VK_STRUCTURE_TYPE_WSI_IMAGE_CREATE_INFO_MESA` di penyalin pNext, menghindari
   assert di `vk_structure_type_size`. Hotfix #25 menulis ulang filter itu sebagai
-  traversal linked-list langsung supaya struct usage2 benar-benar terbuang.
-  Untuk build ini, jangan set env var layer. D3D12 butuh vkd3d-proton, bukan DXVK.
+  traversal linked-list langsung supaya struct usage2 benar-benar terbuang; #26
+  mengosongkan `pNext` lama pada node hasil salinan agar node terakhir tidak
+  menunjuk kembali ke struct yang sudah dibuang. Untuk build ini, jangan set env
+  var layer. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
