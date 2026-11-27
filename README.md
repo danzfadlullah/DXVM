@@ -150,7 +150,8 @@ the package writes a manifest with a relative `library_path`.
   CPU/SHM WSI path and makes debug object naming a no-op, avoiding a crash on
   WSI-created swapchain objects. Hotfix #28 also makes swapchain/surface
   destruction a no-op, removing the last teardown crash. For this build, leave
-  layer env vars unset. D3D12 needs vkd3d-proton, not DXVK.
+  layer env vars unset. Hotfix #29 logs QueuePresentKHR/AcquireNextImageKHR to
+  diagnose the D3D8/9 blank-image path. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
