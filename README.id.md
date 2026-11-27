@@ -132,8 +132,10 @@ paket menulis manifest dengan `library_path` relatif.
   Hotfix #18 mengaktifkan XLIB WSI asli Mesa di build Android
   (`platforms=android,x11`, header xcb/X11, dependency libxcb/libX11-xcb yang
   di-resolve saat runtime) dan menghapus shim headless, mengikuti jalur surface
-  XLIB wrapper original. Untuk build ini, jangan set env var layer. D3D12 butuh
-  vkd3d-proton, bukan DXVK.
+  XLIB wrapper original. Hotfix #19 menghentikan forwarding query WSI surface ke
+  driver Android asli: entrypoint tersebut kini hanya dilayani oleh tabel WSI
+  Mesa, bukan trampoline DXVM. Untuk build ini, jangan set env var layer. D3D12
+  butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
