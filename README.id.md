@@ -18,7 +18,8 @@ melihat DXVM sebagai ICD, lalu DXVM meneruskan kerja ke driver asli.
 - Juga mendeteksi PanVK dan driver lain lewat
   `VkPhysicalDeviceDriverProperties` (`DXVM_DRIVER_MALI`, `DXVM_DRIVER_PANVK`,
   `DXVM_DRIVER_OTHER`).
-- Masih eksperimental. Belum divalidasi di perangkat nyata.
+- Terverifikasi di perangkat dengan DXVK 1.10.3: D3D8, D3D9, D3D10, dan D3D11
+  semuanya berjalan dan menghasilkan gambar. DXVK 3.x masih eksperimen.
 
 ## Yang ditiru
 
