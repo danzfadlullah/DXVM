@@ -159,7 +159,9 @@ paket menulis manifest dengan `library_path` relatif.
   WSI CPU/SHM yang hilang saat reorganisasi source tree. D3D10/11 berhasil;
   D3D8/9 masih blank. Hotfix #33 mematikan spoofing fitur DXVK 3.x untuk
   DXVK 1.10.3 supaya D3D9 melihat feature set driver asli, seperti wrapper
-  original. D3D12 butuh vkd3d-proton, bukan DXVK.
+  original. Hotfix #33 sudah divalidasi di perangkat dengan DXVK 1.10.3:
+  D3D8/9/10/11 semuanya menghasilkan gambar. Ini sekarang mainline yang
+  valid. DXVK 3.x masih eksperimental. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 

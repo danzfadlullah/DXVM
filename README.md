@@ -156,7 +156,9 @@ the package writes a manifest with a relative `library_path`.
   default lost during a source-tree reorganisation. D3D10/11 render; D3D8/9
   still present a blank image. Hotfix #33 disables DXVK 3.x feature spoofing
   for DXVK 1.10.3 so D3D9 sees the real driver feature set, matching the
-  original wrapper. D3D12 needs vkd3d-proton, not DXVK.
+  original wrapper. Hotfix #33 was verified on device with DXVK 1.10.3:
+  D3D8/9/10/11 all render. This is now the validated mainline. DXVK 3.x remains
+  experimental. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
