@@ -124,7 +124,10 @@ paket menulis manifest dengan `library_path` relatif.
   eksplisit; hotfix #15 menghapus `disable_environment`, yang hanya boleh untuk
   layer implisit dan membuat manifest eksplisit invalid. Pakai
   `VK_LOADER_LAYERS_ENABLE=VK_LAYER_DXVM_WSI` (bukan cuma `..._ALLOW`) bersama
-  `VK_LOADER_LAYERS_DISABLE=*`. D3D12 butuh vkd3d-proton, bukan DXVK.
+  `VK_LOADER_LAYERS_DISABLE=*`. Hotfix #16 menambahkan shim XLIB: DXVM kini
+  mengiklankan `VK_KHR_xlib_surface` dan memetakan `vkCreateXlibSurfaceKHR`
+  ke headless surface, mengembalikan jalur win32→xlib yang dipakai WineVulkan.
+  Untuk build ini, jangan set env var layer. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
