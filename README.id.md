@@ -144,8 +144,10 @@ paket menulis manifest dengan `library_path` relatif.
   `VK_ERROR_FORMAT_NOT_SUPPORTED` saat membuat image swapchain. Hotfix #23
   membuang `VkImageUsageFlags2CreateInfoKHR` dari `pNext` `VkImageCreateInfo`
   sebelum diteruskan ke driver Mali lama, lalu menggabungkan `usage`-nya ke field
-  legacy. Untuk build ini, jangan set env var layer. D3D12 butuh vkd3d-proton,
-  bukan DXVK.
+  legacy. Hotfix #24 juga menangani struct privat Mesa
+  `VK_STRUCTURE_TYPE_WSI_IMAGE_CREATE_INFO_MESA` di penyalin pNext, menghindari
+  assert di `vk_structure_type_size`. Untuk build ini, jangan set env var layer.
+  D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
