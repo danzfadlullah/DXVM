@@ -96,11 +96,10 @@ the package writes a manifest with a relative `library_path`.
 - Some platform/vendor-specific entrypoints (Android AHB, Win32/XCB surfaces,
   debug callbacks) return `NULL` from `vkGetDeviceProcAddr`.
 - Struct print logging is stubbed out; command logging still works.
-- DXVK 3.x needs a recent Windows Vulkan loader (`vulkan-1.dll`). Older Wine /
-  Proton builds bundled by Winlator / Bannerlator can reject `vkCreateInstance`
-  before the host ICD is reached. Hotfix #4 hides `VK_EXT_surface_maintenance1`
-  so DXVK does not request it. If DXVK still fails, update the Wine / Proton
-  component or use DXVK 1.10.3.
+- DXVK 3.x enables `VK_KHR_win32_surface` unconditionally. WineVulkan rejects
+  `vkCreateInstance` if the host ICD did not advertise that extension. Hotfix
+  #5 makes DXVM report it even under Mesa's `ANDROID_STRICT` filter. A recent
+  Wine / Proton build is still required. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
