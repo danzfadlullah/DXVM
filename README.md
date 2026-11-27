@@ -145,8 +145,9 @@ the package writes a manifest with a relative `library_path`.
   Hotfix #24 also handles Mesa's private `VK_STRUCTURE_TYPE_WSI_IMAGE_CREATE_INFO_MESA`
   in the pNext copier, avoiding an assert in `vk_structure_type_size`. Hotfix
   #25 rewrites that filter as a direct linked-list walk so the usage2 struct is
-  reliably removed. For this build, leave layer env vars unset. D3D12 needs
-  vkd3d-proton, not DXVK.
+  reliably removed; #26 clears copied nodes' stale `pNext` pointers so the last
+  node no longer points back at the filtered struct. For this build, leave layer
+  env vars unset. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Credits
 
