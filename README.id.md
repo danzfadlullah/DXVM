@@ -99,11 +99,10 @@ paket menulis manifest dengan `library_path` relatif.
 - Beberapa entrypoint spesifik platform/vendor (AHB Android, surface Win32/XCB,
   debug callback) mengembalikan `NULL` dari `vkGetDeviceProcAddr`.
 - Logging struct print dinonaktifkan; logging perintah masih berfungsi.
-- DXVK 3.x butuh Windows Vulkan loader (`vulkan-1.dll`) yang baru. Wine /
-  Proton lama bawaan Winlator / Bannerlator bisa menolak `vkCreateInstance`
-  sebelum ICD host dipanggil. Hotfix #4 menyembunyikan
-  `VK_EXT_surface_maintenance1` supaya DXVK tidak memintanya. Jika masih gagal,
-  perbarui komponen Wine / Proton atau pakai DXVK 1.10.3.
+- DXVK 3.x selalu mengaktifkan `VK_KHR_win32_surface`. WineVulkan menolak
+  `vkCreateInstance` kalau ICD host tidak mengiklankan ekstensi itu. Hotfix #5
+  memaksa DXVM melaporkannya meskipun filter `ANDROID_STRICT` Mesa aktif.
+  Wine / Proton tetap harus cukup baru. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Kredit
 
