@@ -41,6 +41,7 @@
 #include <inttypes.h>
 #include <unistd.h>
 #include <errno.h>
+#include <poll.h>
 #include <string.h>
 #include <fcntl.h>
 #include <arpa/inet.h>
@@ -86,6 +87,11 @@
 #endif
 
 #define MAX_DAMAGE_RECTS 64
+
+/* Upper bound for the X server's AHardwareBuffer handle ack.  Without this
+ * deadline a server that advertises modifier 1255 but never answers would
+ * block swapchain creation forever. */
+#define AHB_ACK_TIMEOUT_MS 3000
 
 struct wsi_x11_screen_resources {
    struct list_head link;
@@ -2769,21 +2775,61 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
                                               image->base.drm_modifier,
                                               fds);
       ahb_error = xcb_request_check(chain->conn, ahb_cookie);
-      if (ahb_error == NULL) {
-         uint8_t buf;
+
+      /* The X server writes one ack byte to the socket once it has consumed
+       * the AHardwareBuffer handle.  Bound the wait: a server that advertises
+       * modifier 1255 but never answers must not hang swapchain creation. */
+      bool ahb_ack_ok = ahb_error == NULL;
+      if (ahb_ack_ok) {
          xcb_flush(chain->conn);
-         read(sock_fds[0], &buf, 1);
+
+         struct pollfd pfd = {
+            .fd = sock_fds[0],
+            .events = POLLIN,
+         };
+         int polled;
+         do {
+            polled = poll(&pfd, 1, AHB_ACK_TIMEOUT_MS);
+         } while (polled < 0 && errno == EINTR);
+
+         uint8_t buf;
+         if (polled < 0) {
+            WLOGE("x11_image_init: poll() for AHB handle ack failed "
+                  "(errno %d, VkResult %d)", errno,
+                  VK_ERROR_INITIALIZATION_FAILED);
+            ahb_ack_ok = false;
+         } else if (polled == 0) {
+            WLOGE("x11_image_init: timed out after %d ms waiting for AHB "
+                  "handle ack (VkResult %d)", AHB_ACK_TIMEOUT_MS,
+                  VK_ERROR_INITIALIZATION_FAILED);
+            ahb_ack_ok = false;
+         } else if (!(pfd.revents & POLLIN)) {
+            WLOGE("x11_image_init: poll() reported AHB handle ack revents "
+                  "0x%x (VkResult %d)", pfd.revents,
+                  VK_ERROR_INITIALIZATION_FAILED);
+            ahb_ack_ok = false;
+         } else if (read(sock_fds[0], &buf, 1) != 1) {
+            /* A short read (0) or a failed read (-1) is not an ack. */
+            WLOGE("x11_image_init: short or failed read of AHB handle ack "
+                  "(errno %d, VkResult %d)", errno,
+                  VK_ERROR_INITIALIZATION_FAILED);
+            ahb_ack_ok = false;
+         }
       }
 
-      /* XCB took ownership of the duplicated fds when the request was sent. */
+      /* XCB took ownership of the duplicated plane fds when the request was
+       * sent.  Only the two socket ends belong to us; close them exactly once
+       * on every exit below and never leave one owned by the image. */
       close(sock_fds[0]);
       close(sock_fds[1]);
       image->base.dma_buf_fd = -1;
 
-      if (ahb_error != NULL) {
-         WLOGE("x11_image_init: xcb_dri3_pixmap_from_buffers_checked failed "
-               "(VkResult %d)", VK_ERROR_INITIALIZATION_FAILED);
-         free(ahb_error);
+      if (!ahb_ack_ok) {
+         if (ahb_error != NULL) {
+            WLOGE("x11_image_init: xcb_dri3_pixmap_from_buffers_checked failed "
+                  "(VkResult %d)", VK_ERROR_INITIALIZATION_FAILED);
+            free(ahb_error);
+         }
          goto fail_image;
       }
       goto out_fence;

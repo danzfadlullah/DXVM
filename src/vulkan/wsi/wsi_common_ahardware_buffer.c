@@ -33,6 +33,21 @@ wsi_get_ahardware_buffer_blit_type(const struct wsi_device *wsi,
    AHardwareBuffer *ahardware_buffer;
    VkResult result;
 
+   /* WSI_GET_CB assigns proc_addr() verbatim, so a driver without
+    * VK_ANDROID_external_memory_android_hardware_buffer leaves these NULL.
+    * Forced AHB skips the capability probe, so never call through them; this
+    * return is safe only because the AHB configure entry point turns the
+    * missing callbacks into a clean Vulkan error before any allocation. */
+   if (wsi->GetAndroidHardwareBufferPropertiesANDROID == NULL ||
+       wsi->GetPhysicalDeviceImageFormatProperties2 == NULL) {
+      WLOGE("wsi_get_ahardware_buffer_blit_type: driver lacks required AHB "
+            "callbacks (GetAndroidHardwareBufferPropertiesANDROID=%s, "
+            "GetPhysicalDeviceImageFormatProperties2=%s)",
+            wsi->GetAndroidHardwareBufferPropertiesANDROID ? "present" : "NULL",
+            wsi->GetPhysicalDeviceImageFormatProperties2 ? "present" : "NULL");
+      return WSI_SWAPCHAIN_IMAGE_BLIT;
+   }
+
    if (AHardwareBuffer_allocate(&(AHardwareBuffer_Desc){
           .width = 500,
           .height = 500,
@@ -112,6 +127,15 @@ wsi_create_ahardware_buffer_image_mem(const struct wsi_swapchain *chain,
    const struct wsi_device *wsi = chain->wsi;
    VkImage old_image = image->image;
    VkResult result;
+
+   /* Defensive guard: configure already rejects missing callbacks, but keep
+    * create_mem safe if it is ever reached through another call path. */
+   if (wsi->GetAndroidHardwareBufferPropertiesANDROID == NULL) {
+      WLOGE("wsi_create_ahardware_buffer_image_mem: "
+            "GetAndroidHardwareBufferPropertiesANDROID is NULL");
+      return vk_errorf(NULL, VK_ERROR_EXTENSION_NOT_PRESENT,
+                       "AHardwareBuffer properties callback is not available");
+   }
 
    if (AHardwareBuffer_allocate(info->ahardware_buffer_desc,
                                 &image->ahardware_buffer) != 0) {
@@ -194,6 +218,15 @@ wsi_create_ahardware_buffer_blit_context(const struct wsi_swapchain *chain,
    VkResult result;
    const VkExternalMemoryHandleTypeFlags handle_types =
       VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+
+   /* Defensive guard: never call a NULL properties callback even if this
+    * create_mem hook is reached without configure's clean-error path. */
+   if (wsi->GetAndroidHardwareBufferPropertiesANDROID == NULL) {
+      WLOGE("wsi_create_ahardware_buffer_blit_context: "
+            "GetAndroidHardwareBufferPropertiesANDROID is NULL");
+      return vk_errorf(NULL, VK_ERROR_EXTENSION_NOT_PRESENT,
+                       "AHardwareBuffer properties callback is not available");
+   }
 
    if (AHardwareBuffer_allocate(info->ahardware_buffer_desc,
                                 &image->ahardware_buffer) != 0) {
@@ -359,6 +392,23 @@ wsi_configure_ahardware_buffer_image(const struct wsi_swapchain *chain,
    VkResult result;
    const VkExternalMemoryHandleTypeFlags handle_types =
       VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+
+   /* proc_addr() returns NULL when the ICD does not expose
+    * VK_ANDROID_external_memory_android_hardware_buffer.  Forced AHB bypasses
+    * the capability probe, so reject that case here with a clean Vulkan error
+    * before allocating an AHardwareBuffer or calling any callback.  This is an
+    * error, not a silent SW fallback -- wsi_device->sw is untouched. */
+   if (chain->wsi->GetAndroidHardwareBufferPropertiesANDROID == NULL ||
+       chain->wsi->GetPhysicalDeviceImageFormatProperties2 == NULL) {
+      WLOGE("wsi_configure_ahardware_buffer_image: driver lacks required AHB "
+            "callbacks (GetAndroidHardwareBufferPropertiesANDROID=%s, "
+            "GetPhysicalDeviceImageFormatProperties2=%s); "
+            "forced AHB cannot be honoured",
+            chain->wsi->GetAndroidHardwareBufferPropertiesANDROID ? "present" : "NULL",
+            chain->wsi->GetPhysicalDeviceImageFormatProperties2 ? "present" : "NULL");
+      return vk_errorf(NULL, VK_ERROR_EXTENSION_NOT_PRESENT,
+                       "AHardwareBuffer Vulkan callbacks are not available");
+   }
 
    result = wsi_configure_image(chain, pCreateInfo,
                                 blit ? 0 : handle_types, info);

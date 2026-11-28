@@ -119,6 +119,15 @@ dxvm_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
 static bool
 dxvm_ahb_importable(const struct dxvm_physical_device *pdevice)
 {
+   /* The ICD may not expose GetPhysicalDeviceImageFormatProperties2 at all.
+    * Never call through a NULL dispatch pointer: report "not importable" with
+    * a diagnostic so the caller can fail cleanly instead of crashing. */
+   if (pdevice->dispatch_table.GetPhysicalDeviceImageFormatProperties2 == NULL) {
+      WLOGE("dxvm_ahb_importable: "
+            "GetPhysicalDeviceImageFormatProperties2 is unavailable");
+      return false;
+   }
+
    VkPhysicalDeviceExternalImageFormatInfo external_info = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
       .handleType =

@@ -104,4 +104,55 @@ assert ahb_present.count("close(sock_fds[1])") >= 4, \
 assert ahb_present.count("image->base.dma_buf_fd = -1") >= 5, \
     "an AHB exit path leaves a socket fd owned by the image"
 
+# Final fix wave: forced AHB on a driver without AHB support must fail with a
+# clean Vulkan error instead of dereferencing a NULL dispatch callback.
+assert "VK_ERROR_EXTENSION_NOT_PRESENT" in ahb_c, \
+    "AHB module has no clean missing-extension Vulkan error"
+
+def guard_precedes_first_use(body: str, first_use: str, callbacks: tuple) -> None:
+    """Require a NULL check of every callback before its first invocation."""
+    use_at = body.find(first_use)
+    assert use_at >= 0, f"callback use {first_use!r} not found"
+    guard_at = body.find("== NULL")
+    assert 0 <= guard_at < use_at, \
+        "NULL-callback guard must precede the first callback use"
+    guard_block = body[body.rfind("if (", 0, guard_at):body.find("}", guard_at)]
+    for cb in callbacks:
+        assert cb in guard_block, \
+            f"NULL-callback guard does not check {cb}"
+
+
+configure_body = function_body(ahb_c, "wsi_configure_ahardware_buffer_image")
+guard_precedes_first_use(configure_body, "wsi_configure_image(",
+                         ("GetAndroidHardwareBufferPropertiesANDROID",
+                          "GetPhysicalDeviceImageFormatProperties2"))
+
+blit_body = function_body(ahb_c, "wsi_get_ahardware_buffer_blit_type")
+guard_precedes_first_use(blit_body, "wsi->GetAndroidHardwareBufferPropertiesANDROID(",
+                         ("GetAndroidHardwareBufferPropertiesANDROID",
+                          "GetPhysicalDeviceImageFormatProperties2"))
+
+for ahb_fn in ("wsi_create_ahardware_buffer_image_mem",
+               "wsi_create_ahardware_buffer_blit_context"):
+    guard_precedes_first_use(function_body(ahb_c, ahb_fn),
+                             "wsi->GetAndroidHardwareBufferPropertiesANDROID(",
+                             ("GetAndroidHardwareBufferPropertiesANDROID",))
+
+assert "dispatch_table.GetPhysicalDeviceImageFormatProperties2 == NULL" in physical_c, \
+    "dxvm_ahb_importable does not guard the physical-device dispatch callback"
+
+# The X11 AHB handle handshake must bound its wait and check read().
+ahb_handshake = ahb_present[ahb_present.index("xcb_dri3_pixmap_from_buffers_checked"):
+                            ahb_present.index("goto out_fence")]
+assert "poll(" in ahb_handshake, "AHB handle ack handshake has no poll() deadline"
+assert re.search(r"#define\s+AHB_ACK_TIMEOUT_MS\s+\d+", x11_c), \
+    "AHB handle ack handshake has no bounded timeout constant"
+assert re.search(r"read\(sock_fds\[0\],\s*&buf,\s*1\)\s*!=\s*1", ahb_handshake), \
+    "AHB handle ack read() return value is not checked"
+
+# Both switch sites in wsi_common.c must wire WSI_IMAGE_TYPE_AHB.
+common_c = source("src/vulkan/wsi/wsi_common.c")
+assert common_c.count("case WSI_IMAGE_TYPE_AHB:") >= 2, \
+    "wsi_common.c is missing WSI_IMAGE_TYPE_AHB wiring"
+
 print("PASS: AHB WSI contract")
