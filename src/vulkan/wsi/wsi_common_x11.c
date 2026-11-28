@@ -2677,12 +2677,16 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
       xcb_generic_error_t *ahb_error;
 
       if (socketpair(AF_UNIX, SOCK_STREAM, 0, sock_fds) < 0) {
+         WLOGE("x11_image_init: socketpair failed (errno %d, VkResult %d)",
+               errno, VK_ERROR_INITIALIZATION_FAILED);
          image->base.dma_buf_fd = -1;
          goto fail_image;
       }
 
       if (AHardwareBuffer_sendHandleToUnixSocket(image->base.ahardware_buffer,
                                                  sock_fds[0]) != 0) {
+         WLOGE("x11_image_init: AHardwareBuffer_sendHandleToUnixSocket failed "
+               "(VkResult %d)", VK_ERROR_INITIALIZATION_FAILED);
          close(sock_fds[0]);
          close(sock_fds[1]);
          image->base.dma_buf_fd = -1;
@@ -2723,6 +2727,8 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
          vk_free(pAllocator, modifiers[i]);
 
       if (!has_ahb_modifier) {
+         WLOGE("x11_image_init: server has no AHB DRI3 modifier "
+               "(VkResult %d)", VK_ERROR_INITIALIZATION_FAILED);
          close(sock_fds[0]);
          close(sock_fds[1]);
          image->base.dma_buf_fd = -1;
@@ -2733,6 +2739,8 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
       for (int i = 0; i < image->base.num_planes; i++) {
          fds[i] = os_dupfd_cloexec(image->base.dma_buf_fd);
          if (fds[i] == -1) {
+            WLOGE("x11_image_init: os_dupfd_cloexec failed for plane %d "
+                  "(VkResult %d)", i, VK_ERROR_OUT_OF_HOST_MEMORY);
             for (int j = 0; j < i; j++)
                close(fds[j]);
             close(sock_fds[0]);
@@ -2773,6 +2781,8 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
       image->base.dma_buf_fd = -1;
 
       if (ahb_error != NULL) {
+         WLOGE("x11_image_init: xcb_dri3_pixmap_from_buffers_checked failed "
+               "(VkResult %d)", VK_ERROR_INITIALIZATION_FAILED);
          free(ahb_error);
          goto fail_image;
       }

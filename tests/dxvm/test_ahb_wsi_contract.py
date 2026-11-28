@@ -81,4 +81,27 @@ assert "VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT" in physical_c
 # over wants_ahardware_buffer in wsi_common_x11.c.
 assert 'unsetenv("MESA_VK_WSI_DEBUG")' in instance_c
 
+# Task 5: AHB allocation/socket cleanup and WLOGE diagnostics on error paths.
+assert "WLOGE(" in ahb_c, "AHB module has no WLOGE diagnostics"
+assert "AHardwareBuffer_release(" in ahb_c
+for ahb_fn in ("wsi_create_ahardware_buffer_image_mem",
+               "wsi_create_ahardware_buffer_blit_context"):
+    body = function_body(ahb_c, ahb_fn)
+    assert f'WLOGE("{ahb_fn}:' in body, \
+        f"{ahb_fn}() lacks function-tagged WLOGE diagnostics"
+    assert "release_ahardware_buffer(" in body or "AHardwareBuffer_release(" in body, \
+        f"{ahb_fn}() does not release the AHB on an error path"
+
+x11_init_body = function_body(x11_c, "x11_image_init")
+ahb_present = x11_init_body[x11_init_body.index("if (image->base.ahardware_buffer != NULL)"):]
+assert ahb_present.count('WLOGE("x11_image_init:') >= 4, \
+    "x11_image_init AHB error paths lack function-tagged WLOGE diagnostics"
+assert ahb_present.count("close(sock_fds[0])") >= 4, \
+    "an AHB error path leaks sock_fds[0]"
+assert ahb_present.count("close(sock_fds[1])") >= 4, \
+    "an AHB error path leaks sock_fds[1]"
+# The socket must never be adopted as the image's dma_buf_fd on an error exit.
+assert ahb_present.count("image->base.dma_buf_fd = -1") >= 5, \
+    "an AHB exit path leaves a socket fd owned by the image"
+
 print("PASS: AHB WSI contract")
