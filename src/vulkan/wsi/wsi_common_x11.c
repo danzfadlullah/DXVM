@@ -2676,14 +2676,17 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
       int fds[4] = { -1, -1, -1, -1 };
       xcb_generic_error_t *ahb_error;
 
-      if (socketpair(AF_UNIX, SOCK_STREAM, 0, sock_fds) < 0)
-         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      if (socketpair(AF_UNIX, SOCK_STREAM, 0, sock_fds) < 0) {
+         image->base.dma_buf_fd = -1;
+         goto fail_image;
+      }
 
       if (AHardwareBuffer_sendHandleToUnixSocket(image->base.ahardware_buffer,
                                                  sock_fds[0]) != 0) {
          close(sock_fds[0]);
          close(sock_fds[1]);
-         return VK_ERROR_OUT_OF_HOST_MEMORY;
+         image->base.dma_buf_fd = -1;
+         goto fail_image;
       }
 
       image->base.dma_buf_fd = sock_fds[1];
@@ -2722,7 +2725,8 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
       if (!has_ahb_modifier) {
          close(sock_fds[0]);
          close(sock_fds[1]);
-         return VK_ERROR_FORMAT_NOT_SUPPORTED;
+         image->base.dma_buf_fd = -1;
+         goto fail_image;
       }
 
       /* XCB requires an array of file descriptors but we only have one. */
@@ -2733,7 +2737,8 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
                close(fds[j]);
             close(sock_fds[0]);
             close(sock_fds[1]);
-            return VK_ERROR_OUT_OF_HOST_MEMORY;
+            image->base.dma_buf_fd = -1;
+            goto fail_image;
          }
       }
 
