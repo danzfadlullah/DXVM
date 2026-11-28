@@ -61,4 +61,12 @@ for fmt in ("VK_FORMAT_R8G8B8A8_UNORM", "VK_FORMAT_B8G8R8A8_UNORM",
     assert f"case {fmt}:" in format_body, f"missing AHB format case {fmt}"
 assert "unreachable" not in format_body
 
+x11_path = MESA_ROOT / "src/vulkan/wsi/wsi_common_x11.c"
+x11_c = x11_path.read_text(errors="replace")
+
+assert "wants_ahardware_buffer" in x11_c
+assert "AHardwareBuffer_sendHandleToUnixSocket" in x11_c
+assert "socketpair(AF_UNIX, SOCK_STREAM, 0" in x11_c
+assert "1255" in x11_c
+
 print("PASS: AHB WSI contract")

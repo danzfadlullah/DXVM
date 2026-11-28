@@ -38,6 +38,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <inttypes.h>
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
@@ -68,6 +69,8 @@
 #include "wsi_common_entrypoints.h"
 #include "wsi_common_private.h"
 #include "wsi_common_queue.h"
+#include "vulkan/dxvm/dxvm_log.h"
+#include <android/hardware_buffer.h>
 #include "loader/loader_dri_helper_screen.h"
 
 #ifdef HAVE_SYS_SHM_H
@@ -1635,6 +1638,14 @@ x11_get_wsi_image(struct wsi_swapchain *wsi_chain, uint32_t image_index)
 #ifdef HAVE_X11_DRM
 static bool
 wsi_x11_swapchain_query_dri3_modifiers_changed(struct x11_swapchain *chain);
+
+static void
+wsi_x11_get_dri3_modifiers(struct wsi_x11_connection *wsi_conn,
+                           xcb_connection_t *conn, xcb_window_t window,
+                           uint8_t depth, uint8_t bpp,
+                           uint64_t **modifiers_in, uint32_t *num_modifiers_in,
+                           uint32_t *num_tranches_in,
+                           const VkAllocationCallbacks *pAllocator);
 #endif
 static VkResult
 x11_wait_for_explicit_sync_release_submission(struct x11_swapchain *chain,
@@ -2657,6 +2668,112 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
    }
    image->pixmap = xcb_generate_id(chain->conn);
 
+   if (image->base.ahardware_buffer != NULL) {
+      /* AHardwareBuffer is handed to the X server as an fd sent over an
+       * AF_UNIX socket pair. The server expects DRI3 modifier 1255 for it.
+       */
+      int sock_fds[2] = { -1, -1 };
+      int fds[4] = { -1, -1, -1, -1 };
+      xcb_generic_error_t *ahb_error;
+
+      if (socketpair(AF_UNIX, SOCK_STREAM, 0, sock_fds) < 0)
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+      if (AHardwareBuffer_sendHandleToUnixSocket(image->base.ahardware_buffer,
+                                                 sock_fds[0]) != 0) {
+         close(sock_fds[0]);
+         close(sock_fds[1]);
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      }
+
+      image->base.dma_buf_fd = sock_fds[1];
+      image->base.drm_modifier = 1255;
+
+      uint64_t *modifiers[2] = { NULL, NULL };
+      uint32_t num_modifiers[2] = { 0, 0 };
+      uint32_t num_tranches = 0;
+      wsi_x11_get_dri3_modifiers(
+         wsi_x11_get_connection((struct wsi_device *)chain->base.wsi,
+                                chain->conn),
+         chain->conn, chain->window, (uint8_t)chain->depth, 32,
+         modifiers, num_modifiers, &num_tranches, pAllocator);
+
+      bool has_ahb_modifier = false;
+      for (uint32_t i = 0; i < num_tranches; i++) {
+         for (uint32_t j = 0; j < num_modifiers[i]; j++) {
+            if (modifiers[i][j] == 1255)
+               has_ahb_modifier = true;
+         }
+      }
+
+      if (!has_ahb_modifier) {
+         for (uint32_t i = 0; i < num_tranches; i++) {
+            for (uint32_t j = 0; j < num_modifiers[i]; j++) {
+               WLOGE("AHB DRI3 modifier list[%u][%u] = %" PRIu64,
+                     i, j, modifiers[i][j]);
+            }
+         }
+         WLOGE("AHB present requires DRI3 modifier 1255, which the server does not advertise");
+      }
+
+      for (uint32_t i = 0; i < ARRAY_SIZE(modifiers); i++)
+         vk_free(pAllocator, modifiers[i]);
+
+      if (!has_ahb_modifier) {
+         close(sock_fds[0]);
+         close(sock_fds[1]);
+         return VK_ERROR_FORMAT_NOT_SUPPORTED;
+      }
+
+      /* XCB requires an array of file descriptors but we only have one. */
+      for (int i = 0; i < image->base.num_planes; i++) {
+         fds[i] = os_dupfd_cloexec(image->base.dma_buf_fd);
+         if (fds[i] == -1) {
+            for (int j = 0; j < i; j++)
+               close(fds[j]);
+            close(sock_fds[0]);
+            close(sock_fds[1]);
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+         }
+      }
+
+      xcb_void_cookie_t ahb_cookie =
+         xcb_dri3_pixmap_from_buffers_checked(chain->conn,
+                                              image->pixmap,
+                                              chain->window,
+                                              image->base.num_planes,
+                                              pCreateInfo->imageExtent.width,
+                                              pCreateInfo->imageExtent.height,
+                                              image->base.row_pitches[0],
+                                              image->base.offsets[0],
+                                              image->base.row_pitches[1],
+                                              image->base.offsets[1],
+                                              image->base.row_pitches[2],
+                                              image->base.offsets[2],
+                                              image->base.row_pitches[3],
+                                              image->base.offsets[3],
+                                              chain->depth, bpp,
+                                              image->base.drm_modifier,
+                                              fds);
+      ahb_error = xcb_request_check(chain->conn, ahb_cookie);
+      if (ahb_error == NULL) {
+         uint8_t buf;
+         xcb_flush(chain->conn);
+         read(sock_fds[0], &buf, 1);
+      }
+
+      /* XCB took ownership of the duplicated fds when the request was sent. */
+      close(sock_fds[0]);
+      close(sock_fds[1]);
+      image->base.dma_buf_fd = -1;
+
+      if (ahb_error != NULL) {
+         free(ahb_error);
+         goto fail_image;
+      }
+      goto out_fence;
+   }
+
    if (image->base.drm_modifier != DRM_FORMAT_MOD_INVALID) {
       /* If the image has a modifier, we must have DRI3 v1.2. */
       assert(chain->has_dri3_modifiers);
@@ -2912,7 +3029,8 @@ wsi_x11_swapchain_query_dri3_modifiers_changed(struct x11_swapchain *chain)
 {
    const struct wsi_device *wsi_device = chain->base.wsi;
 
-   if (wsi_device->sw || !use_modifiers(wsi_device))
+   if (wsi_device->sw || wsi_device->wants_ahardware_buffer ||
+       !use_modifiers(wsi_device))
       return false;
 
    struct wsi_drm_image_params drm_image_params;
@@ -3344,6 +3462,7 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
 #endif
    struct wsi_base_image_params *image_params = NULL;
    struct wsi_cpu_image_params cpu_image_params;
+   struct wsi_base_image_params ahb_image_params;
    uint64_t *modifiers[2] = {NULL, NULL};
    if (wsi_device->sw) {
       cpu_image_params = (struct wsi_cpu_image_params) {
@@ -3351,6 +3470,11 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
          .alloc_shm = wsi_conn->has_mit_shm ? &alloc_shm : NULL,
       };
       image_params = &cpu_image_params.base;
+   } else if (wsi_device->wants_ahardware_buffer) {
+      ahb_image_params = (struct wsi_base_image_params) {
+         .image_type = WSI_IMAGE_TYPE_AHB,
+      };
+      image_params = &ahb_image_params;
    } else {
 #ifdef HAVE_X11_DRM
       drm_image_params = (struct wsi_drm_image_params) {
