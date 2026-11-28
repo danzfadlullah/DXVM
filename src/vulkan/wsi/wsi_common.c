@@ -50,6 +50,10 @@
 #include <unistd.h>
 #endif
 
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+#include <android/hardware_buffer.h>
+#endif
+
 uint64_t WSI_DEBUG;
 
 static const struct debug_control debug_control[] = {
@@ -214,6 +218,9 @@ wsi_device_init(struct wsi_device *wsi,
    WSI_GET_CB(EndCommandBuffer);
    WSI_GET_CB(FreeMemory);
    WSI_GET_CB(FreeCommandBuffers);
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   WSI_GET_CB(GetAndroidHardwareBufferPropertiesANDROID);
+#endif
    WSI_GET_CB(GetBufferMemoryRequirements);
    WSI_GET_CB(GetFenceStatus);
    WSI_GET_CB(GetImageDrmFormatModifierPropertiesEXT);
@@ -446,6 +453,10 @@ get_blit_type(const struct wsi_device *wsi,
       return WSI_SWAPCHAIN_IMAGE_BLIT;
    }
 #endif
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   case WSI_IMAGE_TYPE_AHB:
+      return wsi_get_ahardware_buffer_blit_type(wsi, params, device);
+#endif
    default:
       UNREACHABLE("Invalid image type");
    }
@@ -486,6 +497,10 @@ configure_image(const struct wsi_swapchain *chain,
          container_of(params, const struct wsi_metal_image_params, base);
       return wsi_metal_configure_image(chain, pCreateInfo, metal_params, info);
    }
+#endif
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   case WSI_IMAGE_TYPE_AHB:
+      return wsi_configure_ahardware_buffer_image(chain, pCreateInfo, params, info);
 #endif
    default:
       UNREACHABLE("Invalid image type");
@@ -879,6 +894,10 @@ wsi_destroy_image_info(const struct wsi_swapchain *chain,
       vk_free(&chain->alloc, info->modifier_props);
       info->modifier_props = NULL;
    }
+   if (info->ahardware_buffer_desc != NULL) {
+      vk_free(&chain->alloc, info->ahardware_buffer_desc);
+      info->ahardware_buffer_desc = NULL;
+   }
 }
 
 VkResult
@@ -1027,6 +1046,11 @@ wsi_destroy_image(const struct wsi_swapchain *chain,
                   struct wsi_image *image)
 {
    const struct wsi_device *wsi = chain->wsi;
+
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   if (image->ahardware_buffer)
+      AHardwareBuffer_release(image->ahardware_buffer);
+#endif
 
 #ifndef _WIN32
    if (image->dma_buf_fd >= 0)

@@ -169,6 +169,8 @@ struct wsi_device {
 
    bool sw;
 
+   bool wants_ahardware_buffer;
+
    /* Set to true if the implementation is ok with linear WSI images. */
    bool wants_linear;
 
@@ -238,6 +240,9 @@ struct wsi_device {
    WSI_CB(EndCommandBuffer);
    WSI_CB(FreeMemory);
    WSI_CB(FreeCommandBuffers);
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   WSI_CB(GetAndroidHardwareBufferPropertiesANDROID);
+#endif
    WSI_CB(GetBufferMemoryRequirements);
    WSI_CB(GetCalibratedTimestampsKHR);
    WSI_CB(GetFenceStatus);

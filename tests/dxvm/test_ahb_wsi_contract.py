@@ -8,6 +8,7 @@ here as the implementation grows, so this stays the single contract test.
 Usage:
     python3 /root/workspace/mesa/tests/dxvm/test_ahb_wsi_contract.py
 """
+import re
 from pathlib import Path
 
 MESA_ROOT = Path(__file__).resolve().parents[2]
@@ -28,4 +29,36 @@ assert "bool wants_ahardware_buffer" in common_h
 assert "GetAndroidHardwareBufferPropertiesANDROID" in common_h
 assert "wsi_common_ahardware_buffer.c" in meson_build
 
-print("PASS: AHB WSI ABI surface")
+ahb_path = MESA_ROOT / "src/vulkan/wsi/wsi_common_ahardware_buffer.c"
+assert ahb_path.is_file(), "AHB module missing"
+ahb_c = ahb_path.read_text(errors="replace")
+
+# Both entry points consumed by wsi_common.c must be exported definitions.
+assert re.search(r"^enum wsi_swapchain_blit_type\nwsi_get_ahardware_buffer_blit_type\(",
+                 ahb_c, re.MULTILINE)
+assert re.search(r"^VkResult\nwsi_configure_ahardware_buffer_image\(",
+                 ahb_c, re.MULTILINE)
+
+
+def function_body(text: str, name: str) -> str:
+    """Return the braced body of the first definition of name()."""
+    start = text.index(name + "(")
+    brace = text.index("{", start)
+    depth = 0
+    for i in range(brace, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace:i + 1]
+    raise AssertionError(f"unterminated body for {name}()")
+
+
+format_body = function_body(ahb_c, "to_ahardware_buffer_format")
+for fmt in ("VK_FORMAT_R8G8B8A8_UNORM", "VK_FORMAT_B8G8R8A8_UNORM",
+            "VK_FORMAT_R5G6B5_UNORM_PACK16", "VK_FORMAT_A2R10G10B10_UNORM_PACK32"):
+    assert f"case {fmt}:" in format_body, f"missing AHB format case {fmt}"
+assert "unreachable" not in format_body
+
+print("PASS: AHB WSI contract")
