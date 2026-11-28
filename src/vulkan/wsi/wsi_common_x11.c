@@ -2740,7 +2740,7 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
          fds[i] = os_dupfd_cloexec(image->base.dma_buf_fd);
          if (fds[i] == -1) {
             WLOGE("x11_image_init: os_dupfd_cloexec failed for plane %d "
-                  "(VkResult %d)", i, VK_ERROR_OUT_OF_HOST_MEMORY);
+                  "(VkResult %d)", i, VK_ERROR_INITIALIZATION_FAILED);
             for (int j = 0; j < i; j++)
                close(fds[j]);
             close(sock_fds[0]);
