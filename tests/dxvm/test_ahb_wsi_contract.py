@@ -77,5 +77,8 @@ assert "DXVM_WSI_AHB" in instance_c
 assert 'setenv("MESA_VK_WSI_DEBUG", "sw", 0)' not in instance_c
 assert "dxvm_ahb_importable" in physical_c
 assert "VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT" in physical_c
+# Forced AHB must clear a stale SW WSI selection, which takes precedence
+# over wants_ahardware_buffer in wsi_common_x11.c.
+assert 'unsetenv("MESA_VK_WSI_DEBUG")' in instance_c
 
 print("PASS: AHB WSI contract")

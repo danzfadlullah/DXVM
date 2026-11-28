@@ -551,8 +551,13 @@ dxvm_apply_wsi_env(struct dxvm_instance *instance)
    }
 
    if (strcmp(ahb, "1") == 0) {
-      /* Leave MESA_VK_WSI_DEBUG alone: requiring AHB must fail fast, not
-       * quietly re-enable the software WSI path. */
+      /* wsi->sw is checked before wants_ahardware_buffer, so a leftover
+       * MESA_VK_WSI_DEBUG=sw would silently override the forced AHB path. */
+      const char *wsi_debug = getenv("MESA_VK_WSI_DEBUG");
+      if (wsi_debug) {
+         WLOGE("DXVM_WSI_AHB=1 overriding MESA_VK_WSI_DEBUG=%s", wsi_debug);
+         unsetenv("MESA_VK_WSI_DEBUG");
+      }
       instance->force_ahb = true;
       WLOG("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
       return;
