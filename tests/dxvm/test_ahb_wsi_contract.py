@@ -69,4 +69,13 @@ assert "AHardwareBuffer_sendHandleToUnixSocket" in x11_c
 assert "socketpair(AF_UNIX, SOCK_STREAM, 0" in x11_c
 assert "1255" in x11_c
 
+# Task 4: one-time AHB capability probe and the DXVM_WSI_AHB decision.
+instance_c = source("src/vulkan/dxvm/dxvm_instance.c")
+physical_c = source("src/vulkan/dxvm/dxvm_physical_device.c")
+
+assert "DXVM_WSI_AHB" in instance_c
+assert 'setenv("MESA_VK_WSI_DEBUG", "sw", 0)' not in instance_c
+assert "dxvm_ahb_importable" in physical_c
+assert "VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT" in physical_c
+
 print("PASS: AHB WSI contract")
