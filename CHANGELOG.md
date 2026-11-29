@@ -1,24 +1,30 @@
 # Changelog
 
-Versions follow [semantic versioning](https://semver.org/). The `v0.1` tag and
-asset are kept unchanged.
+Versions follow [semantic versioning](https://semver.org/).
 
-## v0.2.0
+## v0.2.30 — final
 
-Performance release:
+Final validated build of the 0.2.x optimization line.
 
-- Removed per-frame `QueuePresentKHR` / `AcquireNextImageKHR` logging.
-- Restored Mesa's native X11 DRM WSI path as the default; `MESA_VK_WSI_DEBUG=sw`
-  remains available as a fallback.
-- Reduced one-time `VkImageUsageFlags2CreateInfoKHR` filter message to debug.
+- Native AHardwareBuffer WSI is enabled by default; `DXVM_WSI_AHB=0` opts out.
+- DXVK/HUDs show `DXVM(Mali-G615 MC2)`.
+- AHB swapchain uses XSync fences with PID-namespaced IDs, so switching between
+  D3D9 and D3D11 no longer triggers `BadIDChoice` on SYNC `CreateFence`.
+- Depth-clip extension is hidden from DXVK 1.10.3, matching the original
+  wrapper; emulation remains for DXVK 3.x.
+- Pipeline patches deep-copy every Vulkan struct they modify.
+- XFixes calls are guarded; AHB blit usage is fixed at `0x333`; socketpair is
+  closed immediately after the ACK.
 
-Baseline verification from v0.1: DXVK 1.10.3 renders D3D8, D3D9, D3D10 and
-D3D11 on Mali-G615 MC2.
+Validated on Mali-G615 MC2 with DXVK 1.10.3: D3D8, D3D9, D3D10 and D3D11 all
+render. D3D11 cube test: 884–1058 FPS with debug env vars unset (original
+wrapper: about 436 FPS).
 
-Details: [hotfix history](docs/hotfix-history.md) ·
-[Bahasa Indonesia](docs/hotfix-history.id.md)
+Earlier v0.2.x prereleases were intermediate debugging builds and have been
+removed; this release consolidates them.
 
 ## v0.1
 
 Initial hotfix series: ICD packaging, loader/extension fixes, XLIB WSI,
-swapchain image compatibility, present-path wrappers and teardown fixes.
+swapchain image compatibility, present-path wrappers and teardown fixes. The
+v0.1 branch is kept for reference.

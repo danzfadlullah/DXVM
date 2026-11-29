@@ -382,8 +382,6 @@ static VkResult dxvm_vulkan_init()
    uint32_t prop_count = VK_INSTANCE_EXTENSION_COUNT;
    VkResult result;
 
-   /* Use Mesa's native X11 DRM WSI by default.  Users can still select the
-    * CPU/SHM path explicitly with MESA_VK_WSI_DEBUG=sw. */
    if (supported_instance_extensions)
       return VK_SUCCESS;
 
@@ -540,6 +538,40 @@ static void dxvm_register_internal_log_callback(struct dxvm_instance *instance)
     instance->internal_debug_messenger = messenger;
 }
 
+/* Decide the WSI path once per instance.  Native AHardwareBuffer WSI is the
+ * default; DXVM_WSI_AHB=0 is the explicit opt-out to Mesa software WSI. */
+static void
+dxvm_apply_wsi_env(struct dxvm_instance *instance)
+{
+   const char *ahb = getenv("DXVM_WSI_AHB");
+   if (!ahb || strcmp(ahb, "1") == 0) {
+      /* wsi->sw is checked before wants_ahardware_buffer, so a leftover
+       * MESA_VK_WSI_DEBUG=sw would silently override the forced AHB path. */
+      const char *wsi_debug = getenv("MESA_VK_WSI_DEBUG");
+      if (wsi_debug) {
+         WLOGE("DXVM_WSI_AHB=1 overriding MESA_VK_WSI_DEBUG=%s", wsi_debug);
+         unsetenv("MESA_VK_WSI_DEBUG");
+      }
+      instance->force_ahb = true;
+      if (!ahb) {
+         WLOG("DXVM_WSI_AHB unset: defaulting to native AHardwareBuffer WSI");
+      } else {
+         WLOG("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
+      }
+      return;
+   }
+
+   if (strcmp(ahb, "0") == 0) {
+      /* Manual SW selection retained from v0.1. */
+      const int overwrite = 0; /* never clobber an operator's own setting */
+      setenv("MESA_VK_WSI_DEBUG", "sw", overwrite);
+      WLOG("DXVM_WSI_AHB=0: using Mesa software WSI");
+      return;
+   }
+
+   WLOGE("DXVM_WSI_AHB=%s ignored (expected 0 or 1); probing capabilities", ahb);
+}
+
 DXVM_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
                        const VkAllocationCallbacks *pAllocator,
                        VkInstance *pInstance)
@@ -560,6 +592,8 @@ DXVM_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
                          8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
    if (!instance)
       return vk_error(NULL, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   dxvm_apply_wsi_env(instance);
 
    vk_instance_dispatch_table_from_entrypoints(
       &dispatch_table, &dxvm_instance_entrypoints, true);

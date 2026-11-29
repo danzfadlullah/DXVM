@@ -29,6 +29,8 @@ struct dxvm_instance {
    VkInstance dispatch_handle;
    struct vk_instance_dispatch_table dispatch_table;
    struct vk_debug_utils_messenger* internal_debug_messenger;
+   /* DXVM_WSI_AHB=1 skips the capability probe and requires native AHB WSI. */
+   bool force_ahb;
 };
 
 VK_DEFINE_HANDLE_CASTS(dxvm_instance, vk.base, VkInstance,

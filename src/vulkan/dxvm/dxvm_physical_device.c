@@ -1,5 +1,6 @@
 #include <math.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -14,6 +15,17 @@
 #include "vk_util.h"
 #include "wsi_common.h"
 #include "util/os_misc.h"
+
+/* DXVK 1.10.3 works best with the real driver's feature set.  The DXVK 3.x
+ * spoofing below changes D3D9 presentation behaviour, so keep those gaps
+ * hidden from 1.10.3. */
+static bool
+dxvm_is_dxvk_1_10_3(const struct dxvm_physical_device *pdevice)
+{
+   const char *engine = pdevice->instance->vk.app_info.engine_name;
+   return engine != NULL && strcmp(engine, "DXVK") == 0 &&
+          pdevice->instance->vk.app_info.engine_version == 0x40a003;
+}
 
 static VkResult
 dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
@@ -57,6 +69,12 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
          exts->extensions[idx] = true;
    }
 
+   /* DXVK 1.10.3 does not gate on VK_EXT_depth_clip_enable, and the original
+    * wrapper does not advertise it.  Exposing it makes D3D11 take our
+    * depth-clip emulation path, which hangs Mali's pipeline compiler. */
+   if (dxvm_is_dxvk_1_10_3(pdevice))
+      exts->EXT_depth_clip_enable = false;
+
    exts->KHR_present_wait = exts->KHR_timeline_semaphore;
    if (CHECK_FLAG("NO_PRESENT_WAIT")) {
       if (exts->KHR_present_wait) {
@@ -69,7 +87,8 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
    exts->EXT_transform_feedback = true;
    exts->EXT_host_query_reset = true;
    exts->EXT_custom_border_color = true;
-   exts->EXT_depth_clip_enable = true;
+   if (!dxvm_is_dxvk_1_10_3(pdevice))
+      exts->EXT_depth_clip_enable = true;
    exts->EXT_robustness2 = true;
    exts->KHR_maintenance5 = true;
    exts->KHR_maintenance6 = true;
@@ -100,6 +119,56 @@ dxvm_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
 {
    VK_FROM_HANDLE(vk_physical_device, pdevice, physicalDevice);
    return vk_instance_get_proc_addr_unchecked(pdevice->instance, pName);
+}
+
+/* Ask the driver directly (not through DXVM's emulated entrypoints) whether it
+ * can import the BGRA8 AHardwareBuffer format used by the swapchain. */
+static bool
+dxvm_ahb_importable(const struct dxvm_physical_device *pdevice)
+{
+   /* The ICD may not expose GetPhysicalDeviceImageFormatProperties2 at all.
+    * Never call through a NULL dispatch pointer: report "not importable" with
+    * a diagnostic so the caller can fail cleanly instead of crashing. */
+   if (pdevice->dispatch_table.GetPhysicalDeviceImageFormatProperties2 == NULL) {
+      WLOGE("dxvm_ahb_importable: "
+            "GetPhysicalDeviceImageFormatProperties2 is unavailable");
+      return false;
+   }
+
+   VkPhysicalDeviceExternalImageFormatInfo external_info = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+      .handleType =
+         VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+   };
+   VkPhysicalDeviceImageFormatInfo2 format_info = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+      .pNext = &external_info,
+      .format = VK_FORMAT_B8G8R8A8_UNORM,
+      .type = VK_IMAGE_TYPE_2D,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+   };
+   VkExternalImageFormatProperties external_props = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+   };
+   VkImageFormatProperties2 format_props = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+      .pNext = &external_props,
+   };
+
+   VkResult result =
+      pdevice->dispatch_table.GetPhysicalDeviceImageFormatProperties2(
+         pdevice->dispatch_handle, &format_info, &format_props);
+   const bool importable =
+      result == VK_SUCCESS &&
+      (external_props.externalMemoryProperties.externalMemoryFeatures &
+       VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
+
+   WLOG("AHardwareBuffer BGRA8 import %s: "
+        "GetPhysicalDeviceImageFormatProperties2 result=%d, features=0x%x",
+        importable ? "supported" : "unsupported", result,
+        external_props.externalMemoryProperties.externalMemoryFeatures);
+   return importable;
 }
 
 VkResult enumerate_physical_device(struct vk_instance *_instance)
@@ -155,6 +224,7 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
 
       struct vk_features *supported_features = &pdevice->vk.supported_features;
       pdevice->base_supported_features = *supported_features;
+      const bool old_dxvk = dxvm_is_dxvk_1_10_3(pdevice);
 
       supported_features->geometryShader = true;
       supported_features->presentId = true;
@@ -180,18 +250,17 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       supported_features->dualSrcBlend = true; // Missing on G715 r38p1
       supported_features->logicOp = true; /* G615 MC2 supports it; older G57 did not. */
       supported_features->multiDrawIndirect = true; // Missing on G57 r32p1
-      supported_features->vertexPipelineStoresAndAtomics = true; // Missing on G57 r32p1
+      if (!old_dxvk) {
+         supported_features->vertexPipelineStoresAndAtomics = true; // Missing on G57 r32p1
+         supported_features->maintenance5 = true;
+         supported_features->maintenance6 = true;
+         supported_features->depthClipEnable = true;
+         supported_features->robustBufferAccess2 = true;
+         supported_features->robustImageAccess2 =
+            supported_features->robustImageAccess2 || supported_features->robustBufferAccess;
+         supported_features->nullDescriptor = true;
+      }
       // supported_features->variableMultisampleRate = true; // Missing on G57 r32p1
-
-      /* DXVK 3.x gates. These are emulated in dxvm_compat.c / the shader
-       * pipeline; see docs/dxvm/gap-matrix.md for the caveats. */
-      supported_features->maintenance5 = true;
-      supported_features->maintenance6 = true;
-      supported_features->depthClipEnable = true;
-      supported_features->robustBufferAccess2 = true;
-      supported_features->robustImageAccess2 = supported_features->robustImageAccess2 ||
-                                               supported_features->robustBufferAccess;
-      supported_features->nullDescriptor = true;
 
       result = wsi_device_init(&pdevice->wsi_device,
                                dxvm_physical_device_to_handle(pdevice),
@@ -204,9 +273,11 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       }
       pdevice->vk.wsi_device = &pdevice->wsi_device;
       pdevice->wsi_device.force_bgra8_unorm_first = true;
-#ifdef __TERMUX__
-      pdevice->wsi_device.wants_ahardware_buffer = true;
-#endif
+      /* AHB is the native present path; never silently drop to SW when it is
+       * unavailable.  Forced AHB skips the probe and fails at swapchain
+       * creation with a Vulkan error if the driver cannot import it. */
+      pdevice->wsi_device.wants_ahardware_buffer =
+         instance->force_ahb || dxvm_ahb_importable(pdevice);
 
       pdevice->driver_properties = (VkPhysicalDeviceDriverProperties) {
          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
@@ -401,6 +472,7 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
    vk_common_GetPhysicalDeviceFeatures2(physicalDevice, pFeatures);
    dxvm_spoof_core_features(pdevice, &pFeatures->features);
+   const bool old_dxvk = dxvm_is_dxvk_1_10_3(pdevice);
    // Fake select dxvk 1.10.3 mandatory features
    vk_foreach_struct(_stype, pnext, pFeatures->pNext) {
       switch (((const VkBaseInStructure *) pnext)->sType) {
@@ -429,18 +501,22 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
          }
          case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT:
          {
-            VkPhysicalDeviceDepthClipEnableFeaturesEXT *features =
-               (VkPhysicalDeviceDepthClipEnableFeaturesEXT *) pnext;
-            features->depthClipEnable = VK_TRUE;
+            if (!old_dxvk) {
+               VkPhysicalDeviceDepthClipEnableFeaturesEXT *features =
+                  (VkPhysicalDeviceDepthClipEnableFeaturesEXT *) pnext;
+               features->depthClipEnable = VK_TRUE;
+            }
             break;
          }
          case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT:
          {
-            VkPhysicalDeviceRobustness2FeaturesEXT *features =
-               (VkPhysicalDeviceRobustness2FeaturesEXT *) pnext;
-            features->robustBufferAccess2 = VK_TRUE;
-            features->robustImageAccess2 = VK_TRUE;
-            features->nullDescriptor = VK_TRUE;
+            if (!old_dxvk) {
+               VkPhysicalDeviceRobustness2FeaturesEXT *features =
+                  (VkPhysicalDeviceRobustness2FeaturesEXT *) pnext;
+               features->robustBufferAccess2 = VK_TRUE;
+               features->robustImageAccess2 = VK_TRUE;
+               features->nullDescriptor = VK_TRUE;
+            }
             break;
          }
          case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR:
@@ -469,6 +545,13 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
    pdevice->dispatch_table.GetPhysicalDeviceProperties2(
       pdevice->dispatch_handle, pProperties);
+
+   /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
+    * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
+   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+   snprintf(dxvm_name, sizeof(dxvm_name), "DXVM(%s)",
+            pProperties->properties.deviceName);
+   memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
 
    /* DXVK 3.x probes these limits. DXVM clamps the viewport count at command
     * time and approximates dual-source blending, so advertise the values the
