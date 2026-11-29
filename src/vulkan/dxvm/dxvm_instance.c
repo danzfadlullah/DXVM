@@ -538,19 +538,13 @@ static void dxvm_register_internal_log_callback(struct dxvm_instance *instance)
     instance->internal_debug_messenger = messenger;
 }
 
-/* Decide the WSI path once per instance.  With DXVM_WSI_AHB unset the
- * physical device probes AHardwareBuffer import support; there is no
- * automatic SW fallback on failure. */
+/* Decide the WSI path once per instance.  Native AHardwareBuffer WSI is the
+ * default; DXVM_WSI_AHB=0 is the explicit opt-out to Mesa software WSI. */
 static void
 dxvm_apply_wsi_env(struct dxvm_instance *instance)
 {
    const char *ahb = getenv("DXVM_WSI_AHB");
-   if (!ahb) {
-      WLOGD("DXVM_WSI_AHB unset: probing AHardwareBuffer import support");
-      return;
-   }
-
-   if (strcmp(ahb, "1") == 0) {
+   if (!ahb || strcmp(ahb, "1") == 0) {
       /* wsi->sw is checked before wants_ahardware_buffer, so a leftover
        * MESA_VK_WSI_DEBUG=sw would silently override the forced AHB path. */
       const char *wsi_debug = getenv("MESA_VK_WSI_DEBUG");
@@ -559,7 +553,11 @@ dxvm_apply_wsi_env(struct dxvm_instance *instance)
          unsetenv("MESA_VK_WSI_DEBUG");
       }
       instance->force_ahb = true;
-      WLOG("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
+      if (!ahb) {
+         WLOG("DXVM_WSI_AHB unset: defaulting to native AHardwareBuffer WSI");
+      } else {
+         WLOG("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
+      }
       return;
    }
 

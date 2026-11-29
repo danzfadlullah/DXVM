@@ -48,6 +48,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <android/hardware_buffer.h>
 #include "drm-uapi/drm_fourcc.h"
 #include "util/libdrm.h"
 #include "util/cnd_monotonic.h"
@@ -58,7 +59,15 @@
 #include "util/u_debug.h"
 #include "util/u_thread.h"
 #include "util/xmlconfig.h"
+
+/* Maximum time to wait for the X server's one-byte AHB import ack.  A dead
+ * X server must fail vkCreateSwapchainKHR instead of blocking forever. */
+#define AHB_ACK_TIMEOUT_MS 1000
 #include "util/timespec.h"
+
+/* DXVM diagnostic instrumentation for D3D8/9 blank-image investigation. */
+static unsigned dxvm_wsi_present_logged;
+static unsigned dxvm_wsi_sw_present_logged;
 #include "x11/x11_display.h"
 
 #include "vk_format.h"
@@ -87,11 +96,6 @@
 #endif
 
 #define MAX_DAMAGE_RECTS 64
-
-/* Upper bound for the X server's AHardwareBuffer handle ack.  Without this
- * deadline a server that advertises modifier 1255 but never answers would
- * block swapchain creation forever. */
-#define AHB_ACK_TIMEOUT_MS 3000
 
 struct wsi_x11_screen_resources {
    struct list_head link;
@@ -1855,7 +1859,10 @@ x11_present_to_x11_dri3(struct x11_swapchain *chain, uint32_t image_index,
        !wsi_device->x11.ignore_suboptimal)
       options |= XCB_PRESENT_OPTION_SUBOPTIMAL;
 
-   xshmfence_reset(image->shm_fence);
+   if (image->base.ahardware_buffer)
+      xcb_sync_reset_fence(chain->conn, image->sync_fence);
+   else
+      xshmfence_reset(image->shm_fence);
 
    if (!chain->base.image_info.explicit_sync) {
       ++chain->sent_image_count;
@@ -1939,6 +1946,17 @@ x11_present_to_x11_sw(struct x11_swapchain *chain, uint32_t image_index)
    int stride_b = image->base.row_pitches[0];
    size_t size = (hdr_len + stride_b * chain->extent.height) >> 2;
    uint64_t max_req_len = xcb_get_maximum_request_length(chain->conn);
+
+   if (dxvm_wsi_sw_present_logged < 8) {
+      dxvm_wsi_sw_present_logged++;
+      const unsigned char *p = (const unsigned char *)myptr;
+      mesa_loge("DXVM_WSI sw_present: idx=%u rects=%u extent=%ux%u stride=%d size=%zu max_req=%llu map=%p first=%02x%02x%02x%02x\n",
+                image_index, image->rectangle_count,
+                chain->extent.width, chain->extent.height, stride_b, size,
+                (unsigned long long)max_req_len, myptr,
+                p != NULL ? p[0] : 0, p != NULL ? p[1] : 0,
+                p != NULL ? p[2] : 0, p != NULL ? p[3] : 0);
+   }
 
    if (image->rectangle_count > 0) {
       for (int i = 0; i < image->rectangle_count; i++) {
@@ -2098,6 +2116,15 @@ x11_present_to_x11(struct x11_swapchain *chain, uint32_t image_index,
    else
       x11_notify_pending_present(chain, &chain->images[image_index]);
 
+   if (dxvm_wsi_present_logged < 8 || result < 0) {
+      dxvm_wsi_present_logged++;
+      struct x11_image *img = &chain->images[image_index];
+      mesa_loge("DXVM_WSI present: sw=%d mit_shm=%d idx=%u mode=%d extent=%ux%u map=%p stride=%d result=%d\n",
+                chain->base.wsi->sw, chain->has_mit_shm, image_index,
+                (int)present_mode, chain->extent.width, chain->extent.height,
+                img->base.cpu_map, img->base.row_pitches[0], result);
+   }
+
    return result;
 }
 
@@ -2202,9 +2229,13 @@ x11_acquire_next_image(struct wsi_swapchain *wsi_chain,
 
    assert(*image_index < chain->base.image_count);
 #ifdef HAVE_X11_DRM
-   if (chain->images[*image_index].shm_fence &&
-       !chain->base.image_info.explicit_sync)
-      xshmfence_await(chain->images[*image_index].shm_fence);
+   if (!chain->base.image_info.explicit_sync) {
+      if (chain->images[*image_index].base.ahardware_buffer)
+         xcb_sync_await_fence(chain->conn, 1,
+                              &chain->images[*image_index].sync_fence);
+      else if (chain->images[*image_index].shm_fence)
+         xshmfence_await(chain->images[*image_index].shm_fence);
+   }
 #endif
 
    return result;
@@ -2629,6 +2660,18 @@ alloc_shm(struct wsi_image *imagew, unsigned size)
 #endif
 }
 
+/* Bannerlator's X server keeps SYNC fence IDs in a global SparseBooleanArray
+ * and assigns the same XID range to every client.  A process that exits
+ * without tearing down its swapchain leaves its fence IDs registered, so the
+ * next process reuses them and CreateFence fails with BadIDChoice.  Namespace
+ * AHB fence IDs by PID to avoid that collision. */
+static uint32_t
+x11_sync_fence_id(uint32_t index)
+{
+   static uint32_t counter;
+   return ((uint32_t)getpid() << 16) | ((++counter + index) & 0xffff);
+}
+
 static VkResult
 x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
                const VkSwapchainCreateInfoKHR *pCreateInfo,
@@ -2652,7 +2695,11 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
    uint32_t bpp = 32;
    int fence_fd;
    image->update_region = xcb_generate_id(chain->conn);
-   xcb_xfixes_create_region(chain->conn, image->update_region, 0, NULL);
+   /* Bannerlator's X server has no XFixes extension. Sending this request
+    * would make XCB close the connection with
+    * XCB_CONN_CLOSED_EXT_NOTSUPPORTED before the AHB request is ever sent. */
+   if (wsi_x11_get_connection((struct wsi_device *)chain->base.wsi, chain->conn)->has_xfixes)
+      xcb_xfixes_create_region(chain->conn, image->update_region, 0, NULL);
 
    if (chain->base.wsi->sw) {
       image->shmseg = xcb_generate_id(chain->conn);
@@ -2680,7 +2727,6 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
        */
       int sock_fds[2] = { -1, -1 };
       int fds[4] = { -1, -1, -1, -1 };
-      xcb_generic_error_t *ahb_error;
 
       if (socketpair(AF_UNIX, SOCK_STREAM, 0, sock_fds) < 0) {
          WLOGE("x11_image_init: socketpair failed (errno %d, VkResult %d)",
@@ -2700,40 +2746,31 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
       }
 
       image->base.dma_buf_fd = sock_fds[1];
+      /* The original wrapper always presents AHB with DRM_FORMAT_MOD_LINEAR
+       * (1255).  It does not consult has_dri3_modifiers and never falls back
+       * to an invalid modifier.  The old "has_1255=0" diagnostic was skipped
+       * entirely when has_dri3_modifiers=0, so it proved nothing about the
+       * server. */
       image->base.drm_modifier = 1255;
 
-      uint64_t *modifiers[2] = { NULL, NULL };
-      uint32_t num_modifiers[2] = { 0, 0 };
-      uint32_t num_tranches = 0;
-      wsi_x11_get_dri3_modifiers(
-         wsi_x11_get_connection((struct wsi_device *)chain->base.wsi,
-                                chain->conn),
-         chain->conn, chain->window, (uint8_t)chain->depth, 32,
-         modifiers, num_modifiers, &num_tranches, pAllocator);
+      WLOGE("x11_image_init: AHB image planes=%u modifier=%llu "
+            "pitch0=%llu offset0=%llu",
+            image->base.num_planes,
+            (unsigned long long)image->base.drm_modifier,
+            (unsigned long long)image->base.row_pitches[0],
+            (unsigned long long)image->base.offsets[0]);
 
-      bool has_ahb_modifier = false;
-      for (uint32_t i = 0; i < num_tranches; i++) {
-         for (uint32_t j = 0; j < num_modifiers[i]; j++) {
-            if (modifiers[i][j] == 1255)
-               has_ahb_modifier = true;
-         }
-      }
-
-      if (!has_ahb_modifier) {
-         for (uint32_t i = 0; i < num_tranches; i++) {
-            for (uint32_t j = 0; j < num_modifiers[i]; j++) {
-               WLOGE("AHB DRI3 modifier list[%u][%u] = %" PRIu64,
-                     i, j, modifiers[i][j]);
-            }
-         }
-         WLOGE("AHB present requires DRI3 modifier 1255, which the server does not advertise");
-      }
-
-      for (uint32_t i = 0; i < ARRAY_SIZE(modifiers); i++)
-         vk_free(pAllocator, modifiers[i]);
-
-      if (!has_ahb_modifier) {
-         WLOGE("x11_image_init: server has no AHB DRI3 modifier "
+      const xcb_query_extension_reply_t *ahb_dri3_ext =
+         xcb_get_extension_data(chain->conn, &xcb_dri3_id);
+      WLOGE("x11_image_init: DRI3 extension present=%d major_opcode=%u "
+            "first_event=%u first_error=%u xcb_error=%d",
+            ahb_dri3_ext ? ahb_dri3_ext->present : -1,
+            ahb_dri3_ext ? ahb_dri3_ext->major_opcode : 0,
+            ahb_dri3_ext ? ahb_dri3_ext->first_event : 0,
+            ahb_dri3_ext ? ahb_dri3_ext->first_error : 0,
+            xcb_connection_has_error(chain->conn));
+      if (ahb_dri3_ext == NULL || !ahb_dri3_ext->present) {
+         WLOGE("x11_image_init: DRI3 extension absent in XCB "
                "(VkResult %d)", VK_ERROR_INITIALIZATION_FAILED);
          close(sock_fds[0]);
          close(sock_fds[1]);
@@ -2774,65 +2811,83 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
                                               chain->depth, bpp,
                                               image->base.drm_modifier,
                                               fds);
-      ahb_error = xcb_request_check(chain->conn, ahb_cookie);
 
-      /* The X server writes one ack byte to the socket once it has consumed
-       * the AHardwareBuffer handle.  Bound the wait: a server that advertises
-       * modifier 1255 but never answers must not hang swapchain creation. */
-      bool ahb_ack_ok = ahb_error == NULL;
-      if (ahb_ack_ok) {
-         xcb_flush(chain->conn);
+      int ahb_xcb_error_before = xcb_connection_has_error(chain->conn);
+      int ahb_flush_result = xcb_flush(chain->conn);
+      int ahb_xcb_error = xcb_connection_has_error(chain->conn);
 
-         struct pollfd pfd = {
-            .fd = sock_fds[0],
-            .events = POLLIN,
-         };
-         int polled;
-         do {
-            polled = poll(&pfd, 1, AHB_ACK_TIMEOUT_MS);
-         } while (polled < 0 && errno == EINTR);
+      WLOGE("x11_image_init: AHB request sent sock=%d/%d plane0=%d "
+            "sequence=%u xcb_error_before=%d flush=%d xcb_error=%d",
+            sock_fds[0], sock_fds[1], fds[0], ahb_cookie.sequence,
+            ahb_xcb_error_before, ahb_flush_result, ahb_xcb_error);
 
-         uint8_t buf;
-         if (polled < 0) {
-            WLOGE("x11_image_init: poll() for AHB handle ack failed "
-                  "(errno %d, VkResult %d)", errno,
-                  VK_ERROR_INITIALIZATION_FAILED);
-            ahb_ack_ok = false;
-         } else if (polled == 0) {
-            WLOGE("x11_image_init: timed out after %d ms waiting for AHB "
-                  "handle ack (VkResult %d)", AHB_ACK_TIMEOUT_MS,
-                  VK_ERROR_INITIALIZATION_FAILED);
-            ahb_ack_ok = false;
-         } else if (!(pfd.revents & POLLIN)) {
-            WLOGE("x11_image_init: poll() reported AHB handle ack revents "
-                  "0x%x (VkResult %d)", pfd.revents,
-                  VK_ERROR_INITIALIZATION_FAILED);
-            ahb_ack_ok = false;
-         } else if (read(sock_fds[0], &buf, 1) != 1) {
-            /* A short read (0) or a failed read (-1) is not an ack. */
-            WLOGE("x11_image_init: short or failed read of AHB handle ack "
-                  "(errno %d, VkResult %d)", errno,
-                  VK_ERROR_INITIALIZATION_FAILED);
-            ahb_ack_ok = false;
-         }
+      if (ahb_xcb_error != 0 || ahb_cookie.sequence == 0) {
+         WLOGE("x11_image_init: AHB request was not sent by XCB "
+               "(error=%d sequence=%u VkResult=%d)",
+               ahb_xcb_error, ahb_cookie.sequence,
+               VK_ERROR_INITIALIZATION_FAILED);
+         close(sock_fds[0]);
+         close(sock_fds[1]);
+         image->base.dma_buf_fd = -1;
+         goto fail_image;
       }
 
-      /* XCB took ownership of the duplicated plane fds when the request was
-       * sent.  Only the two socket ends belong to us; close them exactly once
-       * on every exit below and never leave one owned by the image. */
+      /* The X server acknowledges a successful AHB import with one byte on
+       * the send end of the socket pair.  Read it BEFORE closing either end;
+       * closing the read end first makes the server's ack write fail and
+       * corrupts the application's X connection (later XIO 9/95).  This is
+       * the exact order used by the original wrapper. */
+      struct pollfd ahb_pfd = {
+         .fd = sock_fds[0],
+         .events = POLLIN,
+      };
+      errno = 0;
+      int ahb_poll = poll(&ahb_pfd, 1, AHB_ACK_TIMEOUT_MS);
+      if (ahb_poll <= 0 ||
+          (ahb_pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) {
+         WLOGE("x11_image_init: AHB ack wait failed (poll=%d revents=0x%x "
+               "errno=%d VkResult=%d)",
+               ahb_poll, ahb_pfd.revents, errno,
+               VK_ERROR_INITIALIZATION_FAILED);
+         close(sock_fds[0]);
+         close(sock_fds[1]);
+         image->base.dma_buf_fd = -1;
+         goto fail_image;
+      }
+
+      char ahb_ack = 0;
+      ssize_t ahb_ack_len = read(sock_fds[0], &ahb_ack, 1);
+      if (ahb_ack_len != 1) {
+         WLOGE("x11_image_init: AHB ack read failed (len=%zd errno=%d "
+               "VkResult=%d)",
+               ahb_ack_len, errno, VK_ERROR_INITIALIZATION_FAILED);
+         close(sock_fds[0]);
+         close(sock_fds[1]);
+         image->base.dma_buf_fd = -1;
+         goto fail_image;
+      }
       close(sock_fds[0]);
       close(sock_fds[1]);
       image->base.dma_buf_fd = -1;
 
-      if (!ahb_ack_ok) {
-         if (ahb_error != NULL) {
-            WLOGE("x11_image_init: xcb_dri3_pixmap_from_buffers_checked failed "
-                  "(VkResult %d)", VK_ERROR_INITIALIZATION_FAILED);
-            free(ahb_error);
-         }
+      xcb_generic_error_t *ahb_error =
+         xcb_request_check(chain->conn, ahb_cookie);
+      if (ahb_error != NULL) {
+         WLOGE("x11_image_init: DRI3 PixmapFromBuffers rejected AHB "
+               "(error=%d ack_len=%zd VkResult=%d)",
+               ahb_error->error_code, ahb_ack_len,
+               VK_ERROR_INITIALIZATION_FAILED);
+         free(ahb_error);
          goto fail_image;
       }
-      goto out_fence;
+      /* AHB presents use an XSync fence only.  DRI3 FenceFromFD would pass a
+       * second SCM_RIGHTS fd per image, which some X servers queue and later
+       * hand to AHardwareBuffer_recvHandleFromUnixSocket. */
+      image->sync_fence = x11_sync_fence_id(0);
+      xcb_sync_create_fence(chain->conn, image->pixmap,
+                            image->sync_fence, false);
+      xcb_sync_trigger_fence(chain->conn, image->sync_fence);
+      return VK_SUCCESS;
    }
 
    if (image->base.drm_modifier != DRM_FORMAT_MOD_INVALID) {
@@ -2961,14 +3016,17 @@ x11_image_finish(struct x11_swapchain *chain,
 #ifdef HAVE_X11_DRM
       cookie = xcb_sync_destroy_fence(chain->conn, image->sync_fence);
       xcb_discard_reply(chain->conn, cookie.sequence);
-      xshmfence_unmap_shm(image->shm_fence);
+      if (image->shm_fence)
+         xshmfence_unmap_shm(image->shm_fence);
 #endif
 
       cookie = xcb_free_pixmap(chain->conn, image->pixmap);
       xcb_discard_reply(chain->conn, cookie.sequence);
 #ifdef HAVE_X11_DRM
-      cookie = xcb_xfixes_destroy_region(chain->conn, image->update_region);
-      xcb_discard_reply(chain->conn, cookie.sequence);
+      if (wsi_x11_get_connection((struct wsi_device *)chain->base.wsi, chain->conn)->has_xfixes) {
+         cookie = xcb_xfixes_destroy_region(chain->conn, image->update_region);
+         xcb_discard_reply(chain->conn, cookie.sequence);
+      }
 #endif
 #ifdef HAVE_DRI3_EXPLICIT_SYNC
       if (chain->base.image_info.explicit_sync) {
@@ -3313,6 +3371,13 @@ x11_swapchain_destroy(struct wsi_swapchain *wsi_chain,
    xcb_discard_reply(chain->event_conn, cookie.sequence);
 #endif
 
+   /* Fence and pixmap destroy requests are buffered; without an explicit
+    * flush a process that exits right after teardown leaves its SYNC fence
+    * IDs registered in the X server. A later process then reuses those IDs
+    * and CreateFence fails with BadIDChoice. */
+   xcb_flush(chain->conn);
+   xcb_flush(chain->event_conn);
+
    mtx_destroy(&chain->present_progress_mutex);
    u_cnd_monotonic_destroy(&chain->present_progress_cond);
    mtx_destroy(&chain->thread_state_lock);
@@ -3421,6 +3486,10 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
    VkResult result;
    VkPresentModeKHR present_mode = wsi_swapchain_get_present_mode(wsi_device, pCreateInfo);
 
+   /* A failed AHB import must not leave the caller with a garbage swapchain
+    * handle.  WineVulkan translates use of that handle into 0xc0000005. */
+   *swapchain_out = VK_NULL_HANDLE;
+
    assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR);
 
    /* We really shouldn't get here as we return no WSI support for XLib when
@@ -3437,6 +3506,9 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
       wsi_x11_get_connection(wsi_device, conn);
    if (!wsi_conn)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   WLOGE("x11_surface_create_swapchain: entry conn=%p xcb_error=%d",
+         conn, xcb_connection_has_error(conn));
 
    /* Get number of images in our swapchain. This count depends on:
     * - requested minimal image count
@@ -3515,6 +3587,8 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
       present_caps = present_query_reply->capabilities;
       free(present_query_reply);
    }
+   WLOGE("x11_surface_create_swapchain: after Present query xcb_error=%d",
+         xcb_connection_has_error(conn));
 #endif
 
 #ifdef HAVE_X11_DRM
@@ -3565,6 +3639,9 @@ x11_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
       UNREACHABLE("X11 DRM support missing!");
 #endif
    }
+
+   WLOGE("x11_surface_create_swapchain: before image init xcb_error=%d",
+         xcb_connection_has_error(conn));
 
    result = wsi_swapchain_init(wsi_device, &chain->base, device, pCreateInfo,
                                image_params, pAllocator);

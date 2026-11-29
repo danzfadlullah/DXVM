@@ -254,6 +254,13 @@ wsi_create_ahardware_buffer_blit_context(const struct wsi_swapchain *chain,
       return result;
    }
 
+   WLOGE("wsi_create_ahardware_buffer_blit_context: AHB props format=%d "
+         "externalFormat=%llu allocationSize=%llu memoryTypeBits=0x%x",
+         ahardware_buffer_format_props.format,
+         (unsigned long long)ahardware_buffer_format_props.externalFormat,
+         (unsigned long long)ahardware_buffer_props.allocationSize,
+         ahardware_buffer_props.memoryTypeBits);
+
    const VkExternalFormatANDROID external_format = {
       .sType = VK_STRUCTURE_TYPE_EXTERNAL_FORMAT_ANDROID,
       .externalFormat = ahardware_buffer_format_props.externalFormat,
@@ -474,14 +481,19 @@ wsi_configure_ahardware_buffer_image(const struct wsi_swapchain *chain,
       .height = pCreateInfo->imageExtent.height,
       .layers = pCreateInfo->imageArrayLayers,
       .format = format,
-      .usage = ahardware_buffer_usage.androidHardwareBufferUsage |
-               AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
-               AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-               AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |
-               AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
+      .usage = blit ? 0x333u :
+               (ahardware_buffer_usage.androidHardwareBufferUsage |
+                AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
+                AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |
+                AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN),
    };
    if (info->ahardware_buffer_desc->usage & AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER)
       info->ahardware_buffer_desc->usage &= ~AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER;
+
+   WLOGE("wsi_configure_ahardware_buffer_image: AHB desc format=%u "
+         "usage=%llu blit=%d",
+         info->ahardware_buffer_desc->format,
+         (unsigned long long)info->ahardware_buffer_desc->usage, blit);
 
    if (blit) {
       wsi_configure_image_blit_image(chain, info);

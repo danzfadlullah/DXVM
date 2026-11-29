@@ -1,5 +1,6 @@
 #include <math.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -67,6 +68,12 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
       pdevice->base_supported_extensions.extensions[idx] =
          exts->extensions[idx] = true;
    }
+
+   /* DXVK 1.10.3 does not gate on VK_EXT_depth_clip_enable, and the original
+    * wrapper does not advertise it.  Exposing it makes D3D11 take our
+    * depth-clip emulation path, which hangs Mali's pipeline compiler. */
+   if (dxvm_is_dxvk_1_10_3(pdevice))
+      exts->EXT_depth_clip_enable = false;
 
    exts->KHR_present_wait = exts->KHR_timeline_semaphore;
    if (CHECK_FLAG("NO_PRESENT_WAIT")) {
@@ -538,6 +545,13 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
    pdevice->dispatch_table.GetPhysicalDeviceProperties2(
       pdevice->dispatch_handle, pProperties);
+
+   /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
+    * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
+   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+   snprintf(dxvm_name, sizeof(dxvm_name), "DXVM(%s)",
+            pProperties->properties.deviceName);
+   memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
 
    /* DXVK 3.x probes these limits. DXVM clamps the viewport count at command
     * time and approximates dual-source blending, so advertise the values the

@@ -303,6 +303,13 @@ elif _vulkan_drivers.contains('all')
                       'nouveau', 'asahi', 'gfxstream', 'kosmickrisp']
 endif
 
+with_dxvm_vk = _vulkan_drivers.contains('dxvm')
+if with_dxvm_vk and _vulkan_drivers.length() == 1 and not get_option('platforms').contains('x11')
+  # DXVM forwards DRM-free WSI through the wrapped ICD; a dxvm-only build
+  # must not drag in libdrm, which is unavailable on many Android systems.
+  # With X11 WSI enabled, DRM/KMS support is required by wsi_common_x11.c.
+  system_has_kms_drm = false
+endif
 with_intel_vk = _vulkan_drivers.contains('intel')
 with_intel_hasvk = _vulkan_drivers.contains('intel_hasvk')
 with_amd_vk = _vulkan_drivers.contains('amd')
@@ -1112,6 +1119,10 @@ with_libbacktrace = get_option('android-libbacktrace') \
   .require(with_platform_android, error_message : '`-D android-libbacktrace=enabled` makes no sense without `-D platforms=android`') \
   .disable_auto_if(not with_platform_android) \
   .allowed()
+
+if not with_platform_android
+  dep_android = null_dep
+endif
 
 if with_platform_android
   dep_android_ui = null_dep

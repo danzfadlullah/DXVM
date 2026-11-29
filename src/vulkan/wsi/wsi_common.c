@@ -3363,7 +3363,8 @@ wsi_cmd_blit_image_to_image(VkCommandBuffer cmd_buffer,
                             const struct wsi_image_info *info,
                             struct wsi_image *image)
 {
-   assert(info->image_type == WSI_IMAGE_TYPE_DXGI);
+   assert(info->image_type == WSI_IMAGE_TYPE_DXGI ||
+          info->image_type == WSI_IMAGE_TYPE_AHB);
 
    VkImageMemoryBarrier img_mem_barriers[2] = {
       {
