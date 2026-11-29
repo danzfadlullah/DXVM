@@ -48,6 +48,12 @@
 
 #ifndef _WIN32
 #include <unistd.h>
+
+/* Temporary DXVM diagnostics: set DXVM_WSI_DIAG=1 to trace WSI failures. */
+#define DXVM_WSI_LOG(fmt, ...) do { \
+   if (getenv("DXVM_WSI_DIAG")) \
+      fprintf(stderr, "[DXVM-WSI] " fmt "\n", ##__VA_ARGS__); \
+} while (0)
 #endif
 
 #ifdef VK_USE_PLATFORM_ANDROID_KHR
@@ -2283,13 +2289,17 @@ wsi_signal_semaphore_for_image(struct vk_device *device,
       wsi_create_sync_for_dma_buf_wait(chain, image,
                                        VK_SYNC_FEATURE_GPU_WAIT,
                                        &semaphore->temporary);
-   if (result != VK_ERROR_FEATURE_NOT_PRESENT)
+   if (result != VK_ERROR_FEATURE_NOT_PRESENT) {
+      DXVM_WSI_LOG("signal semaphore: dma_buf_sync result=%d", result);
       return result;
+   }
 #endif
 
-   return vk_sync_create(device, &vk_sync_dummy_type,
-                         0 /* flags */, 0 /* initial_value */,
-                         &semaphore->temporary);
+   result = vk_sync_create(device, &vk_sync_dummy_type,
+                           0 /* flags */, 0 /* initial_value */,
+                           &semaphore->temporary);
+   DXVM_WSI_LOG("signal semaphore: dummy sync result=%d", result);
+   return result;
 }
 
 static VkResult
@@ -2313,13 +2323,17 @@ wsi_signal_fence_for_image(struct vk_device *device,
       wsi_create_sync_for_dma_buf_wait(chain, image,
                                        VK_SYNC_FEATURE_CPU_WAIT,
                                        &fence->temporary);
-   if (result != VK_ERROR_FEATURE_NOT_PRESENT)
+   if (result != VK_ERROR_FEATURE_NOT_PRESENT) {
+      DXVM_WSI_LOG("signal fence: dma_buf_sync result=%d", result);
       return result;
+   }
 #endif
 
-   return vk_sync_create(device, &vk_sync_dummy_type,
-                         0 /* flags */, 0 /* initial_value */,
-                         &fence->temporary);
+   result = vk_sync_create(device, &vk_sync_dummy_type,
+                           0 /* flags */, 0 /* initial_value */,
+                           &fence->temporary);
+   DXVM_WSI_LOG("signal fence: dummy sync result=%d", result);
+   return result;
 }
 
 VkResult
@@ -2333,6 +2347,7 @@ wsi_common_acquire_next_image2(const struct wsi_device *wsi,
 
    VkResult result = swapchain->acquire_next_image(swapchain, pAcquireInfo,
                                                    pImageIndex);
+   DXVM_WSI_LOG("acquire_next_image result=%d", result);
    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
       return result;
    struct wsi_image *image =
@@ -2344,6 +2359,7 @@ wsi_common_acquire_next_image2(const struct wsi_device *wsi,
       VkResult signal_result =
          wsi_signal_semaphore_for_image(device, swapchain, image,
                                         pAcquireInfo->semaphore);
+      DXVM_WSI_LOG("acquire semaphore signal result=%d", signal_result);
       if (signal_result != VK_SUCCESS)
          return signal_result;
    }
@@ -2352,6 +2368,7 @@ wsi_common_acquire_next_image2(const struct wsi_device *wsi,
       VkResult signal_result =
          wsi_signal_fence_for_image(device, swapchain, image,
                                     pAcquireInfo->fence);
+      DXVM_WSI_LOG("acquire fence signal result=%d", signal_result);
       if (signal_result != VK_SUCCESS)
          return signal_result;
    }
