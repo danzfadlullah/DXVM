@@ -2,7 +2,7 @@
 
 **English** | [Bahasa Indonesia](README.id.md)
 
-DXVM is an optimized Vulkan-on-Vulkan ICD for Winlator / Bannerlator. It wraps
+DXVM (DirectX to Vulkan for Mali) is an optimized Vulkan-on-Vulkan ICD for Winlator / Bannerlator. It wraps
 the existing Vulkan driver (Mali blob or PanVK) and presents through Mesa's
 native X11/AHardwareBuffer WSI, so D3D8–D3D11 can run at full speed without a
 software fallback.
