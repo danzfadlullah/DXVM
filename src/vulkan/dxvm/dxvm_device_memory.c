@@ -327,6 +327,7 @@ DXVM_AllocateMemory(VkDevice _device,
                        VkDeviceMemory* pMemory) {
     VK_FROM_HANDLE(dxvm_device, device, _device);
     struct dxvm_device_memory *mem;
+    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
     VkResult result;
 
     bool debug = should_log_memory_debug();
@@ -397,13 +398,12 @@ DXVM_AllocateMemory(VkDevice _device,
     }
 
 out:
-    simple_mtx_unlock(&mem->device->resource_mutex);
+    simple_mtx_unlock(&device->resource_mutex);
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
     goto tracking;
 
 fallback:
     if (debug) WLOGD("Dispatching to vkAllocateMemory (not emulating AllocateMemory)");
-    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
     result = CHECK(AllocateMemory(_device, &allocate_info, pAllocator, pMemory));
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
 
