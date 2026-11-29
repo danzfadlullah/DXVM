@@ -8,6 +8,7 @@
 #include "vk_extensions.h"
 #include "vk_queue.h"
 #include "vk_util.h"
+#include "vk_enum_to_str.h"
 #include "util/list.h"
 #include "util/simple_mtx.h"
 #include "vk_meta.h" // For vk_meta_create_image_view
@@ -1873,31 +1874,68 @@ dxvm_patch_load_store_none(VkAttachmentDescription2 *attachments, uint32_t count
 }
 
 static void
-dxvm_patch_pipeline_dxvk3(VkGraphicsPipelineCreateInfo *ci)
+dxvm_patch_pipeline_dxvk3(struct dxvm_device *wdev,
+                          struct temporary_objects *temp,
+                          VkGraphicsPipelineCreateInfo *ci)
 {
    /* VK_EXT_depth_clip_enable: core depthClampEnable is the closest match for
-    * depthClipEnable=false (clamp instead of clip). */
-   vk_foreach_struct(_stype, pnext, (void *)ci->pNext) {
-      if (((const VkBaseInStructure *) pnext)->sType ==
+    * depthClipEnable=false (clamp instead of clip). Never edit the caller's
+    * pNext chain or rasterization state; DXVK reuses them across pipelines.
+    * Deep-copy the entire chain first, then patch only our own copies. */
+   VkBaseInStructure *head = NULL;
+   VkBaseInStructure *tail = NULL;
+   for (const VkBaseInStructure *item = ci->pNext; item; item = item->pNext) {
+      size_t item_size = vk_structure_type_size(item->sType);
+      if (item_size == 0)
+         continue;
+      VkBaseInStructure *copy =
+         TEMP_ALLOC(wdev, temp, VkBaseInStructure, item_size);
+      if (!copy)
+         continue;
+      memcpy(copy, item, item_size);
+      copy->pNext = NULL;
+      if (!head)
+         head = copy;
+      else
+         tail->pNext = copy;
+      tail = copy;
+   }
+   ci->pNext = head;
+
+   for (VkBaseInStructure *pnext = head; pnext;
+        pnext = (VkBaseInStructure *)pnext->pNext) {
+      if (pnext->sType ==
           VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT) {
          VkPipelineRasterizationDepthClipStateCreateInfoEXT *dc =
             (VkPipelineRasterizationDepthClipStateCreateInfoEXT *) pnext;
          if (dc->depthClipEnable == VK_FALSE && ci->pRasterizationState) {
+            VkPipelineRasterizationStateCreateInfo *rs =
+               TEMP_OBJECT(wdev, temp, VkPipelineRasterizationStateCreateInfo,
+                           ci->pRasterizationState);
             WLOG("Emulating depthClipEnable=false with depthClampEnable=true");
-            ((VkPipelineRasterizationStateCreateInfo *) ci->pRasterizationState)->depthClampEnable = VK_TRUE;
+            rs->depthClampEnable = VK_TRUE;
             dc->depthClipEnable = VK_TRUE;
+            ci->pRasterizationState = rs;
          }
          break;
       }
    }
 
    /* dualSrcBlend: rewrite dual-source factors to a single-source
-    * approximation rather than handing unsupported factors to the driver. */
+    * approximation rather than handing unsupported factors to the driver.
+    * Copy the blend state and attachments so DXVK's structs stay untouched. */
    if (!ci->pColorBlendState || !ci->pColorBlendState->pAttachments)
       return;
+   VkPipelineColorBlendStateCreateInfo *cbs =
+      TEMP_OBJECT(wdev, temp, VkPipelineColorBlendStateCreateInfo,
+                  ci->pColorBlendState);
    VkPipelineColorBlendAttachmentState *atts =
-      (VkPipelineColorBlendAttachmentState *) ci->pColorBlendState->pAttachments;
-   for (uint32_t i = 0; i < ci->pColorBlendState->attachmentCount; i++) {
+      TEMP_ARRAY(wdev, temp, VkPipelineColorBlendAttachmentState,
+                 cbs->attachmentCount, cbs->pAttachments);
+   cbs->pAttachments = atts;
+   ci->pColorBlendState = cbs;
+
+   for (uint32_t i = 0; i < cbs->attachmentCount; i++) {
       bool dual = atts[i].srcColorBlendFactor == VK_BLEND_FACTOR_SRC1_COLOR ||
                   atts[i].srcColorBlendFactor == VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR ||
                   atts[i].srcAlphaBlendFactor == VK_BLEND_FACTOR_SRC1_ALPHA ||
@@ -1938,7 +1976,7 @@ DXVM_CreateGraphicsPipelines(
    VkGraphicsPipelineCreateInfo* create_infos = TEMP_ARRAY(wdev, &temp, VkGraphicsPipelineCreateInfo, createInfoCount, pCreateInfos);
 
    for (uint32_t i = 0; i < createInfoCount; i++)
-      dxvm_patch_pipeline_dxvk3(&create_infos[i]);
+      dxvm_patch_pipeline_dxvk3(wdev, &temp, &create_infos[i]);
 
    // Check for fillModeNonSolid support
    if (!wdev->physical->base_supported_features.fillModeNonSolid) {

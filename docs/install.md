@@ -4,7 +4,7 @@
 
 ## On Winlator / Bannerlator
 
-1. Download the latest `dxvm-vX.Y.Z.tzst` from the
+1. Download `dxvm-v0.2.30.tzst` from the
    [Releases page](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it with the in-app Wrapper Manager, or extract `usr/` into the
    container imagefs root.
@@ -26,7 +26,6 @@ usr/lib/libadrenotools.so
 usr/lib/lib{file_redirect_hook,hook_impl,main_hook,gsl_alloc_hook}.so
 usr/lib/libc++_shared.so
 usr/share/vulkan/icd.d/wrapper_icd.aarch64.json
-usr/share/vulkan/implicit_layer.d/VkLayer_DXVM_WSI.json
 usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 ```
 
@@ -41,6 +40,7 @@ environment variables are needed.
 | `ADRENOTOOLS_DRIVER_NAME` | Driver filename inside that directory |
 | `ADRENOTOOLS_HOOKS_PATH` | Directory containing the adrenotools hook libraries |
 | `USE_VVL` | Enable intercepted Vulkan Validation Layers |
+| `DXVM_WSI_AHB` | Optional: `1` (default) native AHB WSI; `0` software WSI |
 | `DXVM_LOG_LEVEL` | DXVM log level (`all`, `trace`, `debug`, `verbose`, `error`) |
 | `DXVM_CMD_LOG_LEVEL` | Command log level (`all`, `name`, `none`) |
 

@@ -4,7 +4,7 @@
 
 ## Di Winlator / Bannerlator
 
-1. Unduh `dxvm-vX.Y.Z.tzst` terbaru dari
+1. Unduh `dxvm-v0.2.30.tzst` dari
    [halaman Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import lewat Wrapper Manager di aplikasi, atau ekstrak `usr/` ke root imagefs
    container.
@@ -26,7 +26,6 @@ usr/lib/libadrenotools.so
 usr/lib/lib{file_redirect_hook,hook_impl,main_hook,gsl_alloc_hook}.so
 usr/lib/libc++_shared.so
 usr/share/vulkan/icd.d/wrapper_icd.aarch64.json
-usr/share/vulkan/implicit_layer.d/VkLayer_DXVM_WSI.json
 usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 ```
 
@@ -41,6 +40,7 @@ variabel Vulkan layer.
 | `ADRENOTOOLS_DRIVER_NAME` | Nama file driver di dalam direktori tersebut |
 | `ADRENOTOOLS_HOOKS_PATH` | Direktori berisi hook library adrenotools |
 | `USE_VVL` | Aktifkan jalur Vulkan Validation Layer yang di-intercept |
+| `DXVM_WSI_AHB` | Opsional: `1` (default) WSI AHB asli; `0` WSI software |
 | `DXVM_LOG_LEVEL` | Level log DXVM (`all`, `trace`, `debug`, `verbose`, `error`) |
 | `DXVM_CMD_LOG_LEVEL` | Level log perintah (`all`, `name`, `none`) |
 
