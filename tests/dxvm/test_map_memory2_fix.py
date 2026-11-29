@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Regression test: DXVM must not advertise VK_KHR_map_memory2.
+"""Regression test: DXVM must advertise VK_KHR_map_memory2.
 
-WineVulkan's 32-bit thunk auto-enables KHR_map_memory2 on the host device when
-the ICD advertises it. Mesa rejects it under ANDROID_STRICT with
-ANDROID_API_LEVEL < 35, causing DXVK device creation to fail (NFS Most Wanted
-Black Edition). Core vkMapMemory2 needs no extension advertisement.
+WineVulkan's 32-bit thunk needs VK_KHR_map_memory2 + VK_EXT_map_memory_placed
+to place host mappings at 32-bit addresses. Mesa rejects map_memory2 under
+ANDROID_STRICT unless ANDROID_API_LEVEL >= 35, so the build must use
+-Dplatform-sdk-version=35.
 """
 from pathlib import Path
 
@@ -15,10 +15,16 @@ start = dev.index("const struct vk_device_extension_table dxvm_device_extensions
 end = dev.index("const struct vk_device_extension_table dxvm_filter_extensions")
 table = dev[start:end]
 
-assert "KHR_map_memory2" not in table.replace(
-    "Do not advertise VK_KHR_map_memory2", ""
-).replace("this extension to the host device create info", ""), (
-    "dxvm_device_extensions must not advertise KHR_map_memory2"
+assert ".KHR_map_memory2 = true" in table, (
+    "dxvm_device_extensions must advertise KHR_map_memory2 for 32-bit WineVulkan"
+)
+assert ".EXT_map_memory_placed = true" in table, (
+    "dxvm_device_extensions must advertise EXT_map_memory_placed"
 )
 
-print("PASS: KHR_map_memory2 not advertised")
+ninja = (MESA_ROOT / "build-dxvm-android/build.ninja").read_text(errors="replace")
+assert "-DANDROID_API_LEVEL=35" in ninja, (
+    "build must use -Dplatform-sdk-version=35 for ANDROID_STRICT map_memory2"
+)
+
+print("PASS: map_memory2/placed advertised and API 35 build")

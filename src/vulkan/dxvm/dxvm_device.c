@@ -66,11 +66,7 @@ const struct vk_device_extension_table dxvm_device_extensions =
    .KHR_incremental_present = true,
    .EXT_map_memory_placed = true,
    .KHR_maintenance4 = true,
-   /* Do not advertise VK_KHR_map_memory2. WineVulkan's 32-bit thunk path adds
-    * this extension to the host device create info whenever an ICD lists it,
-    * but Mesa rejects it under ANDROID_STRICT with ANDROID_API_LEVEL < 35
-    * (VK_ERROR_EXTENSION_NOT_PRESENT). Internal MapMemory2() calls use the
-    * Vulkan 1.3 core entrypoint, which needs no extension advertisement. */
+   .KHR_map_memory2 = true,
 
    /* DXVK 3.x device gating, emulated by DXVM and therefore never forwarded
     * to the underlying driver. */
