@@ -490,7 +490,8 @@ DXVM_GetImageMemoryRequirements2(VkDevice device,
                                     VkMemoryRequirements2* pMemoryRequirements)
 {
    CHECKV(GetImageMemoryRequirements2(device, pInfo, pMemoryRequirements));
-   clear_dedicated_preference(pMemoryRequirements);
+   if (!CHECK_FLAG("DXVM_NO_DEDICATED_CLEAR"))
+      clear_dedicated_preference(pMemoryRequirements);
 }
 
 DXVM_GetBufferMemoryRequirements2(VkDevice device,
@@ -498,7 +499,8 @@ DXVM_GetBufferMemoryRequirements2(VkDevice device,
                                      VkMemoryRequirements2* pMemoryRequirements)
 {
    CHECKV(GetBufferMemoryRequirements2(device, pInfo, pMemoryRequirements));
-   clear_dedicated_preference(pMemoryRequirements);
+   if (!CHECK_FLAG("DXVM_NO_DEDICATED_CLEAR"))
+      clear_dedicated_preference(pMemoryRequirements);
 }
 
 DXVM_AllocateCommandBuffers(VkDevice _device,
