@@ -549,7 +549,8 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
    /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
     * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
    char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
-   snprintf(dxvm_name, sizeof(dxvm_name), "DXVM(%s)",
+   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
+   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s)", prefix,
             pProperties->properties.deviceName);
    memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
 
