@@ -228,15 +228,21 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
 
       supported_features->geometryShader = true;
       supported_features->presentId = true;
-      supported_features->multiViewport = true;
       supported_features->depthClamp = true;
       supported_features->depthBiasClamp = true;
       supported_features->memoryMapPlaced = true;
       supported_features->memoryUnmapReserve = true;
       supported_features->textureCompressionBC = true;
       supported_features->fillModeNonSolid = true;
+#ifdef DXVM_USE_PATCHED_SPIRV_TOOLS
+      supported_features->multiViewport = true;
       supported_features->shaderClipDistance = true;
       supported_features->shaderCullDistance = true;
+#else
+      /* Without the patched pass, lower_eliminate_clip_distance() is a
+       * pass-through. Leave Mali's native false values so DXVK lowers
+       * clip/cull distances itself instead of emitting raw BuiltIn SPIR-V. */
+#endif
       supported_features->presentWait = supported_features->timelineSemaphore;
       supported_features->swapchainMaintenance1 = true;
       supported_features->imageCompressionControlSwapchain = false;

@@ -330,8 +330,11 @@ assert "x11_sync_fence_id(" in ahb_handshake, \
     "AHB image init must use PID-namespaced SYNC fence IDs"
 
 # DXVK should identify the ICD as DXVM(<GPU>) instead of the bare driver name.
-assert '"DXVM(%s)"' in phys_c, \
-    "physical device name must be prefixed with DXVM(...)"
+# DXVM_ORIGINAL_BRAND keeps the original wrapper spelling for A/B diagnostics.
+assert '"%s(%s)"' in phys_c, \
+    "physical device name must be prefixed with a brand plus (<GPU>)"
+assert 'CHECK_FLAG("DXVM_ORIGINAL_BRAND")' in phys_c, \
+    "original-brand diagnostic must be available without changing the default"
 
 # AHB is the default WSI path; the env var is still accepted for explicit
 # disable (0), but no longer needs to be set for normal use.
