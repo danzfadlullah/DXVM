@@ -102,13 +102,15 @@ dxvm_dmabuf_alloc(struct dxvm_device *device, size_t size)
 
 uint32_t
 dxvm_select_device_memory_type(struct dxvm_device *device,
-                                  VkMemoryPropertyFlags flags) {
+                                  VkMemoryPropertyFlags flags,
+                                  uint32_t allowed_type_bits) {
    VkPhysicalDeviceMemoryProperties *props =
       &device->physical->memory_properties;
    int idx;
 
    for (idx = 0; idx < props->memoryTypeCount; idx ++) {
-      if (props->memoryTypes[idx].propertyFlags & flags) {
+      if ((allowed_type_bits & (1u << idx)) &&
+          (props->memoryTypes[idx].propertyFlags & flags)) {
          break;
       }
    }
@@ -152,7 +154,7 @@ dxvm_allocate_memory_dmaheap(struct dxvm_device *device,
       dxvm_select_device_memory_type(device,
          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
          memory_fd_props.memoryTypeBits);
 
    result = dxvm_device_trampolines.AllocateMemory((VkDevice) device, &allocate_info, pAllocator, pMemory);
