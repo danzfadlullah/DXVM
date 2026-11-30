@@ -362,6 +362,20 @@ DXVM_AllocateMemory(VkDevice _device,
     if (vk_find_struct_const(pAllocateInfo, EXPORT_MEMORY_ALLOCATE_INFO))
         goto fallback;
 
+    /* Ported from leegao/bionic-vulkan-wrapper debug_wsi: WSI swapchain
+     * primary images are dedicated + OPTIMAL. Emulating their allocation as
+     * external dmabuf/AHB memory binds the render target to memory Mali never
+     * writes, giving a black frame even though present succeeds. */
+    const VkMemoryDedicatedAllocateInfo *dedicated =
+       vk_find_struct_const(pAllocateInfo, MEMORY_DEDICATED_ALLOCATE_INFO);
+    if (dedicated && dedicated->image != VK_NULL_HANDLE) {
+       struct dxvm_image *wimg = get_dxvm_image(device, dedicated->image);
+       if (wimg && wimg->vk.tiling == VK_IMAGE_TILING_OPTIMAL) {
+          if (debug) WLOGD("Skipping map_memory_placed emulation for dedicated OPTIMAL image");
+          goto fallback;
+       }
+    }
+
     if (debug) WLOGD("Emulating AllocateMemory");
     simple_mtx_lock(&device->resource_mutex);
 
