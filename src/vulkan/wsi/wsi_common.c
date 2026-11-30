@@ -45,6 +45,7 @@
 #include <time.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -139,6 +140,11 @@ wsi_device_init(struct wsi_device *wsi,
    GetPhysicalDeviceProperties(pdevice, &properties);
    wsi->timestamp_period = properties.limits.timestampPeriod;
    wsi->timestamp_bits = 64;
+
+   /* DXVM diag: physical RGBA8 AHB + virtual BGRA8 view for Mali. */
+   const char *use_rgba8 = os_get_option("DXVM_USE_RGBA8");
+   wsi->use_rgba8 = use_rgba8 != NULL && strcmp(use_rgba8, "1") == 0;
+
 
    for (unsigned i = 0; i < wsi->queue_family_count; i++) {
       VkFlags req_flags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
@@ -785,6 +791,10 @@ wsi_configure_image(const struct wsi_swapchain *chain,
 
    if (pCreateInfo->flags & VK_SWAPCHAIN_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT)
       info->create.flags |= VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT;
+
+   if (chain->wsi->use_rgba8)
+      info->create.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+
 
    info->color_space = pCreateInfo->imageColorSpace;
 
@@ -1497,6 +1507,13 @@ wsi_CreateSwapchainKHR(VkDevice _device,
      alloc = &device->alloc;
 
    VkSwapchainCreateInfoKHR info = *pCreateInfo;
+
+   if (wsi_device->use_rgba8) {
+      if (info.imageFormat == VK_FORMAT_B8G8R8A8_UNORM)
+         info.imageFormat = VK_FORMAT_R8G8B8A8_UNORM;
+      else if (info.imageFormat == VK_FORMAT_B8G8R8A8_SRGB)
+         info.imageFormat = VK_FORMAT_R8G8B8A8_SRGB;
+   }
 
    if (wsi_device->force_swapchain_to_currentExtent) {
       VkSurfaceCapabilities2KHR caps2 = {

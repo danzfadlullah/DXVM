@@ -11,7 +11,8 @@
 #include <android/hardware_buffer.h>
 #include <assert.h>
 
-/* The android_stub header predates the BGRA8 AHB format. */
+/* The android_stub header predates these AHB formats. */
+#define AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM 1
 #define AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM 5
 
 /* wsi_create_image() calls wsi_destroy_image() when create_mem fails, so clear
@@ -48,11 +49,13 @@ wsi_get_ahardware_buffer_blit_type(const struct wsi_device *wsi,
       return WSI_SWAPCHAIN_IMAGE_BLIT;
    }
 
+   uint32_t probe_format = wsi->use_rgba8 ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+                                          : AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM;
    if (AHardwareBuffer_allocate(&(AHardwareBuffer_Desc){
           .width = 500,
           .height = 500,
           .layers = 1,
-          .format = AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM,
+          .format = probe_format,
           .usage = AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
                    AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
                    AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |

@@ -171,6 +171,9 @@ struct wsi_device {
 
    bool wants_ahardware_buffer;
 
+   /* Physical RGBA8 swapchain image with virtual BGRA8 image view (Mali). */
+   bool use_rgba8;
+
    /* Set to true if the implementation is ok with linear WSI images. */
    bool wants_linear;
 
