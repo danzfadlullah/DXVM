@@ -10,7 +10,7 @@
 
 **Spec:** `/root/workspace/mesa/docs/superpowers/specs/2026-12-01-bcnbench-test-design.md` (section 6). The spec lives in the Mesa docs tree; every other path below is relative to the working copy.
 
-**Working copy:** `/tmp/opencode/BCnBench` — a shallow clone of `https://github.com/danzfadlullah/BCnBench`. All paths below are relative to that directory.
+**Working copy:** `/root/workspace/BCnBench` — a shallow clone of `https://github.com/danzfadlullah/BCnBench`. All paths below are relative to that directory.
 
 ## Global Constraints
 
@@ -106,7 +106,7 @@ Decode rules:
 - [ ] **Step 3: Run the test to verify it passes**
 
 ```
-cd /tmp/opencode/BCnBench
+cd /root/workspace/BCnBench
 g++ -std=c++17 -O2 -Wall -Wextra -Werror native/tests/bcn_verify_test.cpp native/bcn_verify.cpp -o /tmp/bcn_verify_test
 /tmp/bcn_verify_test
 ```
@@ -463,7 +463,7 @@ git commit -m "native: verify BC6H with constant blocks"
 Run each host test with its own dependencies (the test files each define `main`, so they must never be linked together):
 
 ```
-cd /tmp/opencode/BCnBench
+cd /root/workspace/BCnBench
 g++ -std=c++17 -O2 -Wall -Wextra -Werror native/tests/bcn_verify_test.cpp    native/bcn_verify.cpp -o /tmp/t1 && /tmp/t1
 g++ -std=c++17 -O2 -Wall -Wextra -Werror native/tests/bcn_result_test.cpp    native/bcn_result.cpp -o /tmp/t2 && /tmp/t2
 g++ -std=c++17 -O2 -Wall -Wextra -Werror native/tests/bcn_options_test.cpp   -o /tmp/t3 && /tmp/t3
