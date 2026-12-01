@@ -43,6 +43,22 @@ static void bc4_block(unsigned char b[8], int e0, int e1)
    b[1] = (unsigned char)(signed char)e1;
 }
 
+/* Same as bc4_block(), but every texel selects palette entry `index`. */
+static void bc4_block_indices(unsigned char b[8], int e0, int e1, int index)
+{
+   unsigned long long bits = 0;
+   int i;
+
+   for (i = 0; i < 16; i++)
+      bits |= (unsigned long long)index << (i * 3);
+
+   memset(b, 0, 8);
+   b[0] = (unsigned char)(signed char)e0;
+   b[1] = (unsigned char)(signed char)e1;
+   for (i = 0; i < 6; i++)
+      b[2 + i] = (unsigned char)((bits >> (i * 8)) & 0xFF);
+}
+
 static void test_bc4_extremes(void)
 {
    unsigned char blk[8];
@@ -94,6 +110,23 @@ static void test_bc5_channels(void)
    check("BC5 A", px[3], 255);
 }
 
+static void test_bc4_interpolated(void)
+{
+   unsigned char blk[8];
+   unsigned char px[64];
+
+   /* e0=127, e1=-127 selects the 6-value (interpolated) mode under the
+    * signed comparison the format requires. Index 2 resolves to
+    * (6*127 + 1*(-127))/7 ~= 90.7, i.e. UNORM 219 after 2*u-1 recovery.
+    *
+    * On targets where plain char is unsigned (AArch64), the decoder used to
+    * read the endpoints as unsigned, pick the 4-value mode instead, and
+    * emit 255 here. */
+   bc4_block_indices(blk, 127, -127, 2);
+   dxvm_decode_bc_block(blk, px, 0, 1);
+   check("BC4 interpolated R", px[0], 219);
+}
+
 static void test_roundtrip(void)
 {
    unsigned char blk[8];
@@ -125,6 +158,7 @@ static void test_roundtrip(void)
 int main(void)
 {
    test_bc4_extremes();
+   test_bc4_interpolated();
    test_bc4_unorm_unchanged();
    test_bc5_channels();
    test_roundtrip();
