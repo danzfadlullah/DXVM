@@ -148,11 +148,7 @@ static bool encode_rgba8_to_astc_via_bc7(const uint8_t *rgba8_pixels, void *dst_
         pixels[i].a = rgba8_pixels[i * 4 + 3];
     }
 
-    // Use the partially-analytical (higher quality) BC7 encoder instead of
-    // the default fast one. The latent BC7->ASTC transcode inherits the
-    // same flags for its fallback path, reducing the RGBA8->ASTC
-    // quantisation error that dominated the BC4/BC5 (and BC1 edge) deltas.
-    uint32_t bc7f_flags = bc7f::cPackBC7FlagDefaultPartiallyAnalytical;
+    uint32_t bc7f_flags = bc7f::cPackBC7FlagDefault;
     if (is_srgb) {
         bc7f_flags |= 0;
     }
