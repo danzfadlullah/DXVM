@@ -12,9 +12,8 @@ melihat DXVM sebagai ICD, lalu DXVM meneruskan kerja ke driver asli.
 
 ## Status
 
-`v0.2.45` adalah hotfix tervalidasi untuk jalur 0.2.x. Build ini menggantikan
-asset di bawah tag rilis `dxvm-v0.2.30` yang sudah ada; nama filenya tetap
-`dxvm-v0.2.30.tzst`.
+`v0.2.45` adalah rilis hotfix tervalidasi untuk jalur 0.2.x. Rilis ini
+menggantikan `v0.2.30`, yang sudah dihapus.
 
 - Perbaikan utama: `shaderClipDistance` / `shaderCullDistance` tetap diiklankan
   (wajib untuk DXVK 1.10.3 di FL 9.1) dan sekarang diturunkan memakai
@@ -32,9 +31,8 @@ asset di bawah tag rilis `dxvm-v0.2.30` yang sudah ada; nama filenya tetap
 
 ## Pasang
 
-1. Unduh `dxvm-v0.2.30.tzst` dari
-   [Releases](https://github.com/danzfadlullah/DXVM/releases). Asset ini sudah
-   ditimpa dengan hotfix `v0.2.45`.
+1. Unduh `dxvm-v0.2.45.tzst` dari
+   [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Impor lewat Wrapper Manager di aplikasi, atau ekstrak direktori `usr/` ke
    root imagefs container.
 3. Pilih **DXVM** sebagai Vulkan wrapper untuk container/game.
@@ -125,7 +123,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.2.30.tzst
+  --out dxvm-v0.2.45.tzst
 ```
 
 Build smoke di host dan test entrypoint/dispatch/kontrak ada di `tests/dxvm/`
@@ -136,8 +134,8 @@ dan `scripts/verify_dxvm.sh`.
 - `main` — source hotfix v0.2.45.
 - `0.2.x` — jalur v0.2.30 sebelumnya.
 - `v0.1-line` — jalur v0.1 historis.
-- Tag rilis `dxvm-v0.2.30` sudah ditimpa di tempat dengan asset hotfix v0.2.45;
-  rilis-rilis gagal sebelumnya dihapus.
+- Tag rilis `dxvm-v0.2.45` adalah rilis saat ini; `dxvm-v0.2.30` dan rilis-rilis
+  gagal sebelumnya sudah dihapus.
 
 ## Kredit dan lisensi
 
