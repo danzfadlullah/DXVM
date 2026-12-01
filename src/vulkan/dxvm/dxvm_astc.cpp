@@ -4,8 +4,7 @@
 #include "dxvm_astc.h"
 #include "dxvm_private.h"
 #include "dxvm_log.h"
-#define BCDEC_STATIC
-#include "bcdec.h"
+#include "dxvm_bcn_snorm.h"
 #include "artifacts.h"
 
 #include <mutex>
@@ -120,33 +119,15 @@ static void decode_bc_to_rgba8(VkFormat format, const void *src_block, uint8_t *
             bcdec_bc3(src_block, dst_pixels, dummy_stride);
             break;
         case VK_FORMAT_BC4_UNORM_BLOCK:
-        case VK_FORMAT_BC4_SNORM_BLOCK: {
-            bcdec__bc4_block(src_block, dst_pixels, dummy_stride, 4, format == VK_FORMAT_BC4_SNORM_BLOCK);
-            // Fill G, B, A channels
-            for (int i = 0; i < 4; i++) {
-                for (int j = 0; j < 4; j++) {
-                    uint8_t *p = dst_pixels + i * dummy_stride + j * 4;
-                    p[1] = p[0]; // G = R
-                    p[2] = p[0]; // B = R
-                    p[3] = 255; // A = opaque
-                }
-            }
+        case VK_FORMAT_BC4_SNORM_BLOCK:
+            dxvm_decode_bc_block(src_block, dst_pixels, 0,
+                                 format == VK_FORMAT_BC4_SNORM_BLOCK);
             break;
-        }
         case VK_FORMAT_BC5_UNORM_BLOCK:
-        case VK_FORMAT_BC5_SNORM_BLOCK: {
-            bcdec__bc4_block(src_block, dst_pixels, dummy_stride, 4, format == VK_FORMAT_BC5_SNORM_BLOCK);
-            bcdec__bc4_block((const char*)src_block + 8, (char*)dst_pixels + 1, dummy_stride, 4, format == VK_FORMAT_BC5_SNORM_BLOCK);
-            // Fill B, A channels
-            for (int i = 0; i < 4; i++) {
-                for (int j = 0; j < 4; j++) {
-                    uint8_t *p = dst_pixels + i * dummy_stride + j * 4;
-                    p[2] = 0; // B = 0
-                    p[3] = 255; // A = opaque
-                }
-            }
+        case VK_FORMAT_BC5_SNORM_BLOCK:
+            dxvm_decode_bc_block(src_block, dst_pixels, 1,
+                                 format == VK_FORMAT_BC5_SNORM_BLOCK);
             break;
-        }
         default:
             // Should not reach here
             memset(dst_pixels, 0, 64);
@@ -317,9 +298,9 @@ static bool transcode_block(VkFormat format, const void *src_block, void *dst_bl
 
         case VK_FORMAT_BC4_SNORM_BLOCK:
         case VK_FORMAT_BC5_SNORM_BLOCK: {
-            // Decode to RGBA8 (SNORM mapped to UNORM [0,1] with accepted delta)
+            // Decode to RGBA8 (SNORM remapped onto UNORM [0,1])
             if (is_diag_enabled()) {
-                WLOGD("[BCN-ASTC] BC4/BC5 SNORM -> ASTC UNORM: accepted delta, SNORM [-1,1] mapped to UNORM [0,1]");
+                WLOGD("[BCN-ASTC] BC4/BC5 SNORM -> ASTC UNORM: snorm=remapped, [-1,1] onto [0,1], 2*u-1 recovers signed value");
             }
             uint8_t rgba8_pixels[64];
             decode_bc_to_rgba8(format, src_block, rgba8_pixels);

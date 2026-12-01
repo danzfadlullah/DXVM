@@ -32,7 +32,7 @@ transcoding occurs on the copy path (`vkCmdCopyBufferToImage`, `vkCmdCopyImageTo
 |---|---|---|
 | BC1–BC3 (UNORM/SRGB) | `ASTC_4x4_UNORM_BLOCK` / `ASTC_4x4_SRGB_BLOCK` | |
 | BC4/BC5 UNORM | `ASTC_4x4_UNORM_BLOCK` | |
-| BC4/BC5 SNORM | `ASTC_4x4_UNORM_BLOCK` | SNORM `[-1,1]` → UNORM `[0,1]` remap; accepted delta |
+| BC4/BC5 SNORM | `ASTC_4x4_UNORM_BLOCK` | SNORM `[-1,1]` → UNORM `[0,1]` remap; `2*u-1` recovers the signed value |
 | BC6H UFLOAT/SFLOAT | `ASTC_4x4_SFLOAT_BLOCK` | No silent RGBA16F fallback |
 | BC7 UNORM/SRGB | `ASTC_4x4_UNORM_BLOCK` / `ASTC_4x4_SRGB_BLOCK` | |
 

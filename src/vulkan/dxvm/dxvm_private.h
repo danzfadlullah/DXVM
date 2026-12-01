@@ -280,7 +280,7 @@ static inline VkFormat dxvm_bcn_to_astc_format(VkFormat format) {
     case VK_FORMAT_BC4_UNORM_BLOCK:
     case VK_FORMAT_BC5_UNORM_BLOCK:
         return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
-    /* BC4/BC5 SNORM -> ASTC 4x4 UNORM (accepted delta, logged at runtime) */
+    /* BC4/BC5 SNORM -> ASTC 4x4 UNORM ([-1,1] remapped onto [0,1]) */
     case VK_FORMAT_BC4_SNORM_BLOCK:
     case VK_FORMAT_BC5_SNORM_BLOCK:
         return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;

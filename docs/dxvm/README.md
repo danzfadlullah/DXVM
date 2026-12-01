@@ -50,7 +50,7 @@ target format and transcoded on the copy path.
 | `BC2_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
 | `BC3_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
 | `BC4_UNORM_BLOCK` / `BC5_UNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | |
-| `BC4_SNORM_BLOCK` / `BC5_SNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | **BC4/BC5 SNORM** → **ASTC UNORM**; accepted delta: SNORM `[-1,1]` → UNORM `[0,1]` remap is lossy but accepted; log emits `delta=accepted` |
+| `BC4_SNORM_BLOCK` / `BC5_SNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | **BC4/BC5 SNORM** → **ASTC UNORM**; SNORM `[-1,1]` is remapped onto UNORM `[0,1]` so shaders recomputing `2*u-1` recover the signed value; log emits `snorm=remapped` |
 | `BC6H_UFLOAT_BLOCK` / `BC6H_SFLOAT_BLOCK` | `ASTC_4x4_SFLOAT_BLOCK` | **No silent RGBA16F fallback** — BC6H maps directly to ASTC SFLOAT |
 | `BC7_UNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | |
 | `BC7_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
