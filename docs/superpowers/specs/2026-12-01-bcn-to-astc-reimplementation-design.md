@@ -1,0 +1,66 @@
+# BCn → ASTC reimplementation on the v0.2.45 baseline
+
+## Intent and why
+
+DXVM currently emulates BC1–BC7 by decoding to RGBA8/RGBA16F on upload. Mali-G615
+MC2 has no native BC decode but has ASTC LDR/HDR. Transcoding BC blocks to ASTC
+4x4 keeps emulated textures compressed: 16 bytes per 4x4 block instead of 64
+(BC1–BC5/BC7) or 128 (BC6H). The user chose to reimplement the paused feature
+from its existing plan rather than port or merge the old `bcn-astc` branch.
+
+## Approaches
+
+1. **Reimplement from the approved plan on the current baseline (chosen).**
+   Follow `2026-11-29-bcn-to-astc.md` task-by-task with TDD, using the existing
+   design decisions, but write fresh files on `bcn-astc-v03` branched from
+   `fix-nfs-mapmemory2` (v0.2.45). No code is copied from the old branch.
+2. Selective port of feature files from `bcn-astc` (rejected by user).
+3. Wholesale merge/rebase of `bcn-astc` (rejected: ~76k lines of unrelated Mesa
+   noise and risk to validated v0.2.45 fixes).
+
+## Goals
+
+- BC1–BC5 and BC7 use `VK_FORMAT_ASTC_4x4_*` images; no app/DXVK changes.
+- Keep all v0.2.45 fixes intact: SPIR-V clip/cull lowering, memory-type mask,
+  dedicated-OPTIMAL skip, AHB WSI diagnostics, API 35 build.
+- Legacy BGRA8/RGBA16F path remains available only via `DXVM_BCN_LEGACY=1`.
+- New branch and a v0.3.0 test build; no GitHub release or tag yet.
+
+## Non-goals / anti-goals
+
+- No GPU-compute ASTC encoder in this iteration.
+- No BC6H ASTC: Basis v2_50 subset lacks BC6H unpack/HDR encode; BC6H stays on
+  the legacy `R16G16B16A16_SFLOAT` path with an explicit warning.
+- No regression of D3D8/9/10/11 rendering, AHB WSI handshake, fence namespacing,
+  pipeline deep-copy, or depth-clip parity.
+- No silent BGRA8 fallback, no forbidden layer env vars, no Mesa upstream posts.
+
+## Constraints and accepted deltas
+
+- Source lives in `src/vulkan/dxvm/`; Mesa `AGENTS.md` restricted directories
+  are untouched; assistant commits carry `Generated-by: LLM`.
+- ASTC 4x4 supports sampled/transfer only: emulated BC images request
+  `TRANSFER_DST | SAMPLED`, not `COLOR_ATTACHMENT` or `STORAGE`.
+- BC4/BC5 SNORM is stored as ASTC UNORM and read as `[0,1]`; the lighting delta
+  is accepted and documented.
+- Staging is `ceil(w/4)*ceil(h/4)*16`; unaligned source pitches are read at
+  padded stride and written tightly, never downgraded mid-image.
+- `layerCount > 1` or `imageExtent.depth > 1` is guarded/logged.
+- Basis compile defines: `BASISD_SUPPORT_KTX2=0`,
+  `BASISD_SUPPORT_KTX2_ZSTD=0`, `-fno-strict-aliasing`.
+
+## Verification
+
+- TDD per plan task: source-contract tests first, then minimal implementation.
+- Full `tests/dxvm` suite, Android aarch64 Meson build, package as
+  `dxvm-v0.3.0-bcn-astc.tzst` for device testing.
+- Success on device: AIO Graphics Test and NFS Most Wanted Black Edition still
+  render, HUD shows `DXVM(Mali-G615 MC2)`, no forbidden env required.
+- VRAM reduction target: >=3x for LDR BC, >=6x versus the legacy path where
+  BC6H applies; measured after user device test.
+
+## Left to the implementer
+
+- Exact Basis function selection in v2_50 for BC1/BC3 latent paths and BC7 fast
+  path, log wording, and final flag spelling (`DXVM_BCN_LEGACY` unless the plan
+  says otherwise).
