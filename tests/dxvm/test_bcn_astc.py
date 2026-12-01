@@ -101,11 +101,21 @@ def test_image_creation_astc():
     checks = [
         ("dxvm_bcn_to_astc_format", "Uses dxvm_bcn_to_astc_format()"),
         ("is_bcn_astc", "Sets is_bcn_astc flag"),
-        ("VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT", "Uses correct usage flags"),
+        ("VK_IMAGE_USAGE_TRANSFER_DST_BIT", "Uses transfer-DST usage flag"),
+        ("VK_IMAGE_USAGE_SAMPLED_BIT", "Uses sampled usage flag"),
+        ("VK_IMAGE_USAGE_TRANSFER_SRC_BIT", "Preserves transfer-SRC usage flag"),
         ("VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT", "Keeps MUTABLE_FORMAT flag"),
         ("VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO", "Patches format list"),
+        ("ext->pViewFormats = &view_format", "Rewrites format list without touching app memory"),
         ("dxvm_bcn_astc_enabled", "Checks ASTC enabled flag"),
     ]
+
+    # The application-owned VkFormat array must never be written through.
+    if "((VkFormat*)ext->pViewFormats)[0]" in content:
+        print("  Does not mutate application pViewFormats: FAIL - in-place write found")
+        all_pass = False
+    else:
+        print("  Does not mutate application pViewFormats: PASS")
     
     all_pass = True
     for pattern, desc in checks:
