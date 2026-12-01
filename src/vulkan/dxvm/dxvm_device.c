@@ -1770,8 +1770,9 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
             .memory = stagingBufferMemory,
          }));
-         vkDestroyBuffer((VkDevice) _device, stagingBuffer, NULL);;
-         vkFreeMemory((VkDevice) _device, stagingBufferMemory, NULL);;
+         /* Staging buffers are tracked via TRACK_STAGING and released by
+          * free_staging_resources_final() when the image is destroyed.
+          * Destroying them here would double-free and race the recorded copy. */
          return;
       }
 
@@ -1813,9 +1814,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       local_region.bufferImageHeight = 0;
       CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
 
-      // Clean up staging buffer
-      vkDestroyBuffer((VkDevice) _device, stagingBuffer, NULL);
-      vkFreeMemory((VkDevice) _device, stagingBufferMemory, NULL);
+      // Staging buffer is tracked via TRACK_STAGING and released with the image.
 
       // Dump artifacts if enabled
       bool dump_artifacts = (get_dump_bcn_masks() & (1 << (wimg->original_format - 131))) != 0;
