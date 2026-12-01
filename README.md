@@ -149,4 +149,3 @@ Ported from [Mesa](https://gitlab.freedesktop.org/mesa/mesa),
 SPIRV-Tools and Vulkan Loader. AI-generated portions carry the `Generated-by:
 LLM` commit trailer as required by Mesa's `AGENTS.md`. DXVM follows the
 licenses of its upstream sources; see SPDX headers in individual files.
-```, "path">
