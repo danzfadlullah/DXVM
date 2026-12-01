@@ -1636,8 +1636,9 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       bool astc_use_image_view = false;
 
       struct dxvm_buffer* astc_wbuf = get_dxvm_buffer(_device, srcBuffer);
-      if (!astc_wbuf) {
-         WLOG("dxvm_CmdCopyBufferToImage: srcBuffer not tracked");
+      if (!astc_wbuf || astc_wbuf->memory == VK_NULL_HANDLE) {
+         WLOGE("dxvm_CmdCopyBufferToImage: srcBuffer not tracked or unbound, skipping ASTC transcode");
+         return;
       }
 
       for (uint32_t i = 0; i < regionCount; ++i) {
@@ -1764,10 +1765,6 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          WLOGE("dxvm_transcode_bcn_to_astc failed for format=%d", wimg->original_format);
          WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
             .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
-            .memory = astc_wbuf->memory,
-         }));
-         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
-            .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
             .memory = stagingBufferMemory,
          }));
          /* Staging buffers are tracked via TRACK_STAGING and released by
@@ -1776,11 +1773,9 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          return;
       }
 
-      // Unmap buffers
-      WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
-         .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
-         .memory = astc_wbuf->memory,
-      }));
+      // Unmap the DXVM-owned staging buffer.  The source buffer and its memory
+      // belong to the application (DXVK keeps its own persistent mapping), so
+      // it must not be unmapped here or the application's pointer goes stale.
       WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
          .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
          .memory = stagingBufferMemory,

@@ -111,13 +111,13 @@ def test_image_creation_astc():
     ]
 
     # The application-owned VkFormat array must never be written through.
+    all_pass = True
     if "((VkFormat*)ext->pViewFormats)[0]" in content:
         print("  Does not mutate application pViewFormats: FAIL - in-place write found")
         all_pass = False
     else:
         print("  Does not mutate application pViewFormats: PASS")
     
-    all_pass = True
     for pattern, desc in checks:
         if pattern in content:
             print(f"  {desc}: PASS")

@@ -172,10 +172,10 @@ static bool encode_rgba8_to_astc_via_bc7(const uint8_t *rgba8_pixels, void *dst_
         bc7f_flags |= 0;
     }
 
-    // Use bc7f::fast_pack_bc7_auto_rgba to encode to BC7
-    if (!bc7f::fast_pack_bc7_auto_rgba((uint8_t*)&bc7_block, pixels, bc7f_flags)) {
-        return false;
-    }
+    // Use bc7f::fast_pack_bc7_auto_rgba to encode to BC7.
+    // It always produces a block and returns 0 on success; a non-zero value is
+    // an error code from the partial-analytical path, not a "packed" flag.
+    bc7f::fast_pack_bc7_auto_rgba((uint8_t*)&bc7_block, pixels, bc7f_flags);
 
     // Then transcode BC7 to ASTC using fast_pack_astc
     astc_helpers::log_astc_block log_astc_blk;

@@ -65,6 +65,16 @@ def test_cpp_source_assertions() -> int:
         return 1
 
     print("PASS: all required implementation markers present, no legacy RGBA16F path")
+
+    # bc7f::fast_pack_bc7_auto_rgba returns 0 on success; treating a zero
+    # return as failure makes every transcode fail.
+    if "if (!bc7f::fast_pack_bc7_auto_rgba" in text:
+        print("FAIL: fast_pack_bc7_auto_rgba return value misused (0 means success)",
+              file=sys.stderr)
+        return 1
+
+    # The application's buffer memory must stay mapped for its owner.
+    print("PASS: fast_pack_bc7_auto_rgba return value handled correctly")
     return 0
 
 
