@@ -36,7 +36,9 @@ hasilnya bisa dibaca dari log saja.
 - Benchmark FPS, suhu, atau daya.
 - UI, animasi, atau scene 3D yang kompleks.
 - Menguji jalur non-BCn (R8G8B8A8, R16G16B16A16, dsb.).
-- Mengubah DXVM. Bench hanya memakai API publik dan melaporkan batasan DXVM apa adanya.
+- Mengubah DXVM di luar tiga perbaikan yang disepakati di 6.9. Perbaikan itu
+  dikerjakan lebih dulu supaya bench bisa menuntut `ok=1` untuk array, 3D, dan
+  row padding.
 - Uji ketahanan (fuzzing, resource exhaustion).
 
 ## 4. Batasan
@@ -49,6 +51,15 @@ hasilnya bisa dibaca dari log saja.
   jadi ditandai `skipped` sampai varian itu ada.
 - Readback dan join marker DXVM dilakukan dari host (log `Wrapper/dxvm_log_*.txt`),
   bukan oleh proses Win32.
+- Sumber BCnBench: `https://github.com/danzfadlullah/BCnBench`. Build Windows memakai
+  MinGW-w64 cross-compiler (`x86_64-w64-mingw32-g++`, `i686-w64-mingw32-g++`) dengan
+  `-mwindows -static`; CI `.github/workflows/build-native.yml` menghasilkan kedua `.exe`
+  sebagai artefak.
+- Lingkungan kerja ini belum punya MinGW dan tidak punya Wine. MinGW tersedia di repo
+  paket dan dipakai untuk verifikasi kompilasi; verifikasi runtime tetap di perangkat.
+- Aplikasi sekarang adalah launcher GUI + mesh berputar (bukan alat CLI). Verifikasi
+  nilai ditambahkan sebagai pass terpisah yang tetap menulis file hasil, supaya tidak
+  bergantung pada tampilan layar.
 
 ## 5. Pendekatan yang dipertimbangkan
 
@@ -69,14 +80,15 @@ tidak menangkap selisih kecil yang justru jadi ciri bug transcode. Ditolak.
 Tekstur BCn tidak bisa di-upload dari texel mentah, dan encoder milik bench akan
 menambah galat sendiri. Supaya `max_delta` hanya mengukur DXVM:
 
-1. Bench **menyusun blok BCn secara langsung** (endpoint dan bit index ditulis manual)
-   untuk BC1/BC2/BC3/BC4/BC5/BC6H. Untuk BC7, pakai array blok yang sudah dihitung di
-   host dengan `bc7f` dan ditempel sebagai konstanta di dalam binary.
-2. Referensi = **decode CPU dari blok yang sama** di dalam bench, memakai decoder
-   integer deterministik (`bcdec`, MIT). Decoder ini juga menghasilkan referensi SNORM
-   (-127..127) dan BC6H (half-float).
-3. GPU hanya perlu men-decode + meng-encode ulang; galat encoder bench tidak ikut
-   terhitung, dan hasil x32 = x64 karena semuanya integer.
+1. Bench meng-encode tekstur uji dengan encoder yang sudah ada di
+   `native/bcn_core.hpp` (BC1, BC3, BC4, BC5, BC7), ditambah encoder baru untuk BC2 dan
+   varian SNORM BC4/BC5. BC6H tidak butuh encoder karena yang diuji hanya blok
+   konstan: bloknya disusun langsung agar men-decode ke nilai half tertentu.
+2. Referensi = **decode CPU dari blok yang bench upload** (bukan dari tekstur RGBA
+   asli), memakai decoder integer deterministik `bcdec` (MIT) yang di-vendor ke
+   `native/`. Galat encoder bench karena itu hilang dari `max_delta`, dan hasilnya
+   identik di x32 dan x64 karena semua perhitungan integer.
+3. Konsekuensinya `max_delta` murni mengukur decode + encode ulang oleh DXVM.
 
 ## 6. Spesifikasi
 
@@ -121,9 +133,9 @@ BC4/BC5 UNORM: pita 0, 32, 64, ..., 255. BC4/BC5 SNORM: pita -127, -96, -64, -32
 | 256x256 dengan 9 mip level, tiap level di-upload terpisah | pass | offset/staging per level, `blocks = ceil(w/4)` |
 | 1x1, 2x2, 7x3, 15x17, 130x66 | pass | pembulatan blok tepi |
 | sub-rectangle 32x32 di tengah 64x64, `bufferOffset`/`RowPitch` tidak nol | pass | offset dan stride |
-| sub-rectangle dengan `bufferImageHeight` (row padding) | known limitation | DXVM mengabaikan `bufferImageHeight` |
-| array 2 layer 64x64 | known limitation | DXVM hanya men-transcode layer 0 |
-| 3D depth 2 slice 64x64 | known limitation | DXVM hanya men-transcode slice 0 |
+| sub-rectangle dengan `bufferImageHeight` (row padding) | pass | slice pitch untuk format terkompresi |
+| array 2 layer 64x64 | pass | transcode semua layer (6.9) |
+| 3D depth 2 slice 64x64 | pass | transcode semua slice (6.9) |
 | tekstur 2048x2048 BC1 | pass | alokasi staging besar |
 
 ### 6.4 Readback dan perhitungan delta
@@ -167,14 +179,13 @@ Catatan: DXVM memaksa `pViewFormats` menjadi satu format ASTC (`dxvm_image.c:137
 jadi view SRGB dari image BCn UNORM kemungkinan ditolak driver. Hasil itu dicatat
 sebagai `srv_srgb=error` dan dilaporkan, bukan dihitung `fail`.
 
-### 6.6 Batasan DXVM yang diketahui (dari kode, per r4)
+### 6.6 Perilaku DXVM yang menjadi acuan bench (per r4)
 
-| Batasan | Bukti | Perlakuan di bench |
+| Perilaku | Bukti | Perlakuan di bench |
 |---|---|---|
-| Hanya layer 0 yang di-transcode | `dxvm_device.c:1648-1650` | array: cek layer 0, laporkan layer ≥1, tandai `known_limitation` |
-| Hanya slice 0 yang di-transcode | `dxvm_device.c:1651-1653` | 3D: sama seperti array |
-| `bufferImageHeight` diabaikan | jalur transcode hanya memakai `bufferRowLength` | tandai `known_limitation`, bukan `fail` |
-| `pViewFormats` dipin ke format ASTC | `dxvm_image.c:137-140` | view SRGB dicatat `error`, bukan `fail` |
+| Array/3D: hanya layer/slice 0 di-transcode | `dxvm_device.c:1648-1653` | **diperbaiki** (6.9); setelah itu bench menuntut `ok=1` |
+| `bufferImageHeight` diabaikan | jalur transcode hanya memakai `bufferRowLength` | **diperbaiki** (6.9) |
+| `pViewFormats` dipin ke format ASTC | `dxvm_image.c:137-140` | di luar lingkup; view SRGB dicatat `error`, bukan `fail` |
 | SNORM dipetakan ke ASTC UNORM | commit `47d6f4e` | shader menerapkan `2u-1` sekali |
 | BC6H = rata-rata per blok | `dxvm_astc.cpp` void extent | tekstur blok-konstan, `note=block_average` |
 
@@ -197,6 +208,9 @@ RESULT case=array2_layer1 fmt=BC1_UNORM vke=BC1_RGBA_UNORM_BLOCK known_limitatio
 
 - `vke=` adalah **perkiraan** format Vulkan dari pemetaan DXGI; format sebenarnya
   dibaca dari marker DXVM di host. Nama field sengaja `vke`, bukan `vk`.
+- Aplikasi adalah PE `-mwindows` (tanpa konsol), jadi hasil ditulis ke
+  `BCnBench_RESULT.txt` di direktori kerja dan tiap baris juga dikirim lewat
+  `OutputDebugStringA` sehingga muncul di `wine_debug.log`. Tidak ada output stdout.
 - `uploads=N` = jumlah panggilan upload yang dilakukan bench. Karena DXVM mencetak dua
   marker per region, jumlah marker yang diharapkan adalah `2*N`; pencocokannya
   dilakukan dari log host, bukan oleh proses Win32.
@@ -218,26 +232,64 @@ yang `skipped`.
 - `--legacy`: menandai run dilakukan dengan `DXVM_BCN_LEGACY=1`, mencetak `legacy=1`
   di header supaya log A/B tidak tertukar.
 
+### 6.9 Perbaikan DXVM yang disepakati
+
+Tiga perubahan pada jalur ASTC di `dxvm_device.c` (`dxvm_CmdCopyBufferToImage`):
+
+1. **Semua layer dan slice di-transcode.** Staging dialokasikan
+   `blocks_x * blocks_y * 16 * layerCount * depth`. Tiap layer/slice di-transcode dari
+   offset `bufferOffset + z * slicePitch`. Copy akhir memakai region dengan
+   `layerCount`/`extent.depth` penuh dan staging yang dipaket rapat per layer.
+   Saat ini `local_region = *region` tetap membawa `layerCount`/`depth` asli padahal
+   staging hanya berisi satu layer, sehingga copy membaca di luar staging (UB/crash)
+   untuk array dan 3D — bukan sekadar data salah.
+2. **Satuan buffer untuk format terkompresi.** `VkBufferImageCopy::bufferRowLength` dan
+   `bufferImageHeight` sudah dalam satuan **blok** untuk format terkompresi, jadi
+   `stride_blocks = bufferRowLength` (bukan `(bufferRowLength + 3) / 4`) dan
+   `slicePitch = rowLength_blocks * imageHeight_blocks * block_size`, dengan fallback
+   `blocks_x`/`blocks_y` bila nilainya 0.
+3. **`bufferImageHeight` dihormati** sebagai tinggi gambar dalam blok, sehingga row
+   padding antar-slice tidak lagi diabaikan.
+
+Acceptance:
+
+- `tests/dxvm` menambah test sumber untuk perhitungan slice pitch dan loop layer/slice,
+  serta probe host yang memverifikasi offset tiap slice.
+- BCnBench melaporkan `ok=1` untuk array 2 layer, 3D 2 slice, dan row padding.
+- Need for Speed Most Wanted tetap tanpa `transcode=fail` dan tanpa crash.
+- Tidak ada perubahan pada jalur legacy (`DXVM_BCN_LEGACY=1`).
+
 ## 7. Urutan implementasi
 
-1. Kerangka Win32/D3D11: device, quad full-screen, RTV float, readback staging, dan
-   blok BCn yang disusun manual + decoder `bcdec` untuk referensi.
-2. Matriks format + mip chain, tanpa readback — memastikan semua jalur dieksekusi.
-3. Readback + delta untuk format 8-bit, termasuk baris `RESULT` dan exit code.
-4. SNORM (`2u-1`, deteksi `raw_min/raw_max`) dan SRGB.
-5. Ukuran aneh, sub-rect, row padding, array/3D (dengan penandaan `known_limitation`).
-6. BC6H mode blok-konstan.
-7. Siklus hidup, view format ganda, image→image.
-8. Metrik tambahan: byte ditranscode, waktu upload, pemakaian memori.
+**Bagian A — DXVM (dikerjakan lebih dulu):**
+
+1. Perbaiki satuan `bufferRowLength`/`bufferImageHeight` dan perhitungan slice pitch (6.9
+   butir 2 dan 3), plus test sumber dan probe host.
+2. Transcode semua layer dan slice, staging terpaket, copy akhir per region (6.9 butir 1).
+3. Verifikasi: test DXVM hijau, rilis paket uji baru, NFS dan BCnBench lama dijalankan
+   ulang untuk memastikan tidak ada regresi.
+
+**Bagian B — BCnBench:**
+
+4. Kerangka verifikasi: device, quad 1:1, RTV float, readback, `bcdec` sebagai referensi,
+   penulisan `BCnBench_RESULT.txt`.
+5. Format 8-bit (BC1/BC2/BC3/BC4/BC5/BC7) + varian SRGB, dengan mip chain.
+6. SNORM (`2u-1`, deteksi `raw_min/raw_max`), ukuran aneh, sub-rect, row padding,
+   array/3D.
+7. BC6H blok-konstan, siklus hidup, view format ganda, image→image.
+8. Metrik tambahan (byte, waktu upload, memori) dan mode `--quick`/`--full`/`--formats`.
 
 ## 8. Definisi selesai
 
-- `--full` mencetak satu `RESULT` untuk setiap kasus wajib, semuanya `ok=1` pada DXVM
-  r4 ke atas.
-- Kasus di 6.6 dilaporkan sebagai `known_limitation`, bukan `fail`; jumlahnya cocok
-  dengan tabel tersebut.
-- Log DXVM berisi jumlah marker `transcode=ok` yang cocok dengan `2 * uploads`, dan
-  tidak ada `transcode=fail`.
+- Bagian A: DXVM men-transcode seluruh layer dan slice, menghormati `bufferImageHeight`,
+  dan memakai satuan blok yang benar; test DXVM hijau; NFS dan BCnBench lama tanpa
+  regresi dan tanpa crash.
+- Bagian B: `--full` mencetak satu `RESULT` untuk setiap kasus wajib, semuanya `ok=1`
+  pada paket DXVM hasil Bagian A.
+- Tidak ada `known_limitation` tersisa untuk array, 3D, atau row padding; yang tersisa
+  hanya `pViewFormats` (di luar lingkup) dan BC6H (`note=block_average`).
+- Log DXVM berisi jumlah marker `transcode=ok` yang cocok dengan `2 * uploads`, dan tidak
+  ada `transcode=fail`.
 - x32 dan x64 memberi hasil identik.
 - Kalau perbaikan SNORM dikembalikan (byte two's complement), bench melaporkan `ok=0`
   pada BC4/BC5 SNORM — bench terbukti bisa menangkap regresi.
@@ -250,8 +302,8 @@ yang `skipped`.
   pengukuran, bukan teori.
 - Readback float di Mali lewat DXVK perlu diuji lebih dulu; kalau `R32G32B32A32_FLOAT`
   sebagai RTV bermasalah, pakai half-float untuk semua kasus.
-- Batasan layer/slice di 6.6 adalah temuan nyata: game D3D11 yang memakai texture array
-  dengan BCn akan mendapat data salah di layer ≥ 1. Bench hanya melaporkannya; kalau
-  mau diperbaiki, itu pekerjaan terpisah di DXVM.
+- Batasan layer/slice adalah temuan nyata: game D3D11 yang memakai texture array dengan
+  BCn akan mendapat data salah (dan berpotensi crash) di layer >= 1. Karena itu
+  perbaikannya masuk lingkup (6.9) dan dikerjakan sebelum bench menuntut `ok=1`.
 - `--full` memperbesar log DXVM (dua marker per region); gunakan `--formats=` saat
   iterasi cepat.
