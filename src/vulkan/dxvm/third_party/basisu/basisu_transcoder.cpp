@@ -39356,7 +39356,10 @@ namespace bc7f
 		}
 		default:
 		{
-			assert(0);
+			/* fast_pack_astc does not implement BC7 modes 4/5 (dual-plane,
+			 * 3 partitions). Fall through gracefully instead of aborting so
+			 * the transcode is reported as transcode=fail rather than crashing
+			 * the process. A full implementation is tracked separately. */
 			log_blk.m_error_flag = true;
 			return false;
 		}
