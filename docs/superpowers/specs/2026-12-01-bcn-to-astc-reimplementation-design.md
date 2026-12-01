@@ -29,8 +29,10 @@ from its existing plan rather than port or merge the old `bcn-astc` branch.
 ## Non-goals / anti-goals
 
 - No GPU-compute ASTC encoder in this iteration.
-- No BC6H ASTC: Basis v2_50 subset lacks BC6H unpack/HDR encode; BC6H stays on
-  the legacy `R16G16B16A16_SFLOAT` path with an explicit warning.
+- BC6H must also use ASTC: map BC6H UFLOAT/SFLOAT to
+  `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`. Basis v2_50 lacks a BC6H unpack/HDR encode
+  path, so this needs an explicit custom or extended code path; no silent
+  `R16G16B16A16_SFLOAT` fallback is allowed.
 - No regression of D3D8/9/10/11 rendering, AHB WSI handshake, fence namespacing,
   pipeline deep-copy, or depth-clip parity.
 - No silent BGRA8 fallback, no forbidden layer env vars, no Mesa upstream posts.
@@ -43,6 +45,9 @@ from its existing plan rather than port or merge the old `bcn-astc` branch.
   `TRANSFER_DST | SAMPLED`, not `COLOR_ATTACHMENT` or `STORAGE`.
 - BC4/BC5 SNORM is stored as ASTC UNORM and read as `[0,1]`; the lighting delta
   is accepted and documented.
+- BC6H UFLOAT/SFLOAT maps to `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`. If signed range
+  handling needs clamping or bias, log it explicitly instead of silently
+  falling back to RGBA16F.
 - Staging is `ceil(w/4)*ceil(h/4)*16`; unaligned source pitches are read at
   padded stride and written tightly, never downgraded mid-image.
 - `layerCount > 1` or `imageExtent.depth > 1` is guarded/logged.
@@ -56,11 +61,11 @@ from its existing plan rather than port or merge the old `bcn-astc` branch.
   `dxvm-v0.3.0-bcn-astc.tzst` for device testing.
 - Success on device: AIO Graphics Test and NFS Most Wanted Black Edition still
   render, HUD shows `DXVM(Mali-G615 MC2)`, no forbidden env required.
-- VRAM reduction target: >=3x for LDR BC, >=6x versus the legacy path where
-  BC6H applies; measured after user device test.
+- VRAM reduction target: >=3x for LDR BC and >=6x for BC6H versus the legacy
+  RGBA16F path; measured after user device test.
 
 ## Left to the implementer
 
 - Exact Basis function selection in v2_50 for BC1/BC3 latent paths and BC7 fast
-  path, log wording, and final flag spelling (`DXVM_BCN_LEGACY` unless the plan
-  says otherwise).
+  path, the BC6H unpack/ASTC HDR packing approach, log wording, and final flag
+  spelling (`DXVM_BCN_LEGACY` unless the plan says otherwise).
