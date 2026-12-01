@@ -120,6 +120,7 @@ dxvm_files = files(
   'graphics_env_hooks.cpp',
   'artifacts.cpp',
   'bcdec.c',
+  'dxvm_astc.cpp',
 )
 
 dxvm_deps = [

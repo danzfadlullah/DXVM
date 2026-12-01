@@ -122,6 +122,25 @@ def test_format_mapping() -> int:
     return 0
 
 
+def test_transcode_wrapper() -> int:
+    """Test that dxvm_transcode_bcn_to_astc is declared."""
+    dxvm_astc_h = Path("src/vulkan/dxvm/dxvm_astc.h")
+
+    if not dxvm_astc_h.is_file():
+        print(f"FAIL: dxvm_astc.h not found", file=sys.stderr)
+        return 1
+
+    text = dxvm_astc_h.read_text(errors="replace")
+
+    # Check the main function declaration exists
+    if "dxvm_transcode_bcn_to_astc" not in text:
+        print(f"FAIL: dxvm_transcode_bcn_to_astc not declared in dxvm_astc.h", file=sys.stderr)
+        return 1
+
+    print("PASS: dxvm_transcode_bcn_to_astc declared in header")
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) > 1:
         test_name = sys.argv[1]
@@ -129,10 +148,12 @@ def main() -> int:
             return test_basisu_vendored()
         elif test_name == "test_format_mapping":
             return test_format_mapping()
+        elif test_name == "test_transcode_wrapper":
+            return test_transcode_wrapper()
         print(f"FAIL: unknown test: {sys.argv[1]}", file=sys.stderr)
         return 1
     # default: run all tests
-    return test_basisu_vendored() | test_format_mapping()
+    return test_basisu_vendored() | test_format_mapping() | test_transcode_wrapper()
 
 
 if __name__ == "__main__":
