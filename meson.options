@@ -936,3 +936,10 @@ option(
   value : true,
   description : 'Build panfrost Rust components.'
 )
+
+option(
+  'dxvm-patched-spirv-tools',
+  type : 'boolean',
+  value : false,
+  description : 'Enable Mali clip/cull distance SPIR-V lowering with patched SPIRV-Tools.'
+)
