@@ -1645,14 +1645,6 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       for (uint32_t i = 0; i < regionCount; ++i) {
          const VkBufferImageCopy* region = &pRegions[i];
 
-         // Guard: layerCount > 1 or depth > 1
-         if (region->imageSubresource.layerCount > 1) {
-            WLOGD("[BCN-ASTC] layerCount > 1 (%u), only first layer will be transcoded", region->imageSubresource.layerCount);
-         }
-         if (region->imageExtent.depth > 1) {
-            WLOGD("[BCN-ASTC] depth > 1 (%u), only first slice will be transcoded", region->imageExtent.depth);
-         }
-
          // Source block layout. For block-compressed formats bufferRowLength
          // and bufferImageHeight are already expressed in blocks.
          struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
@@ -1663,7 +1655,6 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             get_bc_block_size(wimg->original_format));
 
          uint32_t blocks_x = layout.blocks_x;
-         uint32_t blocks_y = layout.blocks_y;
          uint32_t block_count = dxvm_bcn_astc_block_count(region->imageExtent.width, region->imageExtent.height);
 
          // Allocate staging buffer for ASTC blocks (16 bytes per 4x4 block)
@@ -1714,14 +1705,18 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          return;
       }
 
-      // Transcode BCn to ASTC
-      bool transcode_ok = dxvm_transcode_bcn_to_astc(
-         wimg->original_format,
-         srcData,
-         dstData,
-         blocks_x,
-         blocks_y,
-         layout.row_stride_blocks);
+      // Transcode BCn to ASTC for every array layer and depth slice
+      bool transcode_ok = true;
+      uint32_t slices = layout.layers * layout.depth;
+      for (uint32_t slice = 0; slice < slices; slice++) {
+         const uint8_t *src_slice = (const uint8_t *)srcData +
+                                    dxvm_bcn_slice_offset(&layout, slice);
+         uint8_t *dst_slice = (uint8_t *)dstData +
+                              (uint64_t)slice * layout.blocks_x * layout.blocks_y * 16;
+         transcode_ok &= dxvm_transcode_bcn_to_astc(
+            wimg->original_format, src_slice, dst_slice,
+            layout.blocks_x, layout.blocks_y, layout.row_stride_blocks);
+      }
 
       // Diagnostic marker
       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
@@ -1755,8 +1750,10 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             default: break;
          }
 
-         WLOGM("[BCN-ASTC] format=%s blocks=%u staging=%zu stride=%u transcode=%s",
-               format_str, block_count, block_count * 16, blocks_x,
+         WLOGM("[BCN-ASTC] format=%s blocks=%u staging=%llu slices=%u stride=%u transcode=%s",
+               format_str, block_count,
+               (unsigned long long)layout.staging_bytes,
+               layout.layers * layout.depth, blocks_x,
                transcode_ok ? "ok" : "fail");
       }
 

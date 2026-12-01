@@ -227,7 +227,7 @@ def test_copy_path_astc():
     Test that the copy path for BCn->ASTC transcode:
     1. Uses dxvm_transcode_bcn_to_astc() in the ASTC branch
     2. Uses dxvm_bcn_astc_block_count() for block counting
-    3. Handles layerCount > 1 and depth > 1
+    3. Transcodes every layerCount and depth slice via dxvm_bcn_slice_offset()
     4. Uses VK_ACCESS_HOST_WRITE_BIT for flushing
     5. Logs DXVM_BCN_ASTC_DIAG marker [BCN-ASTC] with format, blocks, staging, stride, transcode status
     6. Calls RecordBCnArtifacts for artifact dumping
@@ -246,8 +246,8 @@ def test_copy_path_astc():
     astc_checks = [
         ("dxvm_transcode_bcn_to_astc", "Calls dxvm_transcode_bcn_to_astc()"),
         ("dxvm_bcn_astc_block_count", "Uses dxvm_bcn_astc_block_count()"),
-        ("layerCount > 1", "Handles layerCount > 1"),
-        ("depth > 1", "Handles depth > 1"),
+        ("dxvm_bcn_slice_offset", "Uses dxvm_bcn_slice_offset() per slice"),
+        ("layout.layers * layout.depth", "Covers layerCount > 1 / depth > 1 slices"),
         ("VK_ACCESS_HOST_WRITE_BIT", "Uses VK_ACCESS_HOST_WRITE_BIT"),
         ("[BCN-ASTC]", "Logs [BCN-ASTC] diagnostic marker"),
         ("RecordBCnArtifacts", "Calls RecordBCnArtifacts for artifacts"),
