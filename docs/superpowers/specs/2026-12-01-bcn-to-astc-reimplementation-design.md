@@ -54,6 +54,18 @@ from its existing plan rather than port or merge the old `bcn-astc` branch.
 - Basis compile defines: `BASISD_SUPPORT_KTX2=0`,
   `BASISD_SUPPORT_KTX2_ZSTD=0`, `-fno-strict-aliasing`.
 
+## Observability
+
+- `DXVM_BCN_ASTC_DIAG=1` must emit a grep-able runtime marker
+  `[BCN-ASTC] format=<vkformat> blocks=<n> staging=<bytes> stride=<blocks> transcode=ok|fail`
+  for every ASTC upload, so device testing can prove the compressed path is
+  active rather than inferring it from a rendered image.
+- `DXVM_BCN_ARTIFACTS=1` reuses the existing artifact dumper to write the source
+  BC blocks and output ASTC blocks for comparison.
+- Device acceptance includes grepping `Wrapper/dxvm_log_*.txt` for the marker,
+  confirming the game's device feature dump still shows clip/cull = 1, and
+  reporting measured VRAM bytes for an identical texture set.
+
 ## Verification
 
 - TDD per plan task: source-contract tests first, then minimal implementation.

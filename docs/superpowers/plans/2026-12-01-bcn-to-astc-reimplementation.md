@@ -21,6 +21,8 @@
 - ASTC 4x4 block is 16 bytes; staging is `ceil(w/4) * ceil(h/4) * 16`.
 - BC6H maps to `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`; no silent RGBA16F fallback.
 - BC4/BC5 SNORM maps to ASTC UNORM `[0,1]` with an explicit accepted-delta log.
+- `DXVM_BCN_ASTC_DIAG=1` emits the runtime marker `[BCN-ASTC] format=<vkformat> blocks=<n> staging=<bytes> stride=<blocks> transcode=ok|fail`.
+- `DXVM_BCN_ARTIFACTS=1` dumps source BC and output ASTC blocks via the existing artifact path.
 - Keep all v0.2.45 fixes: SPIR-V clip/cull lowering, memory-type mask, dedicated-OPTIMAL skip, AHB WSI diagnostics, API 35 build.
 - Target is a local test build `dxvm-v0.3.0-bcn-astc.tzst`; no GitHub release or tag yet.
 
@@ -31,6 +33,7 @@
 - Capability hooks: report real ASTC features, not synthesized RGBA8 storage/blit/vertex bits — pinned in Task 4.
 - `layerCount > 1` / `imageExtent.depth > 1`: guard and log instead of corrupting arrays — pinned in Task 5.
 - BC6H: custom unpack/ASTC HDR packing must be exercised, not skipped through legacy fallback — pinned in Tasks 3 and behavior test.
+- Observability: every ASTC upload must emit the grep-able `[BCN-ASTC]` marker when `DXVM_BCN_ASTC_DIAG=1` — pinned in Task 5 and documented in Task 6.
 
 ## File Structure
 
@@ -131,7 +134,7 @@ git commit -m "feat(dxvm): add BCn to ASTC format helpers" -m "Generated-by: LLM
 
 - [ ] **Step 1: Write the failing tests**
 
-Add `test_transcode_wrapper()` source assertions: `dxvm_transcode_bcn_to_astc` in header, `fast_pack_astc`, `bc7f`, `basisu_transcoder_init`, and an explicit BC6H HDR branch in `.cpp`; assert no `"legacy RGBA16F path"` remains in the wrapper. Add a host behavior harness that runs known BC1, BC7, BC4 SNORM and BC6H UFLOAT blocks, checks `blocks_x*blocks_y*16` output bytes, guard bytes unchanged, and deterministic repeated calls.
+Add `test_transcode_wrapper()` source assertions: `dxvm_transcode_bcn_to_astc` in header, `fast_pack_astc`, `bc7f`, `basisu_transcoder_init`, `[BCN-ASTC]`, and an explicit BC6H HDR branch in `.cpp`; assert no `"legacy RGBA16F path"` remains in the wrapper. Add a host behavior harness that runs known BC1, BC7, BC4 SNORM and BC6H UFLOAT blocks, checks `blocks_x*blocks_y*16` output bytes, guard bytes unchanged, and deterministic repeated calls.
 
 - [ ] **Step 2: Run tests and verify RED**
 
@@ -204,7 +207,7 @@ git commit -m "feat(dxvm): use ASTC images for BCn emulation" -m "Generated-by: 
 
 - [ ] **Step 1: Write the failing test**
 
-Add `test_copy_path_astc()`: assert `dxvm_transcode_bcn_to_astc`, `dxvm_bcn_astc_block_count`, `layerCount > 1`, `VK_ACCESS_HOST_WRITE_BIT`, and `RecordBCnArtifacts` appear in the ASTC branch; assert `ValidateBCn` is absent from that branch; assert `use_compute_shader = false` and `use_image_view = false` in the legacy branch.
+Add `test_copy_path_astc()`: assert `dxvm_transcode_bcn_to_astc`, `dxvm_bcn_astc_block_count`, `layerCount > 1`, `VK_ACCESS_HOST_WRITE_BIT`, `DXVM_BCN_ASTC_DIAG`, `[BCN-ASTC]`, and `RecordBCnArtifacts` appear in the ASTC branch; assert `ValidateBCn` is absent from that branch; assert `use_compute_shader = false` and `use_image_view = false` in the legacy branch.
 
 - [ ] **Step 2: Run it and verify RED**
 
@@ -213,7 +216,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement copy path**
 
-For `wimg->is_bcn_astc`: allocate `dxvm_bcn_astc_block_count(width, height) * 16` staging; map source and call the wrapper with stride derived from `bufferRowLength`; flush with `VK_ACCESS_HOST_WRITE_BIT`; copy with `bufferRowLength = 0`. Guard/log `layerCount > 1` or `depth > 1`. Disable compute/image-view paths. Skip `ValidateBCn()` for ASTC; keep legacy path only when `DXVM_BCN_LEGACY` is set.
+For `wimg->is_bcn_astc`: allocate `dxvm_bcn_astc_block_count(width, height) * 16` staging; map source and call the wrapper with stride derived from `bufferRowLength`; flush with `VK_ACCESS_HOST_WRITE_BIT`; copy with `bufferRowLength = 0`. When `DXVM_BCN_ASTC_DIAG=1`, log `[BCN-ASTC] format=<vkformat> blocks=<n> staging=<bytes> stride=<blocks> transcode=ok|fail`. Guard/log `layerCount > 1` or `depth > 1`. Disable compute/image-view paths. Skip `ValidateBCn()` for ASTC; keep legacy path only when `DXVM_BCN_LEGACY` is set.
 
 - [ ] **Step 4: Run it and verify GREEN**
 
@@ -238,7 +241,7 @@ git commit -m "feat(dxvm): transcode BCn uploads to ASTC blocks" -m "Generated-b
 
 - [ ] **Step 1: Write the failing test**
 
-Add `test_documented_bcn_astc()`: assert `docs/dxvm/README.md` contains `BC4/BC5 SNORM`, `ASTC UNORM`, `BC6H`, `ASTC_4x4_SFLOAT_BLOCK`, and `DXVM_BCN_LEGACY`; assert `docs/dxvm/gap-matrix.md` contains `ASTC`.
+Add `test_documented_bcn_astc()`: assert `docs/dxvm/README.md` contains `BC4/BC5 SNORM`, `ASTC UNORM`, `BC6H`, `ASTC_4x4_SFLOAT_BLOCK`, `DXVM_BCN_LEGACY`, `DXVM_BCN_ASTC_DIAG`, `[BCN-ASTC]`, and `Wrapper/dxvm_log_*.txt`; assert `docs/dxvm/gap-matrix.md` contains `ASTC`.
 
 - [ ] **Step 2: Run it and verify RED**
 
@@ -247,7 +250,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Document limitations and format table**
 
-Add the BCn→ASTC 4x4 mapping including BC6H SFLOAT, accepted BC4/BC5 SNORM delta, and `DXVM_BCN_LEGACY=1` to both docs.
+Add the BCn→ASTC 4x4 mapping including BC6H SFLOAT, accepted BC4/BC5 SNORM delta, and `DXVM_BCN_LEGACY=1` to both docs. Document the proof procedure: set `DXVM_BCN_ASTC_DIAG=1`, run the game, grep `Wrapper/dxvm_log_*.txt` for `[BCN-ASTC]` and confirm `transcode=ok` with the expected `blocks` and `staging` values; optionally set `DXVM_BCN_ARTIFACTS=1` to compare source BC and output ASTC blocks.
 
 - [ ] **Step 4: Run the full contract suite**
 
