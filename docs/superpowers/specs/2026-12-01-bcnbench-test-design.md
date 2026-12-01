@@ -132,8 +132,8 @@ BC4/BC5 UNORM: pita 0, 32, 64, ..., 255. BC4/BC5 SNORM: pita -127, -96, -64, -32
 |---|---|---|
 | 256x256 dengan 9 mip level, tiap level di-upload terpisah | pass | offset/staging per level, `blocks = ceil(w/4)` |
 | 1x1, 2x2, 7x3, 15x17, 130x66 | pass | pembulatan blok tepi |
-| sub-rectangle 32x32 di tengah 64x64, `bufferOffset`/`RowPitch` tidak nol | pass | offset dan stride |
-| sub-rectangle dengan `bufferImageHeight` (row padding) | pass | slice pitch untuk format terkompresi |
+| sub-rectangle 32x32 di tengah 64x64, `bufferOffset`/`RowPitch` tidak nol | skipped | `UpdateSubresource` D3D11 tidak bisa menyatakan sub-rect buffer→image |
+| `SrcRowPitch` berlebih (row padding) | attempted | DXVK boleh mengabaikannya; hasil dipastikan dari field `stride=` di marker DXVM |
 | array 2 layer 64x64 | pass | transcode semua layer (6.9) |
 | 3D depth 2 slice 64x64 | pass | transcode semua slice (6.9) |
 | tekstur 2048x2048 BC1 | pass | alokasi staging besar |
@@ -287,9 +287,11 @@ Acceptance:
   dan memakai satuan blok yang benar; test DXVM hijau; NFS dan BCnBench lama tanpa
   regresi dan tanpa crash.
 - Bagian B: `--full` mencetak satu `RESULT` untuk setiap kasus wajib, semuanya `ok=1`
-  pada paket DXVM hasil Bagian A.
-- Tidak ada `known_limitation` tersisa untuk array, 3D, atau row padding; yang tersisa
-  hanya `pViewFormats` (di luar lingkup) dan BC6H (`note=block_average`).
+  pada paket DXVM hasil Bagian A; kasus yang tidak bisa dinyatakan API D3D11 dilaporkan
+  `skipped` beserta alasannya dan tidak dihitung `fail`.
+- Tidak ada `known_limitation` tersisa untuk array atau 3D; row padding divalidasi dari
+  field `stride=` di log DXVM karena DXVK boleh mengabaikan `SrcRowPitch`; sub-rect
+  dilaporkan `skipped reason=d3d11_no_subrect_update` sampai ada klien Vulkan-native.
 - Log DXVM berisi minimal `uploads` marker `transcode=ok` dan tidak ada `transcode=fail`.
 - x32 dan x64 memberi hasil identik.
 - Kalau perbaikan SNORM dikembalikan (byte two's complement), bench melaporkan `ok=0`
