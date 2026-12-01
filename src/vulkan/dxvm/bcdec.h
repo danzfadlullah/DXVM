@@ -285,8 +285,8 @@ static void bcdec__bc4_block(const void* compressedBlock, void* decompressedBloc
     block = *(unsigned long long*)compressedBlock;
 
     if (isSigned) {
-        alpha[0] = (char)(block & 0xFF);
-        alpha[1] = (char)((block >> 8) & 0xFF);
+        alpha[0] = (signed char)(block & 0xFF);
+        alpha[1] = (signed char)((block >> 8) & 0xFF);
         if (alpha[0] < -127) alpha[0] = -127;     /* -128 clamps to -127 */
         if (alpha[1] < -127) alpha[1] = -127;     /* -128 clamps to -127 */
     } else {
@@ -317,7 +317,7 @@ static void bcdec__bc4_block(const void* compressedBlock, void* decompressedBloc
         sblock = (signed char*)decompressedBlock;
         for (i = 0; i < 4; ++i) {
             for (j = 0; j < 4; ++j) {
-                sblock[j * pixelSize] = (char)alpha[indices & 0x07];
+                sblock[j * pixelSize] = (signed char)alpha[indices & 0x07];
                 indices >>= 3;
             }
             sblock += destinationPitch;
@@ -344,8 +344,8 @@ static void bcdec__bc4_block_float(const void* compressedBlock, void* decompress
     decompressed = (float*)decompressedBlock;
 
     if (isSigned) {
-        alpha[0] = (float)((char)(block & 0xFF)) / 127.0f;
-        alpha[1] = (float)((char)((block >> 8) & 0xFF)) / 127.0f;
+        alpha[0] = (float)((signed char)(block & 0xFF)) / 127.0f;
+        alpha[1] = (float)((signed char)((block >> 8) & 0xFF)) / 127.0f;
         if (alpha[0] < -1.0f) alpha[0] = -1.0f;     /* -128 clamps to -127 */
         if (alpha[1] < -1.0f) alpha[1] = -1.0f;     /* -128 clamps to -127 */
     } else {

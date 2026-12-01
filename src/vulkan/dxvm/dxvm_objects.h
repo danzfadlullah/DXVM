@@ -239,6 +239,7 @@ struct dxvm_image {
    COMMON_FIELDS(VkImage);
 
    bool is_bcn_emulated;
+   bool is_bcn_astc;
    bool is_depth_stencil_reduced;
    VkFormat original_format;
    VkFormat format;

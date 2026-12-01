@@ -84,6 +84,12 @@ DXVM_CreateImage(VkDevice _device,
    bool is_depth_stencil_reduced = false;
    VkFormat original_format = pCreateInfo->format;
    VkFormat new_format = pCreateInfo->format;
+   /* Backing store for a rewritten VkImageFormatListCreateInfo.  The
+    * application owns the VkFormat array it passes in; DXVK points it at
+    * its per-texture D3D9_VK_FORMAT_MAPPING, whose Formats[0] aliases
+    * FormatColor, so rewriting the array in place corrupts application
+    * state.  This stays alive until after CreateImage() below. */
+   VkFormat view_format = VK_FORMAT_UNDEFINED;
    VkResult result;
 
    if (device->depth_override_mode != OVERRIDE_NONE &&
@@ -100,22 +106,62 @@ DXVM_CreateImage(VkDevice _device,
          create_info->format = new_format;
          is_depth_stencil_reduced = true;
       }
-   } else if (emulate_bcn) {
-      create_info->format = (new_format = unwrap_vk_format(device, original_format)); // Done within the next layer
-      WLOGD("Emulate BCn: Changing image (%dx%d) format from bcn texture: %d to %d", 
-         pCreateInfo->extent.width, pCreateInfo->extent.height, original_format, new_format);
-      create_info->usage |=  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+   } else if (emulate_bcn && dxvm_bcn_astc_enabled()) {
+      /* BCn -> ASTC emulation path */
+      new_format = dxvm_bcn_to_astc_format(original_format);
+      if (new_format == VK_FORMAT_UNDEFINED) {
+         /* Fallback to legacy path if no ASTC mapping */
+         new_format = unwrap_vk_format(device, original_format);
+         WLOGD("BCn->ASTC: No ASTC mapping for format %d, falling back to legacy", original_format);
+      } else {
+         WLOGD("BCn->ASTC: Changing image (%dx%d) format from BCn: %d to ASTC: %d",
+            pCreateInfo->extent.width, pCreateInfo->extent.height, original_format, new_format);
+      }
+      create_info->format = new_format;
+      /* ASTC emulated images support transfer + sampled.  Keep TRANSFER_SRC:
+       * callers may still copy from the image (e.g. mip generation). */
+      create_info->usage = (create_info->usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                                  VK_IMAGE_USAGE_SAMPLED_BIT))
+                         | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                         | VK_IMAGE_USAGE_SAMPLED_BIT;
       create_info->flags &= 0xffffff7f;
       create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+      view_format = new_format;
 
       vk_foreach_struct_const(_stype, pnext, create_info->pNext) {
          switch ((int32_t)((const VkBaseInStructure *) pnext)->sType) {
          case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
-            {            
+            {
                VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
-               if (ext->pViewFormats) {
+               if (ext->pViewFormats && ext->viewFormatCount != 0) {
                   ext->viewFormatCount = 1;
-                  ((VkFormat*)ext->pViewFormats)[0] = new_format;
+                  ext->pViewFormats = &view_format;
+               }
+            }
+            break;
+         default:
+            break;
+         }
+      }
+   } else if (emulate_bcn) {
+      /* Legacy BCn emulation path (DXVM_BCN_LEGACY=1) */
+      create_info->format = (new_format = unwrap_vk_format(device, original_format)); // Done within the next layer
+      WLOGD("Emulate BCn (legacy): Changing image (%dx%d) format from bcn texture: %d to %d",
+         pCreateInfo->extent.width, pCreateInfo->extent.height, original_format, new_format);
+      create_info->usage |=  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+      create_info->flags &= 0xffffff7f;
+      create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+      view_format = new_format;
+
+      vk_foreach_struct_const(_stype, pnext, create_info->pNext) {
+         switch ((int32_t)((const VkBaseInStructure *) pnext)->sType) {
+         case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
+            {
+               VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
+               if (ext->pViewFormats && ext->viewFormatCount != 0) {
+                  ext->viewFormatCount = 1;
+                  ext->pViewFormats = &view_format;
                }
             }
             break;
@@ -153,6 +199,7 @@ DXVM_CreateImage(VkDevice _device,
    wimg->original_format = original_format;
    wimg->format = new_format;
    wimg->is_bcn_emulated = emulate_bcn;
+   wimg->is_bcn_astc = emulate_bcn && dxvm_bcn_astc_enabled();
    wimg->is_depth_stencil_reduced = is_depth_stencil_reduced;
 
    free_temp_objects(&temp);

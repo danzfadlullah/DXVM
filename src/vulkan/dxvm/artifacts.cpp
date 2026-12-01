@@ -11,7 +11,7 @@
 #include <sstream>
 #include <iomanip>
 
-static FILE* open_log_file(const std::string postfix, VkFormat original_format, int w, int h, int id, const char* mode) {
+static const std::string& artifacts_dir() {
     static std::string dir;
     static bool initialized = false;
     if (!initialized) {
@@ -25,6 +25,27 @@ static FILE* open_log_file(const std::string postfix, VkFormat original_format, 
             WLOGD("Logging artifacts to %s", dir.c_str());
         }
     }
+    return dir;
+}
+
+extern "C"
+void dxvm_dump_artifact(const char* name, const void* data, size_t size) {
+    if (!name || !data || size == 0)
+        return;
+
+    std::string path = artifacts_dir() + "/" + std::string(name) + ".bin";
+    FILE* file = fopen(path.c_str(), "wb");
+    if (!file) {
+        WLOGE("Failed to open artifact %s", path.c_str());
+        return;
+    }
+    fwrite(data, 1, size, file);
+    fclose(file);
+    WLOGD("Wrote artifact %s (%zu bytes)", path.c_str(), size);
+}
+
+static FILE* open_log_file(const std::string postfix, VkFormat original_format, int w, int h, int id, const char* mode) {
+    const std::string& dir = artifacts_dir();
     std::stringstream padded_id;
     padded_id << std::setw(5) << std::setfill('0') << id;
 

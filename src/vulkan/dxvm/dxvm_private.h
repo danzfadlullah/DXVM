@@ -261,6 +261,54 @@ static inline uint32_t get_bc_target_size(struct dxvm_physical_device* pdevice, 
     }
 }
 
+/* BCn to ASTC format mapping and block helpers */
+static inline VkFormat dxvm_bcn_to_astc_format(VkFormat format) {
+    switch (format) {
+    /* BC1-3 UNORM -> ASTC 4x4 UNORM */
+    case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+    case VK_FORMAT_BC2_UNORM_BLOCK:
+    case VK_FORMAT_BC3_UNORM_BLOCK:
+        return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    /* BC1-3 SRGB -> ASTC 4x4 SRGB */
+    case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+    case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+    case VK_FORMAT_BC2_SRGB_BLOCK:
+    case VK_FORMAT_BC3_SRGB_BLOCK:
+        return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+    /* BC4/BC5 UNORM -> ASTC 4x4 UNORM */
+    case VK_FORMAT_BC4_UNORM_BLOCK:
+    case VK_FORMAT_BC5_UNORM_BLOCK:
+        return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    /* BC4/BC5 SNORM -> ASTC 4x4 UNORM ([-1,1] remapped onto [0,1]) */
+    case VK_FORMAT_BC4_SNORM_BLOCK:
+    case VK_FORMAT_BC5_SNORM_BLOCK:
+        return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    /* BC6H UFLOAT/SFLOAT -> ASTC 4x4 SFLOAT */
+    case VK_FORMAT_BC6H_UFLOAT_BLOCK:
+    case VK_FORMAT_BC6H_SFLOAT_BLOCK:
+        return VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK;
+    /* BC7 UNORM -> ASTC 4x4 UNORM */
+    case VK_FORMAT_BC7_UNORM_BLOCK:
+        return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    /* BC7 SRGB -> ASTC 4x4 SRGB */
+    case VK_FORMAT_BC7_SRGB_BLOCK:
+        return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+    default:
+        return VK_FORMAT_UNDEFINED;
+    }
+}
+
+static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height) {
+    /* ASTC 4x4 blocks: each block is 4x4 texels */
+    return ((width + 3) / 4) * ((height + 3) / 4);
+}
+
+static inline bool dxvm_bcn_astc_enabled(void) {
+    /* Disabled by DXVM_BCN_LEGACY env var */
+    return !CHECK_FLAG("DXVM_BCN_LEGACY");
+}
+
 typedef struct {
     uint32_t srcFormat;
     uint32_t srcRowLength;

@@ -120,6 +120,7 @@ dxvm_files = files(
   'graphics_env_hooks.cpp',
   'artifacts.cpp',
   'bcdec.c',
+  'dxvm_astc.cpp',
 )
 
 dxvm_deps = [
@@ -215,6 +216,28 @@ spirv_tools_deps = declare_dependency(
 )
 
 
+# Basis Universal transcoder (vendored subset from v2_50)
+basisu_inc = include_directories('third_party/basisu')
+basisu_files = files(
+  'third_party/basisu/basisu_transcoder.cpp',
+)
+dxvm_basisu = static_library(
+  'dxvm_basisu',
+  basisu_files,
+  include_directories: [basisu_inc],
+  c_args: [
+    '-DBASISD_SUPPORT_KTX2=0',
+    '-DBASISD_SUPPORT_KTX2_ZSTD=0',
+    '-fno-strict-aliasing',
+  ],
+  cpp_args: [
+    '-DBASISD_SUPPORT_KTX2=0',
+    '-DBASISD_SUPPORT_KTX2_ZSTD=0',
+    '-fno-strict-aliasing',
+  ],
+)
+
+
 libvulkan_dxvm = shared_library(
   'vulkan_wrapper',
   [dxvm_entrypoints, dxvm_print_stubs, dxvm_trampolines, dxvm_features, dxvm_files, unwrappers, s3tc, bc6, bc7, s3tc_iv, bc6_iv, bc7_iv],
@@ -227,6 +250,7 @@ libvulkan_dxvm = shared_library(
   # XCB/X11 symbols are resolved from the imagefs at runtime; the linker stubs
   # must still be recorded as DT_NEEDED entries.
   link_args: ['-Wl,--no-as-needed', '-L/tmp/opencode/x11-stubs', '-l:libxcb-sync.so'],
+  link_with: [dxvm_basisu],
   dependencies: [dxvm_deps, vulkan_wsi_deps, spirv_tools_deps],
   gnu_symbol_visibility: 'hidden',
   install: true,

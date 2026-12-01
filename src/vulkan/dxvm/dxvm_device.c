@@ -18,6 +18,8 @@
 #include "vk_unwrappers.h"
 #include "spirv_edit.h"
 #include "artifacts.h"
+#include "dxvm_astc.h"
+#include "dxvm_bcn_copy.h"
 #include "dxvm_checks.h"
 
 static const uint32_t s3tc_spv[] = {
@@ -872,7 +874,7 @@ static VkResult CreateConstantsUniformBuffer(
    VkMemoryAllocateInfo allocInfo = {0};
    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
    allocInfo.allocationSize = memRequirements.size;
-   allocInfo.memoryTypeIndex = FindMemoryType((VkPhysicalDevice) physicalDevice, memRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+   allocInfo.memoryTypeIndex = FindMemoryType((VkPhysicalDevice) physicalDevice, memRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
 
    result = WCHECK(AllocateMemory(device, &allocInfo, NULL, bufferMemory));
    if (result != VK_SUCCESS) {
@@ -1600,7 +1602,241 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       return;
    }
 
-   // --- Decompression Path ---
+   // --- ASTC Transcode Path (BCn -> ASTC) ---
+   if (wimg->is_bcn_astc) {
+      // DXVM_BCN_ASTC_DIAG diagnostic marker
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+         const char *format_str = "UNKNOWN";
+         switch (wimg->original_format) {
+            case VK_FORMAT_BC1_RGB_UNORM_BLOCK: format_str = "BC1_RGB_UNORM"; break;
+            case VK_FORMAT_BC1_RGB_SRGB_BLOCK: format_str = "BC1_RGB_SRGB"; break;
+            case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: format_str = "BC1_RGBA_UNORM"; break;
+            case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: format_str = "BC1_RGBA_SRGB"; break;
+            case VK_FORMAT_BC2_UNORM_BLOCK: format_str = "BC2_UNORM"; break;
+            case VK_FORMAT_BC2_SRGB_BLOCK: format_str = "BC2_SRGB"; break;
+            case VK_FORMAT_BC3_UNORM_BLOCK: format_str = "BC3_UNORM"; break;
+            case VK_FORMAT_BC3_SRGB_BLOCK: format_str = "BC3_SRGB"; break;
+            case VK_FORMAT_BC4_UNORM_BLOCK: format_str = "BC4_UNORM"; break;
+            case VK_FORMAT_BC4_SNORM_BLOCK: format_str = "BC4_SNORM"; break;
+            case VK_FORMAT_BC5_UNORM_BLOCK: format_str = "BC5_UNORM"; break;
+            case VK_FORMAT_BC5_SNORM_BLOCK: format_str = "BC5_SNORM"; break;
+            case VK_FORMAT_BC6H_UFLOAT_BLOCK: format_str = "BC6H_UFLOAT"; break;
+            case VK_FORMAT_BC6H_SFLOAT_BLOCK: format_str = "BC6H_SFLOAT"; break;
+            case VK_FORMAT_BC7_UNORM_BLOCK: format_str = "BC7_UNORM"; break;
+            case VK_FORMAT_BC7_SRGB_BLOCK: format_str = "BC7_SRGB"; break;
+            default: break;
+         }
+      }
+
+      WLOG("Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, decode_id);
+      VK_CMD_LOG("\nTranscoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, decode_id);
+      print_input_params_CmdCopyBufferToImage(commandBuffer, srcBuffer, dstImage, dstImageLayout, regionCount, pRegions, decode_id);
+
+      // Disable compute shader and image view paths for ASTC transcode
+      bool astc_use_compute_shader = false;
+      bool astc_use_image_view = false;
+
+      struct dxvm_buffer* astc_wbuf = get_dxvm_buffer(_device, srcBuffer);
+      if (!astc_wbuf || astc_wbuf->memory == VK_NULL_HANDLE) {
+         WLOGE("dxvm_CmdCopyBufferToImage: srcBuffer not tracked or unbound, skipping ASTC transcode");
+         return;
+      }
+
+      for (uint32_t i = 0; i < regionCount; ++i) {
+         const VkBufferImageCopy* region = &pRegions[i];
+
+         // Source block layout. bufferRowLength/bufferImageHeight are in
+         // texels (not blocks) even for block-compressed formats, so the
+         // helper converts them to blocks.
+         //
+         // KHR_maintenance5 lets the application pass
+         // VK_REMAINING_ARRAY_LAYERS; resolve it against the image before
+         // sizing the staging buffer.
+         uint32_t layer_count = region->imageSubresource.layerCount;
+         if (layer_count == VK_REMAINING_ARRAY_LAYERS) {
+            layer_count = wimg->vk.array_layers -
+                          region->imageSubresource.baseArrayLayer;
+         }
+
+         struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
+            region->imageExtent,
+            layer_count,
+            region->bufferRowLength,
+            region->bufferImageHeight,
+            get_bc_block_size(wimg->original_format));
+
+         uint32_t blocks_x = layout.blocks_x;
+         uint32_t block_count = dxvm_bcn_astc_block_count(region->imageExtent.width, region->imageExtent.height);
+
+         // Allocate staging buffer for ASTC blocks (16 bytes per 4x4 block)
+         VkDeviceSize staging_size = layout.staging_bytes;
+         VkBuffer stagingBuffer;
+         VkDeviceMemory stagingBufferMemory;
+         result = CreateStagingBuffer(
+            _device,
+            staging_size,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+            &stagingBuffer, &stagingBufferMemory);
+      if (result != VK_SUCCESS) {
+         WLOGE("CreateStagingBuffer failed with %d", result);
+         return;
+      }
+
+      // Track staging buffer
+      WLOGD("Tracking ASTC staging buffer for image %d", wimg->obj_id);
+      TRACK_STAGING(_device, BUFFER, stagingBuffer, wimg);
+      TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
+
+      // Map source buffer (only the region we need)
+      VkMemoryMapInfoKHR mapInfoSrc = {
+         .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+         .memory = astc_wbuf->memory,
+         .offset = astc_wbuf->memoryOffset + region->bufferOffset,
+         .size = VK_WHOLE_SIZE,
+      };
+      void* srcData;
+      result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
+      if (result != VK_SUCCESS) {
+         WLOGE("Failed to map srcBuffer memory: %d", result);
+         return;
+      }
+
+      // Map staging buffer for writing ASTC blocks
+      VkMemoryMapInfoKHR mapInfoDst = {
+         .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+         .memory = stagingBufferMemory,
+         .offset = 0,
+         .size = VK_WHOLE_SIZE,
+      };
+      void* dstData;
+      result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoDst, &dstData));
+      if (result != VK_SUCCESS) {
+         WLOGE("Failed to map staging buffer memory: %d", result);
+         return;
+      }
+
+      // Transcode BCn to ASTC for every array layer and depth slice
+      bool transcode_ok = true;
+      uint32_t slices = layout.layers * layout.depth;
+      for (uint32_t slice = 0; slice < slices; slice++) {
+         const uint8_t *src_slice = (const uint8_t *)srcData +
+                                    dxvm_bcn_slice_offset(&layout, slice);
+         uint8_t *dst_slice = (uint8_t *)dstData +
+                              (uint64_t)slice * layout.blocks_x * layout.blocks_y * 16;
+         transcode_ok &= dxvm_transcode_bcn_to_astc(
+            wimg->original_format, src_slice, dst_slice,
+            layout.blocks_x, layout.blocks_y, layout.row_stride_blocks);
+      }
+
+      // Diagnostic marker
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+         const char *format_str = "UNKNOWN";
+         switch (wimg->original_format) {
+            case VK_FORMAT_BC1_RGB_UNORM_BLOCK: format_str = "BC1_RGB_UNORM"; break;
+            case VK_FORMAT_BC1_RGB_SRGB_BLOCK: format_str = "BC1_RGB_SRGB"; break;
+            case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: format_str = "BC1_RGBA_UNORM"; break;
+            case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: format_str = "BC1_RGBA_SRGB"; break;
+            case VK_FORMAT_BC2_UNORM_BLOCK: format_str = "BC2_UNORM"; break;
+            case VK_FORMAT_BC2_SRGB_BLOCK: format_str = "BC2_SRGB"; break;
+            case VK_FORMAT_BC3_UNORM_BLOCK: format_str = "BC3_UNORM"; break;
+            case VK_FORMAT_BC3_SRGB_BLOCK: format_str = "BC3_SRGB"; break;
+            case VK_FORMAT_BC4_UNORM_BLOCK: format_str = "BC4_UNORM"; break;
+            case VK_FORMAT_BC4_SNORM_BLOCK: format_str = "BC4_SNORM"; break;
+            case VK_FORMAT_BC5_UNORM_BLOCK: format_str = "BC5_UNORM"; break;
+            case VK_FORMAT_BC5_SNORM_BLOCK: format_str = "BC5_SNORM"; break;
+            case VK_FORMAT_BC6H_UFLOAT_BLOCK: format_str = "BC6H_UFLOAT"; break;
+            case VK_FORMAT_BC6H_SFLOAT_BLOCK: format_str = "BC6H_SFLOAT"; break;
+            case VK_FORMAT_BC7_UNORM_BLOCK: format_str = "BC7_UNORM"; break;
+            case VK_FORMAT_BC7_SRGB_BLOCK: format_str = "BC7_SRGB"; break;
+            default: break;
+         }
+
+         VkFormat astc_format = dxvm_bcn_to_astc_format(wimg->original_format);
+         const char *astc_format_str = "UNKNOWN";
+         switch (astc_format) {
+            case VK_FORMAT_ASTC_4x4_UNORM_BLOCK: astc_format_str = "ASTC_4x4_UNORM"; break;
+            case VK_FORMAT_ASTC_4x4_SRGB_BLOCK: astc_format_str = "ASTC_4x4_SRGB"; break;
+            case VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK: astc_format_str = "ASTC_4x4_SFLOAT"; break;
+            default: break;
+         }
+
+         WLOGM("[BCN-ASTC] format=%s blocks=%u staging=%llu slices=%u stride=%u transcode=%s",
+               format_str, block_count,
+               (unsigned long long)layout.staging_bytes,
+               layout.layers * layout.depth, blocks_x,
+               transcode_ok ? "ok" : "fail");
+      }
+
+      // Check transcode result
+      if (!transcode_ok) {
+         WLOGE("dxvm_transcode_bcn_to_astc failed for format=%d", wimg->original_format);
+         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+            .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+            .memory = stagingBufferMemory,
+         }));
+         /* Staging buffers are tracked via TRACK_STAGING and released by
+          * free_staging_resources_final() when the image is destroyed.
+          * Destroying them here would double-free and race the recorded copy. */
+         return;
+      }
+
+      // Unmap the DXVM-owned staging buffer.  The source buffer and its memory
+      // belong to the application (DXVK keeps its own persistent mapping), so
+      // it must not be unmapped here or the application's pointer goes stale.
+      WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+         .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+         .memory = stagingBufferMemory,
+      }));
+
+      // Flush staging buffer with VK_ACCESS_HOST_WRITE_BIT
+      VkBufferMemoryBarrier bufferBarrier = {
+         .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+         .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT,
+         .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+         .buffer = stagingBuffer,
+         .offset = 0,
+         .size = VK_WHOLE_SIZE
+      };
+
+      WCHECKV(CmdPipelineBarrier(
+         commandBuffer,
+         VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+         0,
+         0, NULL,
+         1, &bufferBarrier,
+         0, NULL
+      ));
+
+      // Copy ASTC blocks to image with tightly packed stride (bufferRowLength = 0)
+      VkBufferImageCopy local_region = *region;
+      local_region.bufferOffset = 0;
+      local_region.bufferRowLength = 0;
+      local_region.bufferImageHeight = 0;
+      local_region.imageSubresource.layerCount = layer_count;
+      CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
+
+      // Staging buffer is tracked via TRACK_STAGING and released with the image.
+
+      // Dump artifacts if enabled
+      bool dump_artifacts = (get_dump_bcn_masks() & (1 << (wimg->original_format - 131))) != 0;
+      if (dump_artifacts) {
+         RecordBCnArtifacts(_device, wimg, region, srcBuffer, stagingBuffer, decode_id, false);
+      }
+   }
+   return;
+}
+
+// --- Decompression Path (Legacy BCn Emulation) ---
+// Only run legacy path if DXVM_BCN_LEGACY is explicitly set
+if (!CHECK_FLAG("DXVM_BCN_LEGACY")) {
+   WLOGE("BCn emulation requires DXVM_BCN_LEGACY=1 or ASTC path (DXVM_BCN_LEGACY=0)");
+   return;
+}
+
+// --- Decompression Path (Legacy BCn Emulation) ---
    WLOG("Emulating support for format=%d, decode_id=%d", wimg->original_format, decode_id);
    VK_CMD_LOG("\nEmulating BCn for format=%d, decode_id=%d", wimg->original_format, decode_id);
    print_input_params_CmdCopyBufferToImage(commandBuffer, srcBuffer, dstImage, dstImageLayout, regionCount, pRegions, decode_id);

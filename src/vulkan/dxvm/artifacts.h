@@ -16,6 +16,8 @@ void RecordBCnSrcArtifacts(
     const VkBufferImageCopy* region, VkBuffer srcBuffer,
     int decode_id);
 
+void dxvm_dump_artifact(const char* name, const void* data, size_t size);
+
 #ifdef __cplusplus
 }
 #endif
