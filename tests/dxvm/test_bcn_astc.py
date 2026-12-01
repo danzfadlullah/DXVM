@@ -163,6 +163,55 @@ def test_is_bcn_astc_flag_in_objects():
         print("  is_bcn_astc field in dxvm_image: FAIL")
         return False
 
+def test_documented_bcn_astc():
+    """
+    Test that documentation contains required BCn->ASTC information:
+    - README.md: BC4/BC5 SNORM, ASTC UNORM, BC6H, ASTC_4x4_SFLOAT_BLOCK,
+      DXVM_BCN_LEGACY, DXVM_BCN_ASTC_DIAG, [BCN-ASTC], Wrapper/dxvm_log_*.txt
+    - gap-matrix.md: ASTC
+    """
+    print("test_documented_bcn_astc: Testing documentation...")
+    
+    with open('/root/workspace/mesa/docs/dxvm/README.md', 'r') as f:
+        readme_content = f.read()
+    
+    with open('/root/workspace/mesa/docs/dxvm/gap-matrix.md', 'r') as f:
+        gap_matrix_content = f.read()
+    
+    readme_checks = [
+        ("BC4/BC5 SNORM", "README: BC4/BC5 SNORM"),
+        ("ASTC UNORM", "README: ASTC UNORM"),
+        ("BC6H", "README: BC6H"),
+        ("ASTC_4x4_SFLOAT_BLOCK", "README: ASTC_4x4_SFLOAT_BLOCK"),
+        ("DXVM_BCN_LEGACY", "README: DXVM_BCN_LEGACY"),
+        ("DXVM_BCN_ASTC_DIAG", "README: DXVM_BCN_ASTC_DIAG"),
+        ("[BCN-ASTC]", "README: [BCN-ASTC] marker"),
+        ("Wrapper/dxvm_log_", "README: Wrapper/dxvm_log_*.txt"),
+    ]
+    
+    gap_matrix_checks = [
+        ("ASTC", "gap-matrix.md: ASTC"),
+    ]
+    
+    all_pass = True
+    
+    for pattern, desc in readme_checks:
+        if pattern in readme_content:
+            print(f"  {desc}: PASS")
+        else:
+            print(f"  {desc}: FAIL - pattern '{pattern}' not found")
+            all_pass = False
+    
+    for pattern, desc in gap_matrix_checks:
+        if pattern in gap_matrix_content:
+            print(f"  {desc}: PASS")
+        else:
+            print(f"  {desc}: FAIL - pattern '{pattern}' not found")
+            all_pass = False
+    
+    return all_pass
+
+
 def test_copy_path_astc():
     """
     Test that the copy path for BCn->ASTC transcode:
@@ -257,6 +306,7 @@ if __name__ == "__main__":
         "test_dxvm_bcn_to_astc_format": test_dxvm_bcn_to_astc_format,
         "test_is_bcn_astc_flag_in_objects": test_is_bcn_astc_flag_in_objects,
         "test_copy_path_astc": test_copy_path_astc,
+        "test_documented_bcn_astc": test_documented_bcn_astc,
     }
     
     if args.test_name:
