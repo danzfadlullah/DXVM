@@ -1754,7 +1754,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             default: break;
          }
 
-         WLOGD("[BCN-ASTC] format=%s blocks=%u staging=%zu stride=%u transcode=%s",
+         WLOGM("[BCN-ASTC] format=%s blocks=%u staging=%zu stride=%u transcode=%s",
                format_str, block_count, block_count * 16, blocks_x,
                transcode_ok ? "ok" : "fail");
       }

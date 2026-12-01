@@ -79,7 +79,7 @@ static void log_diag_marker(VkFormat format, uint32_t blocks_x, uint32_t blocks_
         default: break;
     }
 
-    WLOGD("[BCN-ASTC] format=%s blocks=%ux%u staging=%zu stride=%u transcode=%s",
+    WLOGM("[BCN-ASTC] format=%s blocks=%ux%u staging=%zu stride=%u transcode=%s",
           format_str, blocks_x, blocks_y, staging_bytes, stride_blocks,
           success ? "ok" : "fail");
 }
