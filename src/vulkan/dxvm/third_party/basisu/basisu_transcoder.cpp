@@ -38285,7 +38285,10 @@ namespace bc7f
 					}
 					else
 					{
-						assert(grid_res == ASTC_WEIGHT_GRID_4X3);
+						if (grid_res != ASTC_WEIGHT_GRID_4X3) {
+			log_blk.m_error_flag = true;
+			return false;
+		}
 						log_blk.m_grid_height = 3;
 						bc7_weights_4x4_to_4x3_avg_u(temp_weights, log_blk.m_weights, 0);
 						break;
@@ -38380,7 +38383,10 @@ namespace bc7f
 				}
 				else
 				{
-					assert(grid_res == ASTC_WEIGHT_GRID_4X3);
+					if (grid_res != ASTC_WEIGHT_GRID_4X3) {
+			log_blk.m_error_flag = true;
+			return false;
+		}
 					log_blk.m_grid_height = 3;
 					bc7_weights_4x4_to_4x3_avg_u(temp_weights, log_blk.m_weights, 0);
 				}
@@ -38569,7 +38575,10 @@ namespace bc7f
 				}
 				else
 				{
-					assert(grid_res == ASTC_WEIGHT_GRID_4X3);
+					if (grid_res != ASTC_WEIGHT_GRID_4X3) {
+			log_blk.m_error_flag = true;
+			return false;
+		}
 					log_blk.m_grid_height = 3;
 					bc7_weights_4x4_to_4x3_avg_u(temp_weights, log_blk.m_weights, 0);
 				}
@@ -38811,7 +38820,10 @@ namespace bc7f
 					}
 					else
 					{
-						assert(grid_res == ASTC_WEIGHT_GRID_4X3);
+						if (grid_res != ASTC_WEIGHT_GRID_4X3) {
+			log_blk.m_error_flag = true;
+			return false;
+		}
 						log_blk.m_grid_height = 3;
 						bc7_weights_4x4_to_4x3_avg_u(temp_weights, log_blk.m_weights, 0);
 					}
@@ -39322,7 +39334,10 @@ namespace bc7f
 					bc7_weights_4x4_to_3x4_avg_u(weights, log_blk.m_weights, invw);
 				else
 				{
-					assert(grid_res == ASTC_WEIGHT_GRID_4X3);
+					if (grid_res != ASTC_WEIGHT_GRID_4X3) {
+			log_blk.m_error_flag = true;
+			return false;
+		}
 					bc7_weights_4x4_to_4x3_avg_u(weights, log_blk.m_weights, invw);
 				}
 			}
@@ -39417,14 +39432,11 @@ namespace bc7f
 
 		if (!fast_pack_astc(log_blk, pPixels, bc7f_override_flags))
 		{
-			assert(0);
 			memset(pASTC_block, 0, sizeof(astc_helpers::astc_block));
 			return false;
 		}
 
 		bool pack_status = astc_helpers::pack_astc_block(*(astc_helpers::astc_block*)pASTC_block, log_blk);
-		assert(pack_status);
-
 		if (!pack_status)
 		{
 			memset(pASTC_block, 0, sizeof(astc_helpers::astc_block));
@@ -39445,7 +39457,6 @@ namespace bc7f
 			color_rgba block_texels[16];
 			if (!bc7u::unpack_bc7(&phys_bc7_block, block_texels))
 			{
-				assert(0);
 				log_astc_blk.m_error_flag = true;
 				return false;
 			}
@@ -39469,8 +39480,6 @@ namespace bc7f
 		}
 
 		bool pack_status = astc_helpers::pack_astc_block(*(astc_helpers::astc_block*)pASTC_block, log_blk);
-		assert(pack_status);
-
 		if (!pack_status)
 		{
 			memset(pASTC_block, 0, sizeof(astc_helpers::astc_block));
