@@ -100,9 +100,42 @@ DXVM_CreateImage(VkDevice _device,
          create_info->format = new_format;
          is_depth_stencil_reduced = true;
       }
+   } else if (emulate_bcn && dxvm_bcn_astc_enabled()) {
+      /* BCn -> ASTC emulation path */
+      new_format = dxvm_bcn_to_astc_format(original_format);
+      if (new_format == VK_FORMAT_UNDEFINED) {
+         /* Fallback to legacy path if no ASTC mapping */
+         new_format = unwrap_vk_format(device, original_format);
+         WLOGD("BCn->ASTC: No ASTC mapping for format %d, falling back to legacy", original_format);
+      } else {
+         WLOGD("BCn->ASTC: Changing image (%dx%d) format from BCn: %d to ASTC: %d",
+            pCreateInfo->extent.width, pCreateInfo->extent.height, original_format, new_format);
+      }
+      create_info->format = new_format;
+      /* ASTC emulated images only need sampled + transfer dst */
+      create_info->usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+      create_info->flags &= 0xffffff7f;
+      create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+
+      vk_foreach_struct_const(_stype, pnext, create_info->pNext) {
+         switch ((int32_t)((const VkBaseInStructure *) pnext)->sType) {
+         case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
+            {
+               VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
+               if (ext->pViewFormats) {
+                  ext->viewFormatCount = 1;
+                  ((VkFormat*)ext->pViewFormats)[0] = new_format;
+               }
+            }
+            break;
+         default:
+            break;
+         }
+      }
    } else if (emulate_bcn) {
+      /* Legacy BCn emulation path (DXVM_BCN_LEGACY=1) */
       create_info->format = (new_format = unwrap_vk_format(device, original_format)); // Done within the next layer
-      WLOGD("Emulate BCn: Changing image (%dx%d) format from bcn texture: %d to %d", 
+      WLOGD("Emulate BCn (legacy): Changing image (%dx%d) format from bcn texture: %d to %d",
          pCreateInfo->extent.width, pCreateInfo->extent.height, original_format, new_format);
       create_info->usage |=  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
       create_info->flags &= 0xffffff7f;
@@ -111,7 +144,7 @@ DXVM_CreateImage(VkDevice _device,
       vk_foreach_struct_const(_stype, pnext, create_info->pNext) {
          switch ((int32_t)((const VkBaseInStructure *) pnext)->sType) {
          case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
-            {            
+            {
                VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
                if (ext->pViewFormats) {
                   ext->viewFormatCount = 1;
@@ -153,6 +186,7 @@ DXVM_CreateImage(VkDevice _device,
    wimg->original_format = original_format;
    wimg->format = new_format;
    wimg->is_bcn_emulated = emulate_bcn;
+   wimg->is_bcn_astc = emulate_bcn && dxvm_bcn_astc_enabled();
    wimg->is_depth_stencil_reduced = is_depth_stencil_reduced;
 
    free_temp_objects(&temp);
