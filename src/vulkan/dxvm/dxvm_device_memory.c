@@ -102,13 +102,15 @@ dxvm_dmabuf_alloc(struct dxvm_device *device, size_t size)
 
 uint32_t
 dxvm_select_device_memory_type(struct dxvm_device *device,
-                                  VkMemoryPropertyFlags flags) {
+                                  VkMemoryPropertyFlags flags,
+                                  uint32_t allowed_type_bits) {
    VkPhysicalDeviceMemoryProperties *props =
       &device->physical->memory_properties;
    int idx;
 
    for (idx = 0; idx < props->memoryTypeCount; idx ++) {
-      if (props->memoryTypes[idx].propertyFlags & flags) {
+      if ((allowed_type_bits & (1u << idx)) &&
+          (props->memoryTypes[idx].propertyFlags & flags)) {
          break;
       }
    }
@@ -152,7 +154,7 @@ dxvm_allocate_memory_dmaheap(struct dxvm_device *device,
       dxvm_select_device_memory_type(device,
          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
          memory_fd_props.memoryTypeBits);
 
    result = dxvm_device_trampolines.AllocateMemory((VkDevice) device, &allocate_info, pAllocator, pMemory);
@@ -327,6 +329,7 @@ DXVM_AllocateMemory(VkDevice _device,
                        VkDeviceMemory* pMemory) {
     VK_FROM_HANDLE(dxvm_device, device, _device);
     struct dxvm_device_memory *mem;
+    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
     VkResult result;
 
     bool debug = should_log_memory_debug();
@@ -360,6 +363,20 @@ DXVM_AllocateMemory(VkDevice _device,
 
     if (vk_find_struct_const(pAllocateInfo, EXPORT_MEMORY_ALLOCATE_INFO))
         goto fallback;
+
+    /* Ported from leegao/bionic-vulkan-wrapper debug_wsi: WSI swapchain
+     * primary images are dedicated + OPTIMAL. Emulating their allocation as
+     * external dmabuf/AHB memory binds the render target to memory Mali never
+     * writes, giving a black frame even though present succeeds. */
+    const VkMemoryDedicatedAllocateInfo *dedicated =
+       vk_find_struct_const(pAllocateInfo, MEMORY_DEDICATED_ALLOCATE_INFO);
+    if (dedicated && dedicated->image != VK_NULL_HANDLE) {
+       struct dxvm_image *wimg = get_dxvm_image(device, dedicated->image);
+       if (wimg && wimg->vk.tiling == VK_IMAGE_TILING_OPTIMAL) {
+          if (debug) WLOGD("Skipping map_memory_placed emulation for dedicated OPTIMAL image");
+          goto fallback;
+       }
+    }
 
     if (debug) WLOGD("Emulating AllocateMemory");
     simple_mtx_lock(&device->resource_mutex);
@@ -397,13 +414,12 @@ DXVM_AllocateMemory(VkDevice _device,
     }
 
 out:
-    simple_mtx_unlock(&mem->device->resource_mutex);
+    simple_mtx_unlock(&device->resource_mutex);
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
     goto tracking;
 
 fallback:
     if (debug) WLOGD("Dispatching to vkAllocateMemory (not emulating AllocateMemory)");
-    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
     result = CHECK(AllocateMemory(_device, &allocate_info, pAllocator, pMemory));
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
 

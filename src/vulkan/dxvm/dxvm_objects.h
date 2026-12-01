@@ -174,7 +174,8 @@ dxvm_setup_device_features(struct dxvm_physical_device *physical_device);
 
 uint32_t
 dxvm_select_device_memory_type(struct dxvm_device *device,
-                                  VkMemoryPropertyFlags flags);
+                                  VkMemoryPropertyFlags flags,
+                                  uint32_t allowed_type_bits);
 
 VkResult
 dxvm_device_memory_create(struct dxvm_device *device,

@@ -490,7 +490,8 @@ DXVM_GetImageMemoryRequirements2(VkDevice device,
                                     VkMemoryRequirements2* pMemoryRequirements)
 {
    CHECKV(GetImageMemoryRequirements2(device, pInfo, pMemoryRequirements));
-   clear_dedicated_preference(pMemoryRequirements);
+   if (!CHECK_FLAG("DXVM_NO_DEDICATED_CLEAR"))
+      clear_dedicated_preference(pMemoryRequirements);
 }
 
 DXVM_GetBufferMemoryRequirements2(VkDevice device,
@@ -498,7 +499,8 @@ DXVM_GetBufferMemoryRequirements2(VkDevice device,
                                      VkMemoryRequirements2* pMemoryRequirements)
 {
    CHECKV(GetBufferMemoryRequirements2(device, pInfo, pMemoryRequirements));
-   clear_dedicated_preference(pMemoryRequirements);
+   if (!CHECK_FLAG("DXVM_NO_DEDICATED_CLEAR"))
+      clear_dedicated_preference(pMemoryRequirements);
 }
 
 DXVM_AllocateCommandBuffers(VkDevice _device,
@@ -749,9 +751,10 @@ DXVM_CreateBuffer(
    VkBuffer* pBuffer)
 {
    VK_FROM_HANDLE(dxvm_device, base, device);
-   // Add storage bit to createInfo
+   // Add storage bit to createInfo (diag: DXVM_NO_BUFFER_STORAGE=1 disables)
    VkBufferCreateInfo _pCreateInfo = *pCreateInfo;
-   _pCreateInfo.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+   if (!CHECK_FLAG("DXVM_NO_BUFFER_STORAGE"))
+      _pCreateInfo.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
    VkResult result = CHECK(CreateBuffer(device, &_pCreateInfo, pAllocator, pBuffer));
    dxvm_buffer *wbuf = dxvm_buffer_create(base, &_pCreateInfo, *pBuffer);
    if (wbuf == NULL) {
