@@ -1804,7 +1804,7 @@ Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, dec
          0, NULL,
          1, &bufferBarrier,
          0, NULL
-      ))
+      ));
 
       // Copy ASTC blocks to image with tightly packed stride (bufferRowLength = 0)
       VkBufferImageCopy local_region = *region;
@@ -1994,7 +1994,7 @@ if (!CHECK_FLAG("DXVM_BCN_LEGACY")) {
             0, NULL,
             1, &bufferBarrier,
             0, NULL
-         ));
+         ););
 
          VkBufferImageCopy local_region = *region;
          // Adjust the bufferOffset to point to the start of the staging buffer and tightly packed src stride
