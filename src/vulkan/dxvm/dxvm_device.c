@@ -19,6 +19,7 @@
 #include "spirv_edit.h"
 #include "artifacts.h"
 #include "dxvm_astc.h"
+#include "dxvm_bcn_copy.h"
 #include "dxvm_checks.h"
 
 static const uint32_t s3tc_spv[] = {
@@ -1652,13 +1653,21 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             WLOGD("[BCN-ASTC] depth > 1 (%u), only first slice will be transcoded", region->imageExtent.depth);
          }
 
-         // Calculate block dimensions
-         uint32_t blocks_x = (region->imageExtent.width + 3) / 4;
-         uint32_t blocks_y = (region->imageExtent.height + 3) / 4;
+         // Source block layout. For block-compressed formats bufferRowLength
+         // and bufferImageHeight are already expressed in blocks.
+         struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
+            region->imageExtent,
+            region->imageSubresource.layerCount,
+            region->bufferRowLength,
+            region->bufferImageHeight,
+            get_bc_block_size(wimg->original_format));
+
+         uint32_t blocks_x = layout.blocks_x;
+         uint32_t blocks_y = layout.blocks_y;
          uint32_t block_count = dxvm_bcn_astc_block_count(region->imageExtent.width, region->imageExtent.height);
 
          // Allocate staging buffer for ASTC blocks (16 bytes per 4x4 block)
-         size_t staging_size = block_count * 16;
+         size_t staging_size = layout.staging_bytes;
          VkBuffer stagingBuffer;
          VkDeviceMemory stagingBufferMemory;
          result = CreateStagingBuffer(
@@ -1705,15 +1714,6 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          return;
       }
 
-      // Calculate source row stride in blocks from bufferRowLength
-      // bufferRowLength is in texels, convert to blocks
-      uint32_t src_row_stride_in_blocks = 0;
-      if (region->bufferRowLength > 0) {
-         src_row_stride_in_blocks = (region->bufferRowLength + 3) / 4;
-      } else {
-         src_row_stride_in_blocks = blocks_x;
-      }
-
       // Transcode BCn to ASTC
       bool transcode_ok = dxvm_transcode_bcn_to_astc(
          wimg->original_format,
@@ -1721,7 +1721,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          dstData,
          blocks_x,
          blocks_y,
-         src_row_stride_in_blocks);
+         layout.row_stride_blocks);
 
       // Diagnostic marker
       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
