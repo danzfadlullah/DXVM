@@ -245,12 +245,13 @@ Tiga perubahan pada jalur ASTC di `dxvm_device.c` (`dxvm_CmdCopyBufferToImage`):
    staging hanya berisi satu layer, sehingga copy membaca di luar staging (UB/crash)
    untuk array dan 3D — bukan sekadar data salah.
 2. **Satuan buffer untuk format terkompresi.** `VkBufferImageCopy::bufferRowLength` dan
-   `bufferImageHeight` sudah dalam satuan **blok** untuk format terkompresi, jadi
-   `stride_blocks = bufferRowLength` (bukan `(bufferRowLength + 3) / 4`) dan
+   `bufferImageHeight` tetap dalam satuan **texel** meski formatnya terkompresi (valid usage
+   Vulkan mewajibkan nilainya kelipatan 4), jadi keduanya dikonversi ke blok dengan
+   `(nilai + 3) / 4`: `stride_blocks = (bufferRowLength + 3) / 4` dan
    `slicePitch = rowLength_blocks * imageHeight_blocks * block_size`, dengan fallback
    `blocks_x`/`blocks_y` bila nilainya 0.
-3. **`bufferImageHeight` dihormati** sebagai tinggi gambar dalam blok, sehingga row
-   padding antar-slice tidak lagi diabaikan.
+3. **`bufferImageHeight` dihormati** sebagai tinggi gambar dalam texel yang dikonversi ke blok,
+   sehingga row padding antar-slice tidak lagi diabaikan.
 
 Acceptance:
 
