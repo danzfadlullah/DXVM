@@ -18,6 +18,7 @@
 #include "vk_unwrappers.h"
 #include "spirv_edit.h"
 #include "artifacts.h"
+#include "dxvm_astc.h"
 #include "dxvm_checks.h"
 
 static const uint32_t s3tc_spv[] = {
@@ -1627,16 +1628,15 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       }
 
       WLOG("Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, decode_id);
-      VK_CMD_LOG("
-Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, decode_id);
+      VK_CMD_LOG("\nTranscoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, decode_id);
       print_input_params_CmdCopyBufferToImage(commandBuffer, srcBuffer, dstImage, dstImageLayout, regionCount, pRegions, decode_id);
 
       // Disable compute shader and image view paths for ASTC transcode
-      bool use_compute_shader = false;
-      bool use_image_view = false;
+      bool astc_use_compute_shader = false;
+      bool astc_use_image_view = false;
 
-      struct dxvm_buffer* wbuf = get_dxvm_buffer(_device, srcBuffer);
-      if (!wbuf) {
+      struct dxvm_buffer* astc_wbuf = get_dxvm_buffer(_device, srcBuffer);
+      if (!astc_wbuf) {
          WLOG("dxvm_CmdCopyBufferToImage: srcBuffer not tracked");
       }
 
@@ -1645,10 +1645,10 @@ Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, dec
 
          // Guard: layerCount > 1 or depth > 1
          if (region->imageSubresource.layerCount > 1) {
-            WLOGI("[BCN-ASTC] layerCount > 1 (%u), only first layer will be transcoded", region->imageSubresource.layerCount);
+            WLOGD("[BCN-ASTC] layerCount > 1 (%u), only first layer will be transcoded", region->imageSubresource.layerCount);
          }
          if (region->imageExtent.depth > 1) {
-            WLOGI("[BCN-ASTC] depth > 1 (%u), only first slice will be transcoded", region->imageExtent.depth);
+            WLOGD("[BCN-ASTC] depth > 1 (%u), only first slice will be transcoded", region->imageExtent.depth);
          }
 
          // Calculate block dimensions
@@ -1679,8 +1679,8 @@ Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, dec
       // Map source buffer (only the region we need)
       VkMemoryMapInfoKHR mapInfoSrc = {
          .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
-         .memory = wbuf->memory,
-         .offset = wbuf->memoryOffset + region->bufferOffset,
+         .memory = astc_wbuf->memory,
+         .offset = astc_wbuf->memoryOffset + region->bufferOffset,
          .size = VK_WHOLE_SIZE,
       };
       void* srcData;
@@ -1755,30 +1755,30 @@ Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, dec
          }
 
          WLOGD("[BCN-ASTC] format=%s blocks=%u staging=%zu stride=%u transcode=%s",
-               format_str, blocks_x, blocks_y, block_count * 16, blocks_x,
+               format_str, block_count, block_count * 16, blocks_x,
                transcode_ok ? "ok" : "fail");
-      )
+      }
 
       // Check transcode result
       if (!transcode_ok) {
          WLOGE("dxvm_transcode_bcn_to_astc failed for format=%d", wimg->original_format);
-         UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
             .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
-            .memory = wbuf->memory,
-         });
-         UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+            .memory = astc_wbuf->memory,
+         }));
+         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
             .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
             .memory = stagingBufferMemory,
-         });
-         vkDestroyBuffer((VkDevice) _device, stagingBuffer, NULL);
-         vkFreeMemory((VkDevice) _device, stagingBufferMemory, NULL);
+         }));
+         vkDestroyBuffer((VkDevice) _device, stagingBuffer, NULL);;
+         vkFreeMemory((VkDevice) _device, stagingBufferMemory, NULL);;
          return;
       }
 
       // Unmap buffers
       WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
          .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
-         .memory = wbuf->memory,
+         .memory = astc_wbuf->memory,
       }));
       WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
          .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
@@ -1811,26 +1811,26 @@ Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, dec
       local_region.bufferOffset = 0;
       local_region.bufferRowLength = 0;
       local_region.bufferImageHeight = 0;
-      CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region))
+      CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
 
       // Clean up staging buffer
-      vkDestroyBuffer((VkDevice) _device, stagingBuffer, NULL)
-      vkFreeMemory((VkDevice) _device, stagingBufferMemory, NULL)
+      vkDestroyBuffer((VkDevice) _device, stagingBuffer, NULL);
+      vkFreeMemory((VkDevice) _device, stagingBufferMemory, NULL);
 
       // Dump artifacts if enabled
-      bool dump_artifacts = (get_dump_bcn_masks() & (1 << (wimg->original_format - 131))) != 0
+      bool dump_artifacts = (get_dump_bcn_masks() & (1 << (wimg->original_format - 131))) != 0;
       if (dump_artifacts) {
-         RecordBCnArtifacts(_device, wimg, region, srcBuffer, stagingBuffer, decode_id, false)
+         RecordBCnArtifacts(_device, wimg, region, srcBuffer, stagingBuffer, decode_id, false);
       }
    }
-   return
+   return;
 }
 
 // --- Decompression Path (Legacy BCn Emulation) ---
 // Only run legacy path if DXVM_BCN_LEGACY is explicitly set
 if (!CHECK_FLAG("DXVM_BCN_LEGACY")) {
-   WLOGE("BCn emulation requires DXVM_BCN_LEGACY=1 or ASTC path (DXVM_BCN_LEGACY=0)")
-   return
+   WLOGE("BCn emulation requires DXVM_BCN_LEGACY=1 or ASTC path (DXVM_BCN_LEGACY=0)");
+   return;
 }
 
 // --- Decompression Path (Legacy BCn Emulation) ---
@@ -1994,7 +1994,7 @@ if (!CHECK_FLAG("DXVM_BCN_LEGACY")) {
             0, NULL,
             1, &bufferBarrier,
             0, NULL
-         ););
+         ));
 
          VkBufferImageCopy local_region = *region;
          // Adjust the bufferOffset to point to the start of the staging buffer and tightly packed src stride

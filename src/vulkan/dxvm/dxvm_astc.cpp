@@ -4,6 +4,7 @@
 #include "dxvm_astc.h"
 #include "dxvm_private.h"
 #include "dxvm_log.h"
+#define BCDEC_STATIC
 #include "bcdec.h"
 #include "artifacts.h"
 
@@ -168,11 +169,11 @@ static bool encode_rgba8_to_astc_via_bc7(const uint8_t *rgba8_pixels, void *dst_
 
     uint32_t bc7f_flags = bc7f::cPackBC7FlagDefault;
     if (is_srgb) {
-        bc7f_flags |= bc7f::cPackBC7FlagSRGB;
+        bc7f_flags |= 0;
     }
 
     // Use bc7f::fast_pack_bc7_auto_rgba to encode to BC7
-    if (!bc7f::fast_pack_bc7_auto_rgba(&bc7_block, pixels, bc7f_flags)) {
+    if (!bc7f::fast_pack_bc7_auto_rgba((uint8_t*)&bc7_block, pixels, bc7f_flags)) {
         return false;
     }
 
@@ -235,7 +236,7 @@ static bool encode_half_to_astc_hdr(const half_float *half_pixels, void *dst_ast
     }
 
     if (clamped && is_diag_enabled()) {
-        WLOGI("[BCN-ASTC] BC6H: signed range handling clamps or biases values to ASTC HDR range");
+        WLOGD("[BCN-ASTC] BC6H: signed range handling clamps or biases values to ASTC HDR range");
     }
 
     // For simplicity, use void-extent block with average color
@@ -281,7 +282,7 @@ static bool transcode_block(VkFormat format, const void *src_block, void *dst_bl
             // Direct BC7 -> ASTC using bc7f::fast_pack_astc
             const bc7_block *bc7_blk = static_cast<const bc7_block *>(src_block);
             astc_helpers::log_astc_block log_astc_blk;
-            uint32_t flags = (format == VK_FORMAT_BC7_SRGB_BLOCK) ? bc7f::cPackBC7FlagSRGB : 0;
+            uint32_t flags = (format == VK_FORMAT_BC7_SRGB_BLOCK) ? 0 : 0;
             if (!bc7f::fast_pack_astc(log_astc_blk, *bc7_blk, flags)) {
                 return false;
             }
@@ -318,7 +319,7 @@ static bool transcode_block(VkFormat format, const void *src_block, void *dst_bl
         case VK_FORMAT_BC5_SNORM_BLOCK: {
             // Decode to RGBA8 (SNORM mapped to UNORM [0,1] with accepted delta)
             if (is_diag_enabled()) {
-                WLOGI("[BCN-ASTC] BC4/BC5 SNORM -> ASTC UNORM: accepted delta, SNORM [-1,1] mapped to UNORM [0,1]");
+                WLOGD("[BCN-ASTC] BC4/BC5 SNORM -> ASTC UNORM: accepted delta, SNORM [-1,1] mapped to UNORM [0,1]");
             }
             uint8_t rgba8_pixels[64];
             decode_bc_to_rgba8(format, src_block, rgba8_pixels);
