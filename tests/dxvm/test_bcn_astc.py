@@ -3,6 +3,10 @@
 
 This test validates that the Basis Universal transcoder subset has been
 properly vendored into the Mesa source tree.
+
+Usage:
+    python3 tests/dxvm/test_bcn_astc.py              # run all tests
+    python3 tests/dxvm/test_bcn_astc.py <test_name>  # run one test
 """
 import sys
 from pathlib import Path
@@ -77,5 +81,12 @@ def test_basisu_vendored() -> int:
     return 0
 
 
+def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "test_basisu_vendored":
+        return test_basisu_vendored()
+    # default: run all tests
+    return test_basisu_vendored()
+
+
 if __name__ == "__main__":
-    sys.exit(test_basisu_vendored())
+    sys.exit(main())
