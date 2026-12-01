@@ -872,7 +872,7 @@ static VkResult CreateConstantsUniformBuffer(
    VkMemoryAllocateInfo allocInfo = {0};
    allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
    allocInfo.allocationSize = memRequirements.size;
-   allocInfo.memoryTypeIndex = FindMemoryType((VkPhysicalDevice) physicalDevice, memRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+   allocInfo.memoryTypeIndex = FindMemoryType((VkPhysicalDevice) physicalDevice, memRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
 
    result = WCHECK(AllocateMemory(device, &allocInfo, NULL, bufferMemory));
    if (result != VK_SUCCESS) {
@@ -1664,7 +1664,7 @@ Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, dec
             _device,
             staging_size,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
             &stagingBuffer, &stagingBufferMemory);
       if (result != VK_SUCCESS) {
          WLOGE("CreateStagingBuffer failed with %d", result);
@@ -1754,7 +1754,7 @@ Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, dec
             default: break;
          }
 
-         WLOGD("[BCN-ASTC] format=%s blocks=%ux%u staging=%zu stride=%u transcode=%s",
+         WLOGD("[BCN-ASTC] format=%s blocks=%u staging=%zu stride=%u transcode=%s",
                format_str, blocks_x, blocks_y, block_count * 16, blocks_x,
                transcode_ok ? "ok" : "fail");
       )
