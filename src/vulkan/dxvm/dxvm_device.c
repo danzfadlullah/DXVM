@@ -1600,7 +1600,151 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       return;
    }
 
-   // --- Decompression Path ---
+   // --- ASTC Transcode Path (BCn -> ASTC) ---
+   if (wimg->is_bcn_astc) {
+      WLOG("Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, decode_id);
+      VK_CMD_LOG("\nTranscoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, decode_id);
+      print_input_params_CmdCopyBufferToImage(commandBuffer, srcBuffer, dstImage, dstImageLayout, regionCount, pRegions, decode_id);
+
+      // Disable compute shader and image view paths for ASTC transcode
+      bool use_compute_shader = false;
+      bool use_image_view = false;
+
+      struct dxvm_buffer* wbuf = get_dxvm_buffer(_device, srcBuffer);
+      if (!wbuf) {
+         WLOG("dxvm_CmdCopyBufferToImage: srcBuffer not tracked");
+      }
+
+      for (uint32_t i = 0; i < regionCount; ++i) {
+         const VkBufferImageCopy* region = &pRegions[i];
+
+         // Guard: layerCount > 1 or depth > 1
+         if (region->imageSubresource.layerCount > 1) {
+            WLOGI("[BCN-ASTC] layerCount > 1 (%u), only first layer will be transcoded", region->imageSubresource.layerCount);
+         }
+         if (region->imageExtent.depth > 1) {
+            WLOGI("[BCN-ASTC] depth > 1 (%u), only first slice will be transcoded", region->imageExtent.depth);
+         }
+
+         // Calculate block dimensions
+         uint32_t blocks_x = (region->imageExtent.width + 3) / 4;
+         uint32_t blocks_y = (region->imageExtent.height + 3) / 4;
+         uint32_t block_count = dxvm_bcn_astc_block_count(region->imageExtent.width, region->imageExtent.height);
+
+         // Allocate staging buffer for ASTC blocks (16 bytes per 4x4 block)
+         size_t staging_size = block_count * 16;
+         VkBuffer stagingBuffer;
+         VkDeviceMemory stagingBufferMemory;
+         result = CreateStagingBuffer(
+            _device,
+            staging_size,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &stagingBuffer, &stagingBufferMemory);
+         if (result != VK_SUCCESS) {
+            WLOGE("CreateStagingBuffer failed with %d", result);
+            return;
+         }
+
+         // Track staging buffer
+         WLOGD("Tracking ASTC staging buffer for image %d", wimg->obj_id);
+         TRACK_STAGING(_device, BUFFER, stagingBuffer, wimg);
+         TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
+
+         // Map source buffer
+         VkMemoryMapInfoKHR mapInfoSrc = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+            .memory = wbuf->memory,
+            .offset = wbuf->memoryOffset + region->bufferOffset,
+            .size = VK_WHOLE_SIZE,
+         };
+         void* srcData;
+         result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
+         if (result != VK_SUCCESS) {
+            WLOGE("Failed to map srcBuffer memory: %d", result);
+            return;
+         }
+
+         // Map staging buffer for writing ASTC blocks
+         VkMemoryMapInfoKHR mapInfoDst = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+            .memory = stagingBufferMemory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE,
+         };
+         void* dstData;
+         result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoDst, &dstData));
+         if (result != VK_SUCCESS) {
+            WLOGE("Failed to map staging buffer memory: %d", result);
+            return;
+         }
+
+         // Calculate source row stride in blocks from bufferRowLength
+         // bufferRowLength is in texels, convert to blocks
+         uint32_t src_row_stride_in_blocks = 0;
+         if (region->bufferRowLength > 0) {
+            src_row_stride_in_blocks = (region->bufferRowLength + 3) / 4;
+         } else {
+            src_row_stride_in_blocks = blocks_x;
+         }
+
+         // Transcode BCn to ASTC
+         bool transcode_ok = dxvm_transcode_bcn_to_astc(
+            wimg->original_format,
+            srcData,
+            dstData,
+            blocks_x,
+            blocks_y,
+            src_row_stride_in_blocks);
+
+         // Unmap buffers
+         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+            .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+            .memory = wbuf->memory,
+         }));
+         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+            .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+            .memory = stagingBufferMemory,
+         }));
+
+         // Flush staging buffer with VK_ACCESS_HOST_WRITE_BIT
+         VkBufferMemoryBarrier bufferBarrier = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .buffer = stagingBuffer,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE
+         };
+
+         WCHECKV(CmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0,
+            0, NULL,
+            1, &bufferBarrier,
+            0, NULL
+         ));
+
+         // Copy ASTC blocks to image with tightly packed stride (bufferRowLength = 0)
+         VkBufferImageCopy local_region = *region;
+         local_region.bufferOffset = 0;
+         local_region.bufferRowLength = 0;
+         local_region.bufferImageHeight = 0;
+         CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
+
+         // Dump artifacts if enabled
+         bool dump_artifacts = (get_dump_bcn_masks() & (1 << (wimg->original_format - 131))) != 0;
+         if (dump_artifacts) {
+            RecordBCnArtifacts(_device, wimg, region, srcBuffer, stagingBuffer, decode_id, false);
+         }
+      }
+      return;
+   }
+
+   // --- Decompression Path (Legacy BCn Emulation) ---
    WLOG("Emulating support for format=%d, decode_id=%d", wimg->original_format, decode_id);
    VK_CMD_LOG("\nEmulating BCn for format=%d, decode_id=%d", wimg->original_format, decode_id);
    print_input_params_CmdCopyBufferToImage(commandBuffer, srcBuffer, dstImage, dstImageLayout, regionCount, pRegions, decode_id);

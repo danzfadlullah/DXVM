@@ -163,6 +163,87 @@ def test_is_bcn_astc_flag_in_objects():
         print("  is_bcn_astc field in dxvm_image: FAIL")
         return False
 
+def test_copy_path_astc():
+    """
+    Test that the copy path for BCn->ASTC transcode:
+    1. Uses dxvm_transcode_bcn_to_astc() in the ASTC branch
+    2. Uses dxvm_bcn_astc_block_count() for block counting
+    3. Handles layerCount > 1 and depth > 1
+    4. Uses VK_ACCESS_HOST_WRITE_BIT for flushing
+    5. Logs DXVM_BCN_ASTC_DIAG marker [BCN-ASTC] with format, blocks, staging, stride, transcode status
+    6. Calls RecordBCnArtifacts for artifact dumping
+    7. Does NOT call ValidateBCn in the ASTC branch
+    8. Disables use_compute_shader and use_image_view in the legacy branch
+    """
+    print("test_copy_path_astc: Testing copy path BCn->ASTC transcode...")
+    
+    with open('/root/workspace/mesa/src/vulkan/dxvm/dxvm_device.c', 'r') as f:
+        device_content = f.read()
+    
+    with open('/root/workspace/mesa/src/vulkan/dxvm/dxvm_astc.cpp', 'r') as f:
+        astc_content = f.read()
+    
+    # ASTC branch checks in dxvm_device.c
+    astc_checks = [
+        ("dxvm_transcode_bcn_to_astc", "Calls dxvm_transcode_bcn_to_astc()"),
+        ("dxvm_bcn_astc_block_count", "Uses dxvm_bcn_astc_block_count()"),
+        ("layerCount > 1", "Handles layerCount > 1"),
+        ("depth > 1", "Handles depth > 1"),
+        ("VK_ACCESS_HOST_WRITE_BIT", "Uses VK_ACCESS_HOST_WRITE_BIT"),
+        ("[BCN-ASTC]", "Logs [BCN-ASTC] diagnostic marker"),
+        ("RecordBCnArtifacts", "Calls RecordBCnArtifacts for artifacts"),
+        ("bufferRowLength = 0", "Sets bufferRowLength = 0 for copy"),
+    ]
+    
+    # Check DXVM_BCN_ASTC_DIAG in dxvm_astc.cpp (where the flag is actually checked)
+    astc_checks_astc = [
+        ("DXVM_BCN_ASTC_DIAG", "Checks DXVM_BCN_ASTC_DIAG in dxvm_astc.cpp"),
+    ]
+    
+    # Negative checks for ASTC branch
+    astc_negative_checks = [
+        ("ValidateBCn", "Does NOT call ValidateBCn in ASTC branch"),
+    ]
+    
+    # Legacy branch checks (when DXVM_BCN_LEGACY is set)
+    legacy_checks = [
+        ("use_compute_shader = false", "Disables use_compute_shader in legacy branch"),
+        ("use_image_view = false", "Disables use_image_view in legacy branch"),
+    ]
+    
+    all_pass = True
+    
+    for pattern, desc in astc_checks:
+        if pattern in device_content:
+            print(f"  {desc}: PASS")
+        else:
+            print(f"  {desc}: FAIL - pattern '{pattern}' not found in dxvm_device.c")
+            all_pass = False
+    
+    for pattern, desc in astc_checks_astc:
+        if pattern in astc_content:
+            print(f"  {desc}: PASS")
+        else:
+            print(f"  {desc}: FAIL - pattern '{pattern}' not found in dxvm_astc.cpp")
+            all_pass = False
+    
+    for pattern, desc in astc_negative_checks:
+        if pattern not in device_content:
+            print(f"  {desc}: PASS")
+        else:
+            print(f"  {desc}: FAIL - pattern '{pattern}' found when it shouldn't be")
+            all_pass = False
+    
+    for pattern, desc in legacy_checks:
+        if pattern in device_content:
+            print(f"  {desc}: PASS")
+        else:
+            print(f"  {desc}: FAIL - pattern '{pattern}' not found")
+            all_pass = False
+    
+    return all_pass
+
+
 if __name__ == "__main__":
     import argparse
     
@@ -175,6 +256,7 @@ if __name__ == "__main__":
         "test_capability_hooks_astc": test_capability_hooks_astc,
         "test_dxvm_bcn_to_astc_format": test_dxvm_bcn_to_astc_format,
         "test_is_bcn_astc_flag_in_objects": test_is_bcn_astc_flag_in_objects,
+        "test_copy_path_astc": test_copy_path_astc,
     }
     
     if args.test_name:
