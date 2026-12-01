@@ -10,11 +10,13 @@
 #include <mutex>
 #include <cstring>
 #include <cstdlib>
+#include <algorithm>
 
 // Basis Universal includes
 #include "third_party/basisu/basisu_transcoder.h"
 #include "third_party/basisu/basisu_transcoder_internal.h"
 #include "third_party/basisu/basisu_astc_helpers.h"
+#include "third_party/basisu/basisu_astc_hdr_core.h"
 
 using namespace basist;
 
@@ -125,11 +127,7 @@ static void decode_bc_to_rgba8(VkFormat format, const void *src_block, uint8_t *
                     uint8_t *p = dst_pixels + i * dummy_stride + j * 4;
                     p[1] = p[0]; // G = R
                     p[2] = p[0]; // B = R
-                    if (format == VK_FORMAT_BC4_UNORM_BLOCK) {
-                        p[3] = 255;
-                    } else {
-                        p[3] = 127; // SNORM maps to 0.5 in UNORM
-                    }
+                    p[3] = 255; // A = opaque
                 }
             }
             break;
@@ -143,11 +141,7 @@ static void decode_bc_to_rgba8(VkFormat format, const void *src_block, uint8_t *
                 for (int j = 0; j < 4; j++) {
                     uint8_t *p = dst_pixels + i * dummy_stride + j * 4;
                     p[2] = 0; // B = 0
-                    if (format == VK_FORMAT_BC5_UNORM_BLOCK) {
-                        p[3] = 255;
-                    } else {
-                        p[3] = 127; // SNORM maps to 0.5 in UNORM
-                    }
+                    p[3] = 255; // A = opaque
                 }
             }
             break;
@@ -375,8 +369,8 @@ bool dxvm_transcode_bcn_to_astc(VkFormat format,
     }
 
     uint32_t total_blocks = blocks_x * blocks_y;
-    uint32_t src_block_size = get_bc_block_size(format);
-    size_t staging_bytes = total_blocks * src_block_size;
+    // ASTC 4x4 block is always 16 bytes per spec
+    size_t staging_bytes = total_blocks * 16;
 
     bool all_ok = true;
 
@@ -394,7 +388,7 @@ bool dxvm_transcode_bcn_to_astc(VkFormat format,
         }
     }
 
-    // Log diagnostic marker
+    // Log diagnostic marker with ASTC staging bytes (16 bytes per block)
     log_diag_marker(format, blocks_x, blocks_y, staging_bytes, blocks_x, all_ok);
 
     // Dump artifacts if enabled
@@ -412,23 +406,36 @@ bool dxvm_transcode_bcn_to_astc(VkFormat format,
 #include <cstdio>
 #include <cstring>
 
-// Known test blocks
+// Known test blocks - using non-zero patterns to exercise transcoding
+// BC1: simple 2-color block (endpoint 0=red, endpoint 1=blue)
 static const uint8_t g_bc1_test_block[8] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    0xFF, 0x00, 0x00, 0x00,  // Endpoint 0: R=255, G=0, B=0
+    0x00, 0x00, 0xFF, 0x00   // Endpoint 1: R=0, G=0, B=255
 };
 
+// BC7: mode 1 block with known pattern
 static const uint8_t g_bc7_test_block[16] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    0x80, 0x7A, 0x00, 0x00,  // Mode 1 header + endpoints
+    0xFF, 0x00, 0x00, 0xFF,  // P-bits + endpoint R
+    0x00, 0xFF, 0x00, 0xFF,  // Endpoint G
+    0x00, 0x00, 0xFF, 0xFF   // Endpoint B + A
 };
 
+// BC4 SNORM: simple 2-color normal map block
 static const uint8_t g_bc4_snorm_test_block[8] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    0x80, 0x00, 0x00, 0x00,  // Endpoint 0: -1.0 (0x8000 in SNORM)
+    0x7F, 0x00, 0x00, 0x00   // Endpoint 1: +1.0 (0x7FFF in SNORM)
 };
 
+// BC6H UFLOAT: simple 2-color HDR block
 static const uint8_t g_bc6h_ufloat_test_block[16] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+    0x00, 0x00,  // Mode 1: 0x0000
+    0xFF, 0x7F,  // Endpoint R: ~1.0 in half-float
+    0x00, 0x00,  // Endpoint G: 0.0
+    0x00, 0x00,  // Endpoint B: 0.0
+    0x00, 0x00,  // Partition (mode 1)
+    0x00, 0x00,  // Weight grid (simplified)
+    0x00, 0x00, 0x00, 0x00
 };
 
 static bool test_format(VkFormat format, const void *test_block, uint32_t block_size,
