@@ -8,9 +8,11 @@
 
 /* Layout of a block-compressed buffer source region used by the BCN->ASTC
  * copy path. The source buffer holds blocks, not texels: an extent is
- * rounded up to 4x4 blocks, bufferRowLength/bufferImageHeight (in blocks,
- * 0 meaning tightly packed) set the row and image strides, and the staging
- * buffer needs room for every array layer and 3D depth slice. */
+ * rounded up to 4x4 blocks and the staging buffer needs room for every
+ * array layer and 3D depth slice. VkBufferImageCopy::bufferRowLength and
+ * bufferImageHeight are specified in texels even for block-compressed
+ * formats, so they are converted to blocks with (value + 3) / 4; 0 still
+ * means tightly packed and falls back to blocks_x/blocks_y. */
 struct dxvm_bcn_copy_layout {
    uint32_t blocks_x, blocks_y;
    uint32_t layers, depth;
@@ -33,9 +35,9 @@ dxvm_bcn_copy_layout(VkExtent3D extent, uint32_t layerCount,
    layout.block_size = block_size;
 
    layout.row_stride_blocks = bufferRowLength ?
-      bufferRowLength : layout.blocks_x;
+      (bufferRowLength + 3) / 4 : layout.blocks_x;
    layout.image_height_blocks = bufferImageHeight ?
-      bufferImageHeight : layout.blocks_y;
+      (bufferImageHeight + 3) / 4 : layout.blocks_y;
 
    layout.slice_pitch_bytes = (uint64_t)layout.row_stride_blocks *
       layout.image_height_blocks * block_size;

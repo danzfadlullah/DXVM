@@ -116,6 +116,41 @@ def test_keeps_app_layer_and_depth(content: str) -> bool:
     return all_pass
 
 
+def test_resolves_remaining_array_layers(content: str) -> bool:
+    """VK_REMAINING_ARRAY_LAYERS is resolved before sizing the staging buffer."""
+    all_pass = True
+
+    if "VK_REMAINING_ARRAY_LAYERS" not in content:
+        print("  Resolves VK_REMAINING_ARRAY_LAYERS: FAIL - sentinel not "
+              "handled")
+        return False
+    print("  Resolves VK_REMAINING_ARRAY_LAYERS: PASS")
+
+    if "wimg->vk.array_layers" not in content:
+        print("  Uses image array_layers for the sentinel: FAIL - "
+              "wimg->vk.array_layers not found")
+        all_pass = False
+    else:
+        print("  Uses image array_layers for the sentinel: PASS")
+
+    call = re.search(r"dxvm_bcn_copy_layout\(.*?\);", content, re.DOTALL)
+    if call is None or "layer_count" not in call.group(0):
+        print("  Passes the resolved layer_count to the layout: FAIL - "
+              "helper is not called with layer_count")
+        all_pass = False
+    else:
+        print("  Passes the resolved layer_count to the layout: PASS")
+
+    if "local_region.imageSubresource.layerCount = layer_count;" not in content:
+        print("  Does not let the copy inherit the sentinel: FAIL - "
+              "local_region layerCount is not set to layer_count")
+        all_pass = False
+    else:
+        print("  Does not let the copy inherit the sentinel: PASS")
+
+    return all_pass
+
+
 def main() -> int:
     if not DEVICE_C.is_file():
         print(f"FAIL: {DEVICE_C} not found", file=sys.stderr)
@@ -130,6 +165,7 @@ def main() -> int:
     all_pass &= test_slice_pointer_from_mapped_src(content)
     all_pass &= test_accumulates_transcode_result(content)
     all_pass &= test_keeps_app_layer_and_depth(content)
+    all_pass &= test_resolves_remaining_array_layers(content)
 
     return 0 if all_pass else 1
 

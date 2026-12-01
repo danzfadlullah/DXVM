@@ -1645,11 +1645,22 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       for (uint32_t i = 0; i < regionCount; ++i) {
          const VkBufferImageCopy* region = &pRegions[i];
 
-         // Source block layout. For block-compressed formats bufferRowLength
-         // and bufferImageHeight are already expressed in blocks.
+         // Source block layout. bufferRowLength/bufferImageHeight are in
+         // texels (not blocks) even for block-compressed formats, so the
+         // helper converts them to blocks.
+         //
+         // KHR_maintenance5 lets the application pass
+         // VK_REMAINING_ARRAY_LAYERS; resolve it against the image before
+         // sizing the staging buffer.
+         uint32_t layer_count = region->imageSubresource.layerCount;
+         if (layer_count == VK_REMAINING_ARRAY_LAYERS) {
+            layer_count = wimg->vk.array_layers -
+                          region->imageSubresource.baseArrayLayer;
+         }
+
          struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
             region->imageExtent,
-            region->imageSubresource.layerCount,
+            layer_count,
             region->bufferRowLength,
             region->bufferImageHeight,
             get_bc_block_size(wimg->original_format));
@@ -1658,7 +1669,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          uint32_t block_count = dxvm_bcn_astc_block_count(region->imageExtent.width, region->imageExtent.height);
 
          // Allocate staging buffer for ASTC blocks (16 bytes per 4x4 block)
-         size_t staging_size = layout.staging_bytes;
+         VkDeviceSize staging_size = layout.staging_bytes;
          VkBuffer stagingBuffer;
          VkDeviceMemory stagingBufferMemory;
          result = CreateStagingBuffer(
@@ -1804,6 +1815,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       local_region.bufferOffset = 0;
       local_region.bufferRowLength = 0;
       local_region.bufferImageHeight = 0;
+      local_region.imageSubresource.layerCount = layer_count;
       CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
 
       // Staging buffer is tracked via TRACK_STAGING and released with the image.

@@ -46,8 +46,8 @@ static void check_u64(const char *name, const char *what, uint64_t got,
    }
 }
 
-/* name, extent, layers, rowLength, imageHeight, blockSize ->
- * rowStride, imgHeight, slicePitch, staging */
+/* name, extent, layers, rowLength(texels), imageHeight(texels), blockSize ->
+ * rowStride(blocks), imgHeight(blocks), slicePitch, staging */
 struct case_def {
    const char *name;
    VkExtent3D extent;
@@ -61,12 +61,15 @@ struct case_def {
    uint64_t want_staging;
 };
 
+/* bufferRowLength / bufferImageHeight follow the Vulkan valid usage for
+ * block-compressed formats: non-zero values are at least the corresponding
+ * extent and a multiple of the 4x4 block extent. */
 static const struct case_def cases[] = {
    { "tight-bc1",     {32, 32, 1}, 1,  0,  0,  8,  8,  8,  512,  1024 },
-   { "padded-bc3",    {32, 32, 1}, 1, 12, 10, 16, 12, 10, 1920,  1024 },
-   { "rowlen-blocks", {32, 32, 1}, 1,  7,  0,  8,  7,  8,  448,  1024 },
+   { "padded-bc3",    {32, 32, 1}, 1, 48, 40, 16, 12, 10, 1920,  1024 },
+   { "rowlen-texels", {32, 32, 1}, 1, 36,  0,  8,  9,  8,  576,  1024 },
    { "array2-bc1",    {64, 64, 1}, 2,  0,  0,  8, 16, 16, 2048,  8192 },
-   { "array2-padded", {64, 64, 1}, 2, 12, 10,  8, 12, 10,  960,  8192 },
+   { "array2-padded", {64, 64, 1}, 2, 80, 72,  8, 20, 18, 2880,  8192 },
    { "depth3-bc1",    {16, 16, 3}, 1,  0,  0,  8,  4,  4,  128,   768 },
    { "odd-bc7",       {13,  7, 1}, 1,  0,  0, 16,  4,  2,  128,   128 },
 };
@@ -89,6 +92,8 @@ static void test_cases(void)
       check_u64(c->name, "slice_pitch_bytes", l.slice_pitch_bytes,
                 c->want_slice_pitch);
       check_u64(c->name, "staging_bytes", l.staging_bytes, c->want_staging);
+      check_u64(c->name, "staging invariant", l.staging_bytes,
+                (uint64_t)l.layers * l.depth * l.blocks_x * l.blocks_y * 16);
 
       check_u64(c->name, "slice_offset(0)", dxvm_bcn_slice_offset(&l, 0), 0);
       check_u64(c->name, "slice_offset(1)", dxvm_bcn_slice_offset(&l, 1),
