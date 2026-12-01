@@ -668,8 +668,21 @@ DXVM_GetPhysicalDeviceImageFormatProperties(VkPhysicalDevice physicalDevice,
 
    result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties(
       physicalDevice, format, type, tiling, usage, flags, pImageFormatProperties);
-      
+       
    if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(format)) {
+      if (dxvm_bcn_astc_enabled()) {
+         /* BCn -> ASTC emulation: try querying with ASTC target format */
+         VkFormat astc_format = dxvm_bcn_to_astc_format(format);
+         if (astc_format != VK_FORMAT_UNDEFINED) {
+            result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties(
+               physicalDevice, astc_format, type, tiling, usage, flags, pImageFormatProperties);
+            if (result == VK_SUCCESS) {
+               return VK_SUCCESS;
+            }
+         }
+         /* Fallback to legacy synthetic properties */
+      }
+      /* Legacy BCn emulation path */
       if (type & VK_IMAGE_TYPE_1D) {
          pImageFormatProperties->maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension1D;
          pImageFormatProperties->maxExtent.height = 1;
@@ -699,7 +712,7 @@ DXVM_GetPhysicalDeviceImageFormatProperties(VkPhysicalDevice physicalDevice,
          pImageFormatProperties->maxMipLevels = log2(
             pImageFormatProperties->maxExtent.width > pImageFormatProperties->maxExtent.height ? pImageFormatProperties->maxExtent.width :  pImageFormatProperties->maxExtent.height 	
          );
-    
+     
       if (tiling & VK_IMAGE_TILING_LINEAR ||
             ((tiling & VK_IMAGE_TILING_OPTIMAL) && type & VK_IMAGE_TYPE_3D))
          pImageFormatProperties->maxArrayLayers = 1;
@@ -712,17 +725,32 @@ DXVM_GetPhysicalDeviceImageFormatProperties(VkPhysicalDevice physicalDevice,
    }
 
    return result;   
-}	                                           
+}
 
 DXVM_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
-                                                const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
-                                                VkImageFormatProperties2* pImageFormatProperties)
+	                                           const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
+	                                           VkImageFormatProperties2* pImageFormatProperties)
 {
    VkResult result;
    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
    result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties2(
          physicalDevice, pImageFormatInfo, pImageFormatProperties);
    if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(pImageFormatInfo->format)) {
+      if (dxvm_bcn_astc_enabled()) {
+         /* BCn -> ASTC emulation: try querying with ASTC target format */
+         VkFormat astc_format = dxvm_bcn_to_astc_format(pImageFormatInfo->format);
+         if (astc_format != VK_FORMAT_UNDEFINED) {
+            VkPhysicalDeviceImageFormatInfo2 astc_info = *pImageFormatInfo;
+            astc_info.format = astc_format;
+            result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties2(
+               physicalDevice, &astc_info, pImageFormatProperties);
+            if (result == VK_SUCCESS) {
+               return VK_SUCCESS;
+            }
+         }
+         /* Fallback to legacy synthetic properties */
+      }
+      /* Legacy BCn emulation path */
       if (pImageFormatInfo->type & VK_IMAGE_TYPE_1D) {
          pImageFormatProperties->imageFormatProperties.maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension1D;
          pImageFormatProperties->imageFormatProperties.maxExtent.height = 1;
@@ -754,7 +782,7 @@ DXVM_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
          pImageFormatProperties->imageFormatProperties.maxMipLevels = log2(
             pImageFormatProperties->imageFormatProperties.maxExtent.width > pImageFormatProperties->imageFormatProperties.maxExtent.height ? pImageFormatProperties->imageFormatProperties.maxExtent.width :  pImageFormatProperties->imageFormatProperties.maxExtent.height 	
          );
-    
+     
       if (pImageFormatInfo->tiling & VK_IMAGE_TILING_LINEAR ||
             ((pImageFormatInfo->tiling & VK_IMAGE_TILING_OPTIMAL) && pImageFormatInfo->type & VK_IMAGE_TYPE_3D))
          pImageFormatProperties->imageFormatProperties.maxArrayLayers = 1;
@@ -804,7 +832,7 @@ DXVM_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
    }
 
    return result;
-}                                                
+}
 
 DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
                                             VkFormat format,
@@ -814,8 +842,18 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
    struct vk_features *supported_features = &pdevice->base_supported_features;
 
    VkFormat targetFormat = format;
-   bool modified = false;
    if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
+      if (dxvm_bcn_astc_enabled()) {
+         /* BCn -> ASTC emulation: query real ASTC format properties */
+         targetFormat = dxvm_bcn_to_astc_format(format);
+         if (targetFormat != VK_FORMAT_UNDEFINED) {
+            PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, targetFormat, pFormatProperties));
+            /* Do NOT synthesize STORAGE_IMAGE_BIT, BLIT_SRC, STORAGE_TEXEL_BUFFER_BIT, VERTEX_BUFFER_BIT */
+            return;
+         }
+         /* Fallback to legacy if no ASTC mapping */
+      }
+      /* Legacy BCn emulation path */
       targetFormat = unwrap_vk_format_physical_device(pdevice, format);
       PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, targetFormat, pFormatProperties));
       pFormatProperties->optimalTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;

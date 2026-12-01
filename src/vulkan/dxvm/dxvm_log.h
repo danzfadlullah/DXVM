@@ -49,6 +49,14 @@ extern int __android_log_print(
 #define WLOGD(fmt, ...) __WLOG__(LOG_LEVEL_DEBUG, fmt, ## __VA_ARGS__)
 #define WLOG(fmt, ...)  __WLOG__(LOG_LEVEL_VERBOSE, fmt, ## __VA_ARGS__)
 #define WLOGE(fmt, ...) __WLOG__(LOG_LEVEL_ERROR, "[ERROR] " fmt, ## __VA_ARGS__)
+/* Marker lines for opt-in proof flags: written whenever a wrapper log exists,
+ * regardless of DXVM_LOG_LEVEL, so e.g. DXVM_BCN_ASTC_DIAG stands on its own. */
+#define WLOGM(fmt, ...) \
+    do { \
+        if (should_log() != LOG_LEVEL_NONE) { \
+            wlog(WFORMAT(fmt, ## __VA_ARGS__)); \
+        } \
+    } while (0)
 #define CAN_LOG(level) (should_log() >= level)
 
 // For wrapper cmd-log
