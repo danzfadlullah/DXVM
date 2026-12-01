@@ -371,6 +371,7 @@ bool dxvm_transcode_bcn_to_astc(VkFormat format,
     uint32_t total_blocks = blocks_x * blocks_y;
     // ASTC 4x4 block is always 16 bytes per spec
     size_t staging_bytes = total_blocks * 16;
+    uint32_t src_block_size = get_bc_block_size(format);
 
     bool all_ok = true;
 
