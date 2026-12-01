@@ -2,36 +2,40 @@
 
 **English** | [Bahasa Indonesia](README.id.md)
 
-DXVM (DirectX to Vulkan for Mali) is an optimized Vulkan-on-Vulkan ICD for Winlator / Bannerlator. It wraps
-the existing Vulkan driver (Mali blob or PanVK) and presents through Mesa's
-native X11/AHardwareBuffer WSI, so D3D8–D3D11 can run at full speed without a
-software fallback.
+DXVM (DirectX to Vulkan for Mali) is a Vulkan-on-Vulkan ICD for Winlator / Bannerlator.
+It wraps the real Mali/PanVK driver and presents through Mesa's native
+X11/AHardwareBuffer WSI, so D3D8–D3D11 run at full speed without a software
+fallback.
 
-The module lives in Mesa as `src/vulkan/dxvm/`. It is not a Vulkan layer: the
-loader sees DXVM as the ICD, and DXVM forwards work to the real driver.
+The module lives in Mesa as `src/vulkan/dxvm/`. DXVM is not a Vulkan layer:
+the loader sees it as the ICD and DXVM forwards work to the real driver.
 
 ## Status
 
-`v0.2.45` is the validated hotfix release of the 0.2.x line. It supersedes
-`v0.2.30`, which has been removed.
+**v0.3.4** is the current release (BCn→ASTC transcoding line).
 
-- Root fix: `shaderClipDistance` / `shaderCullDistance` remain advertised
-  (required by DXVK 1.10.3 at FL 9.1) and are now lowered with patched
-  SPIRV-Tools instead of reaching Mali as raw `BuiltIn` SPIR-V.
-- Hiding those features made every D3D11 feature level unsupported; passing
-  them through unlowered produced a black image even though present succeeded.
-- Validated on Mali-G615 MC2 with DXVK 1.10.3: **AIO Graphics Test** and **NFS
-  Most Wanted Black Edition** now render.
-- Device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver
-  `v1.r44p1-01eac0...`, Vulkan 1.3.247 exposed through WineVulkan.
-- D3D11 cube test reached **884–1058 FPS** with debug env vars unset, versus
-  about **436 FPS** with the original wrapper on the same device.
-- DXVK/HUDs see the device as `DXVM(Mali-G615 MC2)`.
-- DXVK 3.x remains experimental; D3D12 needs vkd3d-proton, not DXVK.
+Highlights since v0.2.45:
+
+- **BCn → ASTC transcoding** (default): BC1–BC7 are transcoded to ASTC 4×4 at
+  runtime (BC6H → `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`). No VVL, no layer env,
+  no silent software fallback. Legacy compute-shader path is opt-in via
+  `DXVM_BCN_LEGACY=1`.
+- **Multi-slice / array / 3D** images and padded buffer pitches are supported.
+- **Crash fixes** in the basisu `fast_pack_astc` fallback paths (no more
+  `assert(0)` aborts).
+- **AArch64 SNORM fix**: `char` is unsigned on AArch64, so BC4/BC5 SNORM
+  decode was wrong (1.4286 delta → 0.0329 / 0.0714). Fixed with
+  `(signed char)`.
+- Validated on Mali-G615 MC2 with DXVK 1.10.3 (BCnBench x64: pass=46,
+  fail=2, skipped=2; remaining are ASTC encode quality, not correctness).
+
+Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`),
+driver `v1.r44p1-01eac0…`, Vulkan 1.3.247 via WineVulkan.
+DXVK/HUDs see the device as `DXVM(Mali-G615 MC2)`.
 
 ## Install
 
-1. Download `dxvm-v0.2.45.tzst` from
+1. Download `dxvm-v0.3.4-bcn-astc.tzst` from
    [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the
    container imagefs root.
@@ -56,6 +60,9 @@ required.
 | Variable | Meaning |
 |---|---|
 | `DXVM_WSI_AHB` | `1` (default) forces native AHB WSI; `0` opts into Mesa software WSI |
+| `DXVM_BCN_LEGACY` | `1` uses the legacy compute-shader BCn path instead of ASTC transcode |
+| `DXVM_BCN_ASTC_DIAG` | `1` prints `[BCN-ASTC] … transcode=ok\|fail` markers |
+| `DXVM_BCN_ARTIFACTS` | `1` dumps transcode artifacts (debug) |
 | `ADRENOTOOLS_DRIVER_PATH` | Directory/file of the real Vulkan driver |
 | `ADRENOTOOLS_DRIVER_NAME` | Driver filename inside that directory |
 | `ADRENOTOOLS_HOOKS_PATH` | Directory with adrenotools hook libraries |
@@ -71,7 +78,7 @@ Do **not** set `VK_INSTANCE_LAYERS`, `VK_LOADER_LAYERS_ENABLE`,
 `VK_LOADER_LAYERS_ALLOW`, `VK_LOADER_LAYERS_DISABLE`, or
 `MESA_VK_WSI_DEBUG`: the current build handles those internally.
 
-For stability on Mali, the following `dxvk.conf` is recommended:
+Recommended `dxvk.conf` for Mali stability:
 
 ```ini
 dxvk.numCompilerThreads = 1
@@ -83,7 +90,7 @@ dxvk.enableStateCache = True
 
 | Area | Strategy |
 |---|---|
-| BC1–BC7 | Compute-shader decode (`s3tc`, `bc6`, `bc7`) |
+| BC1–BC7 | BCn→ASTC transcode (4×4) via basisu latent path |
 | `dualSrcBlend` | Rewritten to single-source factors with deep-copied state |
 | `fillModeNonSolid` | Line/point modes map to fill |
 | `multiViewport` | Clamped at command time |
@@ -122,7 +129,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.2.45.tzst
+  --out dxvm-v0.3.4.tzst
 ```
 
 A host smoke build and the entrypoint/dispatch/contract tests are also
@@ -130,11 +137,10 @@ available; see `tests/dxvm/` and `scripts/verify_dxvm.sh`.
 
 ## Branches and releases
 
-- `main` — v0.2.45 hotfix source line.
+- `main` — v0.3.4 BCn→ASTC source line.
 - `0.2.x` — previous v0.2.30 line.
 - `v0.1-line` — historical v0.1 line.
-- Release tag `dxvm-v0.2.45` is the current release; `dxvm-v0.2.30` and earlier
-  failed prereleases were removed.
+- Release tag `dxvm-v0.3.4` is the current release.
 
 ## Credits and license
 
@@ -143,3 +149,5 @@ Ported from [Mesa](https://gitlab.freedesktop.org/mesa/mesa),
 SPIRV-Tools and Vulkan Loader. AI-generated portions carry the `Generated-by:
 LLM` commit trailer as required by Mesa's `AGENTS.md`. DXVM follows the
 licenses of its upstream sources; see SPDX headers in individual files.
+```, "path">
+/tmp/opencode/DXVM-repo/README.md
