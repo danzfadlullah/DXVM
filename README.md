@@ -12,11 +12,19 @@ loader sees DXVM as the ICD, and DXVM forwards work to the real driver.
 
 ## Status
 
-`v0.2.30` is the final validated build of the 0.2.x optimization line.
+`v0.2.45` is the validated hotfix of the 0.2.x line. It replaces the asset
+under the existing `dxvm-v0.2.30` release tag; the filename stays
+`dxvm-v0.2.30.tzst`.
 
+- Root fix: `shaderClipDistance` / `shaderCullDistance` remain advertised
+  (required by DXVK 1.10.3 at FL 9.1) and are now lowered with patched
+  SPIRV-Tools instead of reaching Mali as raw `BuiltIn` SPIR-V.
+- Hiding those features made every D3D11 feature level unsupported; passing
+  them through unlowered produced a black image even though present succeeded.
+- Validated on Mali-G615 MC2 with DXVK 1.10.3: **AIO Graphics Test** and **NFS
+  Most Wanted Black Edition** now render.
 - Device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver
   `v1.r44p1-01eac0...`, Vulkan 1.3.247 exposed through WineVulkan.
-- Validated with DXVK 1.10.3: **D3D8, D3D9, D3D10 and D3D11 all render**.
 - D3D11 cube test reached **884–1058 FPS** with debug env vars unset, versus
   about **436 FPS** with the original wrapper on the same device.
 - DXVK/HUDs see the device as `DXVM(Mali-G615 MC2)`.
@@ -25,7 +33,8 @@ loader sees DXVM as the ICD, and DXVM forwards work to the real driver.
 ## Install
 
 1. Download `dxvm-v0.2.30.tzst` from
-   [Releases](https://github.com/danzfadlullah/DXVM/releases).
+   [Releases](https://github.com/danzfadlullah/DXVM/releases). The asset has
+   been overwritten in place with the `v0.2.45` hotfix.
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the
    container imagefs root.
 3. Select **DXVM** as the Vulkan wrapper for the container/game.
@@ -57,6 +66,9 @@ required.
 | `DXVK_LOG_LEVEL` / `DXVK_HUD` | Debug/HUD only; unset for maximum FPS |
 | `MESA_LOG` / `MESA_LOG_FILE` | Optional Mesa WSI diagnostics |
 
+For a clean validation run, leave Environment Variables empty. In particular
+unset `DXVK_HUD`, `DXVK_LOG_LEVEL`, `DXVM_LOG_LEVEL` and `DXVM_CMD_LOG_LEVEL`.
+
 Do **not** set `VK_INSTANCE_LAYERS`, `VK_LOADER_LAYERS_ENABLE`,
 `VK_LOADER_LAYERS_ALLOW`, `VK_LOADER_LAYERS_DISABLE`, or
 `MESA_VK_WSI_DEBUG`: the current build handles those internally.
@@ -77,12 +89,15 @@ dxvk.enableStateCache = True
 | `dualSrcBlend` | Rewritten to single-source factors with deep-copied state |
 | `fillModeNonSolid` | Line/point modes map to fill |
 | `multiViewport` | Clamped at command time |
-| `shaderClipDistance` / `shaderCullDistance` | SPIR-V lowering with patched SPIRV-Tools |
+| `shaderClipDistance` / `shaderCullDistance` | Advertised to DXVK 1.10.3 (required) and lowered with patched SPIRV-Tools (`DXVM_USE_PATCHED_SPIRV_TOOLS`) |
 | `VK_EXT_robustness2` | Core robustness + dummy-resource substitution |
 | `VK_KHR_load_store_op_none` | `NONE` translated to `DONT_CARE` |
 | `VK_KHR_maintenance5/6` | Forwarded to core equivalents |
 | AHB swapchain | XSync fences, PID-namespaced fence IDs, no extra SCM_RIGHTS fd |
 | Depth clip | Emulated only for DXVK 3.x; hidden from DXVK 1.10.3 to match the original wrapper |
+
+Never hide clip/cull features from DXVK 1.10.3: it rejects FL 11_0, 10_1 and
+10_0 when they are `false`. Lowering, not feature removal, is the fix for Mali.
 
 See [gap matrix](docs/gap-matrix.md) and the
 [device probe](docs/device-probe.txt).
@@ -96,6 +111,7 @@ the validation contract test. Apply it on top of the Mesa revision recorded in
 ```sh
 git clone https://gitlab.freedesktop.org/mesa/mesa
 git clone https://github.com/danzfadlullah/DXVM
+cd DXVM && sh src/vulkan/dxvm/pull_spirv_tools.sh && cd ..
 cp -a DXVM/src/vulkan/dxvm mesa/src/vulkan/
 cp DXVM/patches/*.patch mesa/
 cd mesa && git apply *.patch
@@ -103,7 +119,8 @@ cd mesa && git apply *.patch
 meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch64.txt \
   -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
   -Dgles1=false -Dgles2=false -Dvulkan-layers= -Dtools= \
-  -Dplatforms=android,x11 -Dandroid-stub=true -Dllvm=false
+  -Dplatforms=android,x11 -Dandroid-stub=true -Dllvm=false \
+  -Dplatform-sdk-version=35 -Ddxvm-patched-spirv-tools=true
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
@@ -115,9 +132,11 @@ available; see `tests/dxvm/` and `scripts/verify_dxvm.sh`.
 
 ## Branches and releases
 
-- `main` / `0.2.x` — final v0.2.30 source line.
+- `main` — v0.2.45 hotfix source line.
+- `0.2.x` — previous v0.2.30 line.
 - `v0.1-line` — historical v0.1 line.
-- Only release: `dxvm-v0.2.30`; earlier failed prereleases were removed.
+- Release tag `dxvm-v0.2.30` was overwritten in place with the v0.2.45 hotfix
+  asset; earlier failed prereleases were removed.
 
 ## Credits and license
 

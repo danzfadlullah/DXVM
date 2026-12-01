@@ -248,7 +248,7 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       supported_features->customBorderColors = true;
       supported_features->customBorderColorWithoutFormat = true;
       supported_features->dualSrcBlend = true; // Missing on G715 r38p1
-      supported_features->logicOp = true; /* G615 MC2 supports it; older G57 did not. */
+      supported_features->logicOp = !CHECK_FLAG("DXVM_NO_LOGICOP"); /* diag: match original wrapper */
       supported_features->multiDrawIndirect = true; // Missing on G57 r32p1
       if (!old_dxvk) {
          supported_features->vertexPipelineStoresAndAtomics = true; // Missing on G57 r32p1
@@ -445,7 +445,7 @@ dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
 #define DXVM_SPOOF_CORE(name) \
    if (supported->name) features->name = VK_TRUE
    DXVM_SPOOF_CORE(geometryShader);
-   DXVM_SPOOF_CORE(logicOp);
+   if (!CHECK_FLAG("DXVM_NO_LOGICOP")) DXVM_SPOOF_CORE(logicOp);
    DXVM_SPOOF_CORE(fillModeNonSolid);
    DXVM_SPOOF_CORE(multiViewport);
    DXVM_SPOOF_CORE(depthClamp);
@@ -549,7 +549,8 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
    /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
     * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
    char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
-   snprintf(dxvm_name, sizeof(dxvm_name), "DXVM(%s)",
+   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
+   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s)", prefix,
             pProperties->properties.deviceName);
    memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
 

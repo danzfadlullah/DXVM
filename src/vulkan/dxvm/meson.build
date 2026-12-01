@@ -223,7 +223,7 @@ libvulkan_dxvm = shared_library(
     inc_src,
   ],
   c_args: ['-DVK_ENTRY_USE_WEAK'],
-  cpp_args: ['-DVK_ENTRY_USE_WEAK'],
+  cpp_args: ['-DVK_ENTRY_USE_WEAK'] + (get_option('dxvm-patched-spirv-tools') ? ['-DDXVM_USE_PATCHED_SPIRV_TOOLS'] : []),
   # XCB/X11 symbols are resolved from the imagefs at runtime; the linker stubs
   # must still be recorded as DT_NEEDED entries.
   link_args: ['-Wl,--no-as-needed', '-L/tmp/opencode/x11-stubs', '-l:libxcb-sync.so'],

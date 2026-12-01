@@ -11,3 +11,14 @@ index f3edd3d..31eba93 100644
               'panfrost', 'swrast', 'virtio', 'imagination',
               'microsoft-experimental', 'nouveau', 'asahi', 'gfxstream',
               'kosmickrisp', 'all'],
+@@ -936,3 +936,10 @@ option(
+   value : true,
+   description : 'Build panfrost Rust components.'
+ )
++
++option(
++  'dxvm-patched-spirv-tools',
++  type : 'boolean',
++  value : false,
++  description : 'Enable Mali clip/cull distance SPIR-V lowering with patched SPIRV-Tools.'
++)

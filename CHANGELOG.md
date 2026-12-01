@@ -2,6 +2,18 @@
 
 Versions follow [semantic versioning](https://semver.org/).
 
+## v0.2.45 — hotfix (replaces v0.2.30 asset)
+
+- Restored `shaderClipDistance` / `shaderCullDistance` advertisement: DXVK
+  1.10.3 rejects every D3D11 feature level when they are hidden.
+- Enabled real SPIR-V lowering with patched SPIRV-Tools
+  (`DXVM_USE_PATCHED_SPIRV_TOOLS`), removing raw `BuiltIn` ClipDistance/CullDistance
+  before shaders reach Mali.
+- Rebuilt with Android platform SDK 35 and no validation layers.
+- Validated on Mali-G615 MC2: AIO Graphics Test and NFS Most Wanted Black
+  Edition both render. The published `dxvm-v0.2.30.tzst` asset now contains
+  this build.
+
 ## v0.2.30 — final
 
 Final validated build of the 0.2.x optimization line.
