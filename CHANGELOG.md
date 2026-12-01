@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org/).
 
-## v0.2.45 — hotfix (replaces v0.2.30 asset)
+## v0.2.45 — hotfix (supersedes v0.2.30)
 
 - Restored `shaderClipDistance` / `shaderCullDistance` advertisement: DXVK
   1.10.3 rejects every D3D11 feature level when they are hidden.
@@ -11,10 +11,10 @@ Versions follow [semantic versioning](https://semver.org/).
   before shaders reach Mali.
 - Rebuilt with Android platform SDK 35 and no validation layers.
 - Validated on Mali-G615 MC2: AIO Graphics Test and NFS Most Wanted Black
-  Edition both render. The published `dxvm-v0.2.30.tzst` asset now contains
-  this build.
+  Edition both render. Published as `dxvm-v0.2.45.tzst`; the v0.2.30 release
+  and tag were removed.
 
-## v0.2.30 — final
+## v0.2.30 — removed
 
 Final validated build of the 0.2.x optimization line.
 

@@ -12,9 +12,8 @@ loader sees DXVM as the ICD, and DXVM forwards work to the real driver.
 
 ## Status
 
-`v0.2.45` is the validated hotfix of the 0.2.x line. It replaces the asset
-under the existing `dxvm-v0.2.30` release tag; the filename stays
-`dxvm-v0.2.30.tzst`.
+`v0.2.45` is the validated hotfix release of the 0.2.x line. It supersedes
+`v0.2.30`, which has been removed.
 
 - Root fix: `shaderClipDistance` / `shaderCullDistance` remain advertised
   (required by DXVK 1.10.3 at FL 9.1) and are now lowered with patched
@@ -32,9 +31,8 @@ under the existing `dxvm-v0.2.30` release tag; the filename stays
 
 ## Install
 
-1. Download `dxvm-v0.2.30.tzst` from
-   [Releases](https://github.com/danzfadlullah/DXVM/releases). The asset has
-   been overwritten in place with the `v0.2.45` hotfix.
+1. Download `dxvm-v0.2.45.tzst` from
+   [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the
    container imagefs root.
 3. Select **DXVM** as the Vulkan wrapper for the container/game.
@@ -124,7 +122,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.2.30.tzst
+  --out dxvm-v0.2.45.tzst
 ```
 
 A host smoke build and the entrypoint/dispatch/contract tests are also
@@ -135,8 +133,8 @@ available; see `tests/dxvm/` and `scripts/verify_dxvm.sh`.
 - `main` — v0.2.45 hotfix source line.
 - `0.2.x` — previous v0.2.30 line.
 - `v0.1-line` — historical v0.1 line.
-- Release tag `dxvm-v0.2.30` was overwritten in place with the v0.2.45 hotfix
-  asset; earlier failed prereleases were removed.
+- Release tag `dxvm-v0.2.45` is the current release; `dxvm-v0.2.30` and earlier
+  failed prereleases were removed.
 
 ## Credits and license
 
