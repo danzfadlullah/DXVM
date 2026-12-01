@@ -211,9 +211,10 @@ RESULT case=array2_layer1 fmt=BC1_UNORM vke=BC1_RGBA_UNORM_BLOCK known_limitatio
 - Aplikasi adalah PE `-mwindows` (tanpa konsol), jadi hasil ditulis ke
   `BCnBench_RESULT.txt` di direktori kerja dan tiap baris juga dikirim lewat
   `OutputDebugStringA` sehingga muncul di `wine_debug.log`. Tidak ada output stdout.
-- `uploads=N` = jumlah panggilan upload yang dilakukan bench. Karena DXVM mencetak dua
-  marker per region, jumlah marker yang diharapkan adalah `2*N`; pencocokannya
-  dilakukan dari log host, bukan oleh proses Win32.
+- `uploads=N` = jumlah panggilan upload yang dilakukan bench. Jumlah marker
+  `transcode=ok` di log host minimal sama dengan `N` (satu per region, ditambah satu
+  per slice setelah 6.9), jadi yang diperiksa adalah `markers >= uploads` dan tidak ada
+  `transcode=fail`; angka pastinya dicatat, bukan diharuskan `2*N`.
 
 Ringkasan dan exit code:
 
@@ -288,8 +289,7 @@ Acceptance:
   pada paket DXVM hasil Bagian A.
 - Tidak ada `known_limitation` tersisa untuk array, 3D, atau row padding; yang tersisa
   hanya `pViewFormats` (di luar lingkup) dan BC6H (`note=block_average`).
-- Log DXVM berisi jumlah marker `transcode=ok` yang cocok dengan `2 * uploads`, dan tidak
-  ada `transcode=fail`.
+- Log DXVM berisi minimal `uploads` marker `transcode=ok` dan tidak ada `transcode=fail`.
 - x32 dan x64 memberi hasil identik.
 - Kalau perbaikan SNORM dikembalikan (byte two's complement), bench melaporkan `ok=0`
   pada BC4/BC5 SNORM — bench terbukti bisa menangkap regresi.
