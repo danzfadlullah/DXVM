@@ -1,0 +1,897 @@
+#include <math.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "dxvm_private.h"
+#include "dxvm_entrypoints.h"
+#include "dxvm_trampolines.h"
+#include "vk_alloc.h"
+#include "vk_common_entrypoints.h"
+#include "vk_dispatch_table.h"
+#include "vk_extensions.h"
+#include "vk_physical_device.h"
+#include "vk_util.h"
+#include "wsi_common.h"
+#include "util/os_misc.h"
+
+/* DXVK 1.10.3 works best with the real driver's feature set.  The DXVK 3.x
+ * spoofing below changes D3D9 presentation behaviour, so keep those gaps
+ * hidden from 1.10.3. */
+static bool
+dxvm_is_dxvk_1_10_3(const struct dxvm_physical_device *pdevice)
+{
+   const char *engine = pdevice->instance->vk.app_info.engine_name;
+   return engine != NULL && strcmp(engine, "DXVK") == 0 &&
+          pdevice->instance->vk.app_info.engine_version == 0x40a003;
+}
+
+static VkResult
+dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
+   struct vk_device_extension_table *exts = &pdevice->vk.supported_extensions;
+   VkExtensionProperties pdevice_extensions[VK_DEVICE_EXTENSION_COUNT];
+   uint32_t pdevice_extension_count = VK_DEVICE_EXTENSION_COUNT;
+   VkResult result;
+
+   result = pdevice->dispatch_table.EnumerateDeviceExtensionProperties(
+      pdevice->dispatch_handle, NULL, &pdevice_extension_count, pdevice_extensions);
+
+   if (result != VK_SUCCESS)
+      return result;
+   
+   static bool has_already_logged_properties = false;
+   if (!has_already_logged_properties) {
+      // has_already_logged_properties = true;
+      WLOGD("EnumerateDeviceExtensionProperties:");
+      for (int i = 0; i < pdevice_extension_count; i++) {
+         LOG_STRUCT(VkExtensionProperties, &pdevice_extensions[i]);
+      }
+   }
+
+   *exts = dxvm_device_extensions;
+
+   for (int i = 0; i < pdevice_extension_count; i++) {
+      int idx;
+      for (idx = 0; idx < VK_DEVICE_EXTENSION_COUNT; idx++) {
+         if (strcmp(vk_device_extensions[idx].extensionName,
+                     pdevice_extensions[i].extensionName) == 0)
+            break;
+      }
+
+      if (idx >= VK_DEVICE_EXTENSION_COUNT)
+         continue;
+
+      if (dxvm_filter_extensions.extensions[idx])
+         continue;
+
+      pdevice->base_supported_extensions.extensions[idx] =
+         exts->extensions[idx] = true;
+   }
+
+   /* DXVK 1.10.3 does not gate on VK_EXT_depth_clip_enable, and the original
+    * wrapper does not advertise it.  Exposing it makes D3D11 take our
+    * depth-clip emulation path, which hangs Mali's pipeline compiler. */
+   if (dxvm_is_dxvk_1_10_3(pdevice))
+      exts->EXT_depth_clip_enable = false;
+
+   exts->KHR_present_wait = exts->KHR_timeline_semaphore;
+   if (CHECK_FLAG("NO_PRESENT_WAIT")) {
+      if (exts->KHR_present_wait) {
+         WLOG("Disabling KHR_present_wait, some drivers misreport KHR_timeline_semaphore support (e.g. Adreno 6XX, disable by setting NO_PRESENT_WAIT=0)");
+         exts->KHR_present_wait = false;
+      }
+   }
+
+   // Needed by dxvk
+   exts->EXT_transform_feedback = true;
+   exts->EXT_host_query_reset = true;
+   exts->EXT_custom_border_color = true;
+   if (!dxvm_is_dxvk_1_10_3(pdevice) && !CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE"))
+      exts->EXT_depth_clip_enable = true;
+   exts->EXT_robustness2 = true;
+   exts->KHR_maintenance5 = true;
+   exts->KHR_maintenance6 = true;
+   if (CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
+      exts->EXT_depth_clip_enable = false;
+      WLOG("DXVM_NO_DEPTH_CLIP_ENABLE: hiding VK_EXT_depth_clip_enable");
+   }
+   if (CHECK_FLAG("DXVM_NO_MAINTENANCE5")) {
+      exts->KHR_maintenance5 = false;
+      exts->KHR_maintenance6 = false;
+      WLOG("DXVM_NO_MAINTENANCE5: hiding VK_KHR_maintenance5/6");
+   }
+   /* VK_KHR_maintenance6 is faked. DXVK 3.1.1 hard-requires it (it refuses the
+    * device otherwise: "Device does not support required feature
+    * 'maintenance6'"), so keep it advertised and emulate its commands in
+    * vkGetDeviceProcAddr. DXVM_NO_MAINTENANCE6=1 hides it for diagnostics. */
+   if (CHECK_FLAG("DXVM_NO_MAINTENANCE6")) {
+      exts->KHR_maintenance6 = false;
+      WLOG("DXVM_NO_MAINTENANCE6: hiding VK_KHR_maintenance6");
+   }
+   if (CHECK_FLAG("DXVM_NO_INCREMENTAL_PRESENT")) {
+      exts->KHR_incremental_present = false;
+      WLOG("DXVM_NO_INCREMENTAL_PRESENT: hiding VK_KHR_incremental_present");
+   }
+   if (CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1")) {
+      exts->EXT_swapchain_maintenance1 = false;
+      exts->KHR_present_id = false;
+      WLOG("DXVM_NO_SWAPCHAIN_MAINTENANCE1: hiding swapchain maintenance1 and present_id");
+   }
+   // DEBUG: Disable VK_KHR_external_memory_fd to avoid dxvk assuming it has VK_KHR_external_memory_win32
+   // exts->KHR_external_memory_fd = false;
+
+   return VK_SUCCESS;
+}
+
+static void
+dxvm_apply_device_extension_blacklist(struct dxvm_physical_device *physical_device) {
+   char *blacklist = getenv("DXVM_EXTENSION_BLACKLIST");
+   if (!blacklist)
+      return;
+   char *extension = strtok(blacklist, ",");
+   while (extension != NULL) {
+      for (int i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++) {
+         if (strstr(extension, vk_device_extensions[i].extensionName)) {
+            physical_device->vk.supported_extensions.extensions[i] = false;
+         }
+      }
+      extension = strtok(NULL, ",");
+   }
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+dxvm_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
+{
+   VK_FROM_HANDLE(vk_physical_device, pdevice, physicalDevice);
+   return vk_instance_get_proc_addr_unchecked(pdevice->instance, pName);
+}
+
+/* Ask the driver directly (not through DXVM's emulated entrypoints) whether it
+ * can import the BGRA8 AHardwareBuffer format used by the swapchain. */
+static bool
+dxvm_ahb_importable(const struct dxvm_physical_device *pdevice)
+{
+   /* The ICD may not expose GetPhysicalDeviceImageFormatProperties2 at all.
+    * Never call through a NULL dispatch pointer: report "not importable" with
+    * a diagnostic so the caller can fail cleanly instead of crashing. */
+   if (pdevice->dispatch_table.GetPhysicalDeviceImageFormatProperties2 == NULL) {
+      WLOGE("dxvm_ahb_importable: "
+            "GetPhysicalDeviceImageFormatProperties2 is unavailable");
+      return false;
+   }
+
+   VkPhysicalDeviceExternalImageFormatInfo external_info = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+      .handleType =
+         VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
+   };
+   VkPhysicalDeviceImageFormatInfo2 format_info = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+      .pNext = &external_info,
+      .format = VK_FORMAT_B8G8R8A8_UNORM,
+      .type = VK_IMAGE_TYPE_2D,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+   };
+   VkExternalImageFormatProperties external_props = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+   };
+   VkImageFormatProperties2 format_props = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+      .pNext = &external_props,
+   };
+
+   VkResult result =
+      pdevice->dispatch_table.GetPhysicalDeviceImageFormatProperties2(
+         pdevice->dispatch_handle, &format_info, &format_props);
+   const bool importable =
+      result == VK_SUCCESS &&
+      (external_props.externalMemoryProperties.externalMemoryFeatures &
+       VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
+
+   WLOG("AHardwareBuffer BGRA8 import %s: "
+        "GetPhysicalDeviceImageFormatProperties2 result=%d, features=0x%x",
+        importable ? "supported" : "unsupported", result,
+        external_props.externalMemoryProperties.externalMemoryFeatures);
+   return importable;
+}
+
+VkResult enumerate_physical_device(struct vk_instance *_instance)
+{
+   struct dxvm_instance *instance = (struct dxvm_instance *)_instance;
+   VkPhysicalDevice physical_devices[16];
+   uint32_t physical_device_count = 16;
+   VkResult result;
+
+   result = instance->dispatch_table.EnumeratePhysicalDevices(
+      instance->dispatch_handle, &physical_device_count, physical_devices);
+
+   if (result != VK_SUCCESS)
+      return result;
+
+   for (int i = 0; i < physical_device_count; i++) {
+      PFN_vkGetInstanceProcAddr get_instance_proc_addr;
+      struct dxvm_physical_device *pdevice;
+
+      pdevice = vk_zalloc(&_instance->alloc, sizeof(*pdevice), 8,
+                          VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
+      if (!pdevice)
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+      struct vk_physical_device_dispatch_table dispatch_table;
+      vk_physical_device_dispatch_table_from_entrypoints(
+         &dispatch_table, &dxvm_physical_device_entrypoints, true);
+      vk_physical_device_dispatch_table_from_entrypoints(
+         &dispatch_table, &wsi_physical_device_entrypoints, false);
+      vk_physical_device_dispatch_table_from_entrypoints(
+         &dispatch_table, &dxvm_physical_device_trampolines, false);
+
+      result = vk_physical_device_init(&pdevice->vk,
+                                       &instance->vk,
+                                       NULL, NULL, NULL,
+                                       &dispatch_table);
+      if (result != VK_SUCCESS) {
+         vk_free(&_instance->alloc, pdevice);
+         return result;
+      }
+
+      pdevice->instance = instance;
+      pdevice->dispatch_handle = physical_devices[i];
+      get_instance_proc_addr = instance->dispatch_table.GetInstanceProcAddr;
+
+      vk_physical_device_dispatch_table_load(&pdevice->dispatch_table,
+                                             get_instance_proc_addr,
+                                             instance->dispatch_handle);
+
+      dxvm_setup_device_extensions(pdevice);
+      dxvm_apply_device_extension_blacklist(pdevice);
+      dxvm_setup_device_features(pdevice);
+
+      struct vk_features *supported_features = &pdevice->vk.supported_features;
+      pdevice->base_supported_features = *supported_features;
+      const bool old_dxvk = dxvm_is_dxvk_1_10_3(pdevice);
+
+      supported_features->geometryShader = true;
+      supported_features->presentId = !CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1");
+      supported_features->multiViewport = true;
+      supported_features->depthClamp = true;
+      supported_features->depthBiasClamp = true;
+      supported_features->memoryMapPlaced = true;
+      supported_features->memoryUnmapReserve = true;
+      supported_features->textureCompressionBC = true;
+      supported_features->fillModeNonSolid = true;
+      supported_features->shaderClipDistance = true;
+      supported_features->shaderCullDistance = true;
+      supported_features->presentWait = supported_features->timelineSemaphore;
+      supported_features->swapchainMaintenance1 = !CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1");
+      supported_features->imageCompressionControlSwapchain = false;
+
+      // dxvk extension features support
+      supported_features->geometryStreams = true;
+      supported_features->transformFeedback = true;
+      supported_features->hostQueryReset = true;
+      supported_features->customBorderColors = true;
+      supported_features->customBorderColorWithoutFormat = true;
+      supported_features->dualSrcBlend = true; // Missing on G715 r38p1
+      supported_features->logicOp = !CHECK_FLAG("DXVM_NO_LOGICOP"); /* diag: match original wrapper */
+      supported_features->multiDrawIndirect = true; // Missing on G57 r32p1
+      if (!old_dxvk) {
+         supported_features->vertexPipelineStoresAndAtomics = true; // Missing on G57 r32p1
+         supported_features->maintenance5 = true;
+         supported_features->maintenance6 = true;
+         supported_features->depthClipEnable = true;
+         supported_features->robustBufferAccess2 = true;
+         supported_features->robustImageAccess2 =
+            supported_features->robustImageAccess2 || supported_features->robustBufferAccess;
+         supported_features->nullDescriptor = true;
+      }
+      // supported_features->variableMultisampleRate = true; // Missing on G57 r32p1
+
+      result = wsi_device_init(&pdevice->wsi_device,
+                               dxvm_physical_device_to_handle(pdevice),
+                               dxvm_wsi_proc_addr, &_instance->alloc, -1,
+                               NULL, &(struct wsi_device_options){});
+      if (result != VK_SUCCESS) {
+         vk_physical_device_finish(&pdevice->vk);
+         vk_free(&_instance->alloc, pdevice);
+         return result;
+      }
+      pdevice->vk.wsi_device = &pdevice->wsi_device;
+      pdevice->wsi_device.force_bgra8_unorm_first = true;
+      /* AHB is the native present path; never silently drop to SW when it is
+       * unavailable.  Forced AHB skips the probe and fails at swapchain
+       * creation with a Vulkan error if the driver cannot import it. */
+      pdevice->wsi_device.wants_ahardware_buffer =
+         instance->force_ahb || dxvm_ahb_importable(pdevice);
+
+      pdevice->driver_properties = (VkPhysicalDeviceDriverProperties) {
+         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+      };
+      pdevice->properties2 = (VkPhysicalDeviceProperties2) {
+         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+         .pNext = &pdevice->driver_properties,
+      };
+
+      WPDEVICE.GetPhysicalDeviceProperties2(
+         (VkPhysicalDevice) pdevice, &pdevice->properties2);
+      
+
+      /* Runtime driver detection.  The Mali blob and PanVK need different
+       * emulation paths (notably the BCn decoders and shader rewrites). */
+      const char *driver_name = pdevice->driver_properties.driverName;
+      if (driver_name && strstr(driver_name, "Mali"))
+         pdevice->driver = DXVM_DRIVER_MALI;
+      else if (driver_name && (strstr(driver_name, "PanVK") ||
+                               pdevice->driver_properties.driverID == VK_DRIVER_ID_MESA_PANVK))
+         pdevice->driver = DXVM_DRIVER_PANVK;
+      else
+         pdevice->driver = DXVM_DRIVER_OTHER;
+      WLOG("DXVM driver path: %s (id=%d)",
+           pdevice->driver == DXVM_DRIVER_MALI ? "Mali blob" :
+           pdevice->driver == DXVM_DRIVER_PANVK ? "PanVK" : "generic",
+           pdevice->driver_properties.driverID);
+
+      WPDEVICE.GetPhysicalDeviceMemoryProperties(
+         (VkPhysicalDevice) pdevice, &pdevice->memory_properties);
+      
+      WLOGD("GetPhysicalDeviceProperties2:");
+      LOG_STRUCT(VkPhysicalDeviceProperties2, &pdevice->properties2);
+      WLOGD("GetPhysicalDeviceMemoryProperties:");
+      LOG_STRUCT(VkPhysicalDeviceMemoryProperties, &pdevice->memory_properties);
+      
+      const char *app_name = instance->vk.app_info.app_name
+         ? instance->vk.app_info.app_name : "wrapper";
+
+      bool is_dxvk = (instance->vk.app_info.engine_name != NULL) && (strcmp(instance->vk.app_info.engine_name, "DXVK") == 0);
+      if (!is_dxvk) WLOGE("WARNING: this wrapper may not be compatible for non-dxvk game engines, use at your own risks");
+
+#define DXVK(a, b, c) (a * 0x400000 + b * 0x1000 + c);
+      bool is_dxvk_2_plus = is_dxvk && instance->vk.app_info.engine_version >= DXVK(2, 0, 0);
+      bool is_dxvk_1_10_3 = is_dxvk && instance->vk.app_info.engine_version == DXVK(1, 10, 3);
+
+      WLOGD("AppInfo: app_name = %s, engine_name = %s, engine_version = %x",
+         instance->vk.app_info.app_name ? instance->vk.app_info.app_name : "(unknown)",
+         instance->vk.app_info.engine_name ? instance->vk.app_info.engine_name : "(unknown)",
+         instance->vk.app_info.engine_version);
+      WLOGD("DriverInfo: driver_id = %d, driver_name = %s, driver_info = %s",
+         pdevice->driver_properties.driverID,
+         pdevice->driver_properties.driverName,
+         pdevice->driver_properties.driverInfo);
+
+      if (pdevice->driver_properties.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY &&
+          pdevice->properties2.properties.driverVersion > VK_MAKE_VERSION(512, 744, 0) &&
+          strstr(app_name, "clvk")) {
+         /* HACK: Fixed clvk not working on qualcomm proprietary driver. */
+         supported_features->globalPriorityQuery = false;
+      }
+
+      if (pdevice->driver_properties.driverID == VK_DRIVER_ID_ARM_PROPRIETARY
+            && pdevice->vk.supported_extensions.EXT_extended_dynamic_state
+            && !is_dxvk_2_plus) {
+         WLOG("Disabling VK_EXT_extended_dynamic_state on Mali proprietary drivers");
+         pdevice->vk.supported_extensions.EXT_extended_dynamic_state = false;
+         pdevice->vk.supported_extensions.EXT_extended_dynamic_state2 = false;
+         pdevice->vk.supported_extensions.EXT_extended_dynamic_state3 = false;
+      }
+
+      if (pdevice->driver_properties.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) {
+         WLOG("Disabling VK_KHR_shader_float_controls on Qualcom proprietary drivers");
+         pdevice->vk.supported_extensions.KHR_shader_float_controls = false;
+      }
+
+      pdevice->dma_heap_fd = open("/dev/dma_heap/system", O_RDONLY);
+      if (pdevice->dma_heap_fd < 0)
+         pdevice->dma_heap_fd = open("/dev/ion", O_RDONLY);
+
+      // Check for BC1 and BC4 support on Xclipse devices
+      WPDEVICE.GetPhysicalDeviceFormatProperties((VkPhysicalDevice) pdevice, VK_FORMAT_BC1_RGB_UNORM_BLOCK, &pdevice->bc1_format_properties);
+      WLOGD("bc1 support:");
+      LOG_STRUCT(VkFormatProperties, &pdevice->bc1_format_properties);
+      WPDEVICE.GetPhysicalDeviceFormatProperties((VkPhysicalDevice) pdevice, VK_FORMAT_BC4_UNORM_BLOCK, &pdevice->bc4_format_properties);
+      WLOGD("bc4 support:");
+      LOG_STRUCT(VkFormatProperties, &pdevice->bc4_format_properties);
+
+      pdevice->needs_bc1_emulation = !pdevice->base_supported_features.textureCompressionBC && !has_bc1_support(pdevice);
+      pdevice->needs_bc4_emulation = !pdevice->base_supported_features.textureCompressionBC && !has_bc4_support(pdevice);
+
+      if (CHECK_FLAG("FORCE_BCN_EMULATION")) {
+         if (pdevice->base_supported_features.textureCompressionBC) {
+            WLOG("Forcing BCn emulation (disable by setting FORCE_BCN_EMULATION=0)");
+            pdevice->base_supported_features.textureCompressionBC = false;
+         }
+         pdevice->needs_bc1_emulation = true;
+         pdevice->needs_bc4_emulation = true;
+      }
+
+      if (CHECK_FLAG("NO_BCN_EMULATION")) {
+         WLOG("Disabling BCn emulation (disable by setting NO_BCN_EMULATION=0)");
+         pdevice->needs_bc1_emulation = false;
+         pdevice->needs_bc4_emulation = false;
+      }
+
+      if (CHECK_FLAG("NO_BC123_EMULATION")) {
+         WLOG("Disabling BC123 emulation (disable by setting NO_BC123_EMULATION=0)");
+         pdevice->needs_bc1_emulation = false;
+      }
+
+      list_addtail(&pdevice->vk.link, &_instance->physical_devices.list);
+   }
+
+   return VK_SUCCESS;
+}
+
+void destroy_physical_device(struct vk_physical_device *pdevice) {
+   VK_FROM_HANDLE(dxvm_physical_device, wpdevice,
+                  vk_physical_device_to_handle(pdevice));
+   if (wpdevice->dma_heap_fd != -1)
+      close(wpdevice->dma_heap_fd);
+   wsi_device_finish(pdevice->wsi_device, &pdevice->instance->alloc);
+   vk_physical_device_finish(pdevice);
+   vk_free(&pdevice->instance->alloc, pdevice);
+}
+
+DXVM_EnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevice,
+                                           const char* pLayerName,
+                                           uint32_t* pPropertyCount,
+                                           VkExtensionProperties* pProperties)
+{
+   if (pLayerName != NULL)
+      return VK_ERROR_LAYER_NOT_PRESENT;
+
+   /* Same rationale as the instance override: Mesa's shared helper applies
+    * vk_android_allowed_device_extensions under ANDROID_STRICT. DXVM is a
+    * Wine/WineVulkan wrapper and must expose every extension it emulates --
+    * notably VK_EXT_depth_clip_enable, which DXVK 3.x requires before it will
+    * accept the adapter. */
+   VK_FROM_HANDLE(vk_physical_device, pdevice, physicalDevice);
+   VK_OUTARRAY_MAKE_TYPED(VkExtensionProperties, out, pProperties, pPropertyCount);
+
+   for (int i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++) {
+      if (!pdevice->supported_extensions.extensions[i])
+         continue;
+
+      vk_outarray_append_typed(VkExtensionProperties, &out, prop) {
+         *prop = vk_device_extensions[i];
+      }
+   }
+
+   return vk_outarray_status(&out);
+}
+
+/* vk_common_GetPhysicalDeviceFeatures*() query the underlying ICD directly,
+ * so the flags spoofed in pdevice->vk.supported_features would otherwise never
+ * reach the app (this is why Zink still sees fillModeNonSolid=false).  Force
+ * the core features DXVM advertises on top of the raw driver answer. */
+static void
+dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
+                         VkPhysicalDeviceFeatures *features)
+{
+   const struct vk_features *supported = &pdevice->vk.supported_features;
+#define DXVM_SPOOF_CORE(name) \
+   if (supported->name) features->name = VK_TRUE
+   DXVM_SPOOF_CORE(geometryShader);
+   if (!CHECK_FLAG("DXVM_NO_LOGICOP")) DXVM_SPOOF_CORE(logicOp);
+   DXVM_SPOOF_CORE(fillModeNonSolid);
+   DXVM_SPOOF_CORE(multiViewport);
+   DXVM_SPOOF_CORE(depthClamp);
+   DXVM_SPOOF_CORE(depthBiasClamp);
+   DXVM_SPOOF_CORE(dualSrcBlend);
+   DXVM_SPOOF_CORE(vertexPipelineStoresAndAtomics);
+   DXVM_SPOOF_CORE(multiDrawIndirect);
+   DXVM_SPOOF_CORE(textureCompressionBC);
+   DXVM_SPOOF_CORE(shaderClipDistance);
+   DXVM_SPOOF_CORE(shaderCullDistance);
+#undef DXVM_SPOOF_CORE
+}
+
+DXVM_GetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
+                                  VkPhysicalDeviceFeatures* pFeatures)
+{
+   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+   vk_common_GetPhysicalDeviceFeatures(physicalDevice, pFeatures);
+   dxvm_spoof_core_features(pdevice, pFeatures);
+}
+
+DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
+                                   VkPhysicalDeviceFeatures2* pFeatures) {
+   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+   vk_common_GetPhysicalDeviceFeatures2(physicalDevice, pFeatures);
+   dxvm_spoof_core_features(pdevice, &pFeatures->features);
+   const bool old_dxvk = dxvm_is_dxvk_1_10_3(pdevice);
+   // Fake select dxvk 1.10.3 mandatory features
+   vk_foreach_struct(_stype, pnext, pFeatures->pNext) {
+      switch (((const VkBaseInStructure *) pnext)->sType) {
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT:
+         {
+            VkPhysicalDeviceTransformFeedbackFeaturesEXT *extTransformFeedback =
+                (VkPhysicalDeviceTransformFeedbackFeaturesEXT*) pnext;
+            extTransformFeedback->transformFeedback = true;
+            extTransformFeedback->geometryStreams = true;
+            break;
+         }
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT:
+         {
+            VkPhysicalDeviceCustomBorderColorFeaturesEXT *extCustomBorderColor =
+                (VkPhysicalDeviceCustomBorderColorFeaturesEXT*) pnext;
+            extCustomBorderColor->customBorderColors = VK_TRUE;
+            extCustomBorderColor->customBorderColorWithoutFormat = VK_TRUE;
+            break;
+         }
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT:
+         {
+            VkPhysicalDeviceHostQueryResetFeaturesEXT *extHostQueryReset =
+                (VkPhysicalDeviceHostQueryResetFeaturesEXT*) pnext;
+            extHostQueryReset->hostQueryReset = VK_TRUE;
+            break;
+         }
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT:
+         {
+            if (!old_dxvk && !CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
+               VkPhysicalDeviceDepthClipEnableFeaturesEXT *features =
+                  (VkPhysicalDeviceDepthClipEnableFeaturesEXT *) pnext;
+               features->depthClipEnable = VK_TRUE;
+            }
+            break;
+         }
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT:
+         {
+            if (!old_dxvk) {
+               VkPhysicalDeviceRobustness2FeaturesEXT *features =
+                  (VkPhysicalDeviceRobustness2FeaturesEXT *) pnext;
+               features->robustBufferAccess2 = VK_TRUE;
+               features->robustImageAccess2 = VK_TRUE;
+               features->nullDescriptor = VK_TRUE;
+            }
+            break;
+         }
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR:
+         {
+            VkPhysicalDeviceMaintenance5FeaturesKHR *features =
+               (VkPhysicalDeviceMaintenance5FeaturesKHR *) pnext;
+            features->maintenance5 = !CHECK_FLAG("DXVM_NO_MAINTENANCE5");
+            break;
+         }
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES_KHR:
+         {
+            VkPhysicalDeviceMaintenance6FeaturesKHR *features =
+               (VkPhysicalDeviceMaintenance6FeaturesKHR *) pnext;
+            features->maintenance6 = !CHECK_FLAG("DXVM_NO_MAINTENANCE5") &&
+                                     !CHECK_FLAG("DXVM_NO_MAINTENANCE6");
+            break;
+         }
+         default:
+            break;
+      }
+   }
+}
+
+DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
+                                     VkPhysicalDeviceProperties2* pProperties)
+{
+   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+   pdevice->dispatch_table.GetPhysicalDeviceProperties2(
+      pdevice->dispatch_handle, pProperties);
+
+   /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
+    * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
+   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
+   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s)", prefix,
+            pProperties->properties.deviceName);
+   memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
+
+   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at command
+    * time and approximates dual-source blending, so advertise the values the
+    * app needs to get past device creation. */
+   if (pProperties->properties.limits.maxViewports < 16)
+      pProperties->properties.limits.maxViewports = 16;
+   if (pProperties->properties.limits.maxFragmentDualSrcAttachments < 1)
+      pProperties->properties.limits.maxFragmentDualSrcAttachments = 1;
+
+   vk_foreach_struct(_stype, prop, pProperties->pNext) {
+      switch (((const VkBaseInStructure *) prop)->sType) {
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_PROPERTIES_EXT:
+      {
+         VkPhysicalDeviceMapMemoryPlacedPropertiesEXT *placed_prop =
+               (VkPhysicalDeviceMapMemoryPlacedPropertiesEXT *)prop;
+         uint64_t os_page_size;
+         os_get_page_size(&os_page_size);
+         placed_prop->minPlacedMemoryMapAlignment = os_page_size;
+         break;
+      }
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES_EXT:
+      {
+      	 VkPhysicalDeviceTexelBufferAlignmentPropertiesEXT *texel_prop =
+      	      (VkPhysicalDeviceTexelBufferAlignmentPropertiesEXT *)prop;
+      	 texel_prop->storageTexelBufferOffsetAlignmentBytes = 1;
+      	 texel_prop->uniformTexelBufferOffsetAlignmentBytes = 1;
+      	 break;
+      }
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_KHR:
+      {
+         VkPhysicalDeviceFloatControlsPropertiesKHR *float_prop =
+              (VkPhysicalDeviceFloatControlsPropertiesKHR *)prop;
+         float_prop->denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+         float_prop->roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;     
+         float_prop->shaderDenormFlushToZeroFloat16 = false;
+         float_prop->shaderDenormFlushToZeroFloat32 = false;
+         float_prop->shaderRoundingModeRTEFloat16 = false;
+         float_prop->shaderRoundingModeRTEFloat32 = false;
+         float_prop->shaderSignedZeroInfNanPreserveFloat16 = false;
+         float_prop->shaderSignedZeroInfNanPreserveFloat32 = false;
+         break;
+      }
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT:
+      {
+         VkPhysicalDeviceTransformFeedbackPropertiesEXT *feedback_prop = 
+              (VkPhysicalDeviceTransformFeedbackPropertiesEXT *)prop;
+         feedback_prop->maxTransformFeedbackStreams = 4;
+         feedback_prop->maxTransformFeedbackBuffers = 4;
+         feedback_prop->maxTransformFeedbackBufferSize = 0xffffffff;
+         feedback_prop->maxTransformFeedbackStreamDataSize = 512;
+         feedback_prop->maxTransformFeedbackBufferDataSize = 512;
+         feedback_prop->maxTransformFeedbackBufferDataStride = 512;
+         feedback_prop->transformFeedbackQueries = true;
+         feedback_prop->transformFeedbackStreamsLinesTriangles = true;
+         feedback_prop->transformFeedbackRasterizationStreamSelect = false;
+         feedback_prop->transformFeedbackDraw = true;
+         break;
+      }
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES:
+      {
+         VkPhysicalDeviceVulkan11Properties *vk11_prop =
+              (VkPhysicalDeviceVulkan11Properties *)prop;
+         vk11_prop->subgroupSupportedOperations = 0;
+         vk11_prop->subgroupSupportedStages = 0;
+         break;
+      }
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES:
+      {
+         VkPhysicalDeviceVulkan12Properties *vk12_prop =
+              (VkPhysicalDeviceVulkan12Properties *)prop;
+         vk12_prop->denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+         vk12_prop->roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
+         vk12_prop->shaderDenormFlushToZeroFloat16 = false;
+         vk12_prop->shaderDenormFlushToZeroFloat32 = false;
+         vk12_prop->shaderRoundingModeRTEFloat16 = false;
+         vk12_prop->shaderRoundingModeRTEFloat32 = false;
+         vk12_prop->shaderSignedZeroInfNanPreserveFloat16 = false;
+         vk12_prop->shaderSignedZeroInfNanPreserveFloat32 = false;
+         break;
+      }
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES:
+      {
+         VkPhysicalDeviceVulkan13Properties *vk13_prop =
+              (VkPhysicalDeviceVulkan13Properties *)prop;
+         vk13_prop->storageTexelBufferOffsetAlignmentBytes = 1;
+         vk13_prop->uniformTexelBufferOffsetAlignmentBytes = 1;
+         break;
+      }
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES:
+      {
+         VkPhysicalDeviceSubgroupProperties *subgroup_prop =
+              (VkPhysicalDeviceSubgroupProperties *)prop;
+         subgroup_prop->supportedOperations = 0;
+         subgroup_prop->supportedStages = 0;
+         break;
+      }
+      default:
+         break;
+      }
+   }
+}
+
+DXVM_GetPhysicalDeviceImageFormatProperties(VkPhysicalDevice physicalDevice,
+	                                           VkFormat format,
+	                                           VkImageType type,
+	                                           VkImageTiling tiling,
+	                                           VkImageUsageFlags usage,
+	                                           VkImageCreateFlags flags,
+	                                           VkImageFormatProperties *pImageFormatProperties)
+{
+   VkResult result;
+   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+
+   result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties(
+      physicalDevice, format, type, tiling, usage, flags, pImageFormatProperties);
+       
+   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(format)) {
+      if (dxvm_bcn_astc_enabled()) {
+         /* BCn -> ASTC emulation: try querying with ASTC target format */
+         VkFormat astc_format = dxvm_bcn_to_astc_format(format);
+         if (astc_format != VK_FORMAT_UNDEFINED) {
+            result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties(
+               physicalDevice, astc_format, type, tiling, usage, flags, pImageFormatProperties);
+            if (result == VK_SUCCESS) {
+               return VK_SUCCESS;
+            }
+         }
+         /* Fallback to legacy synthetic properties */
+      }
+      /* Legacy BCn emulation path */
+      if (type & VK_IMAGE_TYPE_1D) {
+         pImageFormatProperties->maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension1D;
+         pImageFormatProperties->maxExtent.height = 1;
+         pImageFormatProperties->maxExtent.depth = 1;
+      }
+      if (type & VK_IMAGE_TYPE_2D) {
+         if (flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) {
+            pImageFormatProperties->maxExtent.width = pdevice->properties2.properties.limits.maxImageDimensionCube;
+            pImageFormatProperties->maxExtent.height = pdevice->properties2.properties.limits.maxImageDimensionCube;
+         }
+         else {
+            pImageFormatProperties->maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension2D;
+            pImageFormatProperties->maxExtent.height = pdevice->properties2.properties.limits.maxImageDimension2D;
+         }
+         pImageFormatProperties->maxExtent.depth = 1;
+      }
+      if (type & VK_IMAGE_TYPE_3D) {
+         pImageFormatProperties->maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension3D;
+         pImageFormatProperties->maxExtent.height = pdevice->properties2.properties.limits.maxImageDimension3D;
+         pImageFormatProperties->maxExtent.depth = pdevice->properties2.properties.limits.maxImageDimension3D;
+      }
+      if (tiling & VK_IMAGE_TILING_LINEAR ||
+             tiling & VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT ||
+             flags & VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT)
+             pImageFormatProperties->maxMipLevels = 1;
+      else 
+         pImageFormatProperties->maxMipLevels = log2(
+            pImageFormatProperties->maxExtent.width > pImageFormatProperties->maxExtent.height ? pImageFormatProperties->maxExtent.width :  pImageFormatProperties->maxExtent.height 	
+         );
+     
+      if (tiling & VK_IMAGE_TILING_LINEAR ||
+            ((tiling & VK_IMAGE_TILING_OPTIMAL) && type & VK_IMAGE_TYPE_3D))
+         pImageFormatProperties->maxArrayLayers = 1;
+      else
+         pImageFormatProperties->maxArrayLayers = pdevice->properties2.properties.limits.maxImageArrayLayers;
+      // We do not handle any case here for now
+      pImageFormatProperties->sampleCounts = VK_SAMPLE_COUNT_1_BIT;      
+      pImageFormatProperties->maxResourceSize = 562949953421312;
+      return VK_SUCCESS;
+   }
+
+   return result;   
+}
+
+DXVM_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
+	                                           const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
+	                                           VkImageFormatProperties2* pImageFormatProperties)
+{
+   VkResult result;
+   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+   result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties2(
+         physicalDevice, pImageFormatInfo, pImageFormatProperties);
+   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(pImageFormatInfo->format)) {
+      if (dxvm_bcn_astc_enabled()) {
+         /* BCn -> ASTC emulation: try querying with ASTC target format */
+         VkFormat astc_format = dxvm_bcn_to_astc_format(pImageFormatInfo->format);
+         if (astc_format != VK_FORMAT_UNDEFINED) {
+            VkPhysicalDeviceImageFormatInfo2 astc_info = *pImageFormatInfo;
+            astc_info.format = astc_format;
+            result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties2(
+               physicalDevice, &astc_info, pImageFormatProperties);
+            if (result == VK_SUCCESS) {
+               return VK_SUCCESS;
+            }
+         }
+         /* Fallback to legacy synthetic properties */
+      }
+      /* Legacy BCn emulation path */
+      if (pImageFormatInfo->type & VK_IMAGE_TYPE_1D) {
+         pImageFormatProperties->imageFormatProperties.maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension1D;
+         pImageFormatProperties->imageFormatProperties.maxExtent.height = 1;
+         pImageFormatProperties->imageFormatProperties.maxExtent.depth = 1;
+      }
+      if (pImageFormatInfo->type & VK_IMAGE_TYPE_2D) {
+         if (pImageFormatInfo->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) {
+            pImageFormatProperties->imageFormatProperties.maxExtent.width = pdevice->properties2.properties.limits.maxImageDimensionCube;
+            pImageFormatProperties->imageFormatProperties.maxExtent.height = pdevice->properties2.properties.limits.maxImageDimensionCube;
+         }
+         else {
+            pImageFormatProperties->imageFormatProperties.maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension2D;
+            pImageFormatProperties->imageFormatProperties.maxExtent.height = pdevice->properties2.properties.limits.maxImageDimension2D;
+         }
+         pImageFormatProperties->imageFormatProperties.maxExtent.depth = 1;
+      }
+      if (pImageFormatInfo->type & VK_IMAGE_TYPE_3D) {
+         pImageFormatProperties->imageFormatProperties.maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension3D;
+         pImageFormatProperties->imageFormatProperties.maxExtent.height = pdevice->properties2.properties.limits.maxImageDimension3D;
+         pImageFormatProperties->imageFormatProperties.maxExtent.depth = pdevice->properties2.properties.limits.maxImageDimension3D;
+      }
+      // We do not handle the case where vkPhysicalDeviceImageFormatInfo pNext has
+      // a handleType which does not require mipMaps
+      if (pImageFormatInfo->tiling & VK_IMAGE_TILING_LINEAR ||
+             pImageFormatInfo->tiling & VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT ||
+             pImageFormatInfo->flags & VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT)
+             pImageFormatProperties->imageFormatProperties.maxMipLevels = 1;
+      else 
+         pImageFormatProperties->imageFormatProperties.maxMipLevels = log2(
+            pImageFormatProperties->imageFormatProperties.maxExtent.width > pImageFormatProperties->imageFormatProperties.maxExtent.height ? pImageFormatProperties->imageFormatProperties.maxExtent.width :  pImageFormatProperties->imageFormatProperties.maxExtent.height 	
+         );
+     
+      if (pImageFormatInfo->tiling & VK_IMAGE_TILING_LINEAR ||
+            ((pImageFormatInfo->tiling & VK_IMAGE_TILING_OPTIMAL) && pImageFormatInfo->type & VK_IMAGE_TYPE_3D))
+         pImageFormatProperties->imageFormatProperties.maxArrayLayers = 1;
+      else
+         pImageFormatProperties->imageFormatProperties.maxArrayLayers = pdevice->properties2.properties.limits.maxImageArrayLayers;
+      // We do not handle any case here for now
+      pImageFormatProperties->imageFormatProperties.sampleCounts = VK_SAMPLE_COUNT_1_BIT;      
+      pImageFormatProperties->imageFormatProperties.maxResourceSize = 562949953421312;
+      return VK_SUCCESS;
+   }
+
+   // Unset the external memory bit
+   // GetPhysicalDeviceImageFormatProperties2 (id=3280)
+   //    in: physicalDevice: VkPhysicalDevice (handle) = 0xb400007940754010 (id=3280)
+   //    in: pImageFormatInfo: VkPhysicalDeviceImageFormatInfo2* (id=3280)
+   //       .format: VkFormat = 0x2c
+   //       .type: VkImageType = 0x1
+   //       .tiling: VkImageTiling = 0x0
+   //       .usage: VkImageUsageFlags = 0x7
+   //       .flags: VkImageCreateFlags = 0x8
+   //       .pNext(VkPhysicalDeviceExternalImageFormatInfo)
+   //          .handleType: VkExternalMemoryHandleTypeFlagBits = 0x1
+   //    out: result: VkResult = 0 (id=3280)
+   //    out: pImageFormatProperties: VkImageFormatProperties2* (id=3280)
+   //       .imageFormatProperties: VkImageFormatProperties
+   //          .maxExtent: VkExtent3D
+   //          .width: uint32_t = 0x4000
+   //          .height: uint32_t = 0x4000
+   //          .depth: uint32_t = 0x1
+   //          .maxMipLevels: uint32_t = 0xf
+   //          .maxArrayLayers: uint32_t = 0x800
+   //          .sampleCounts: VkSampleCountFlags = 0x7
+   //          .maxResourceSize: VkDeviceSize = 0xffffffff
+   //       .pNext(VkExternalImageFormatProperties)
+   //          .externalMemoryProperties: VkExternalMemoryProperties
+   //          .externalMemoryFeatures: VkExternalMemoryFeatureFlags = 0x7
+   //          .exportFromImportedHandleTypes: VkExternalMemoryHandleTypeFlags = 0x201
+   //          .compatibleHandleTypes: VkExternalMemoryHandleTypeFlags = 0x201
+   if (CHECK_FLAG("DISABLE_EXTERNAL_FD")) {
+      vk_foreach_struct(_stype, pnext, pImageFormatProperties->pNext) {
+         if (((const VkBaseInStructure *) pnext)->sType == VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES) {
+            WLOGD("Unsetting VkExternalImageFormatProperties::externalMemoryFeatures");
+            VkExternalImageFormatProperties* obj = (VkExternalImageFormatProperties*) pnext;
+            obj->externalMemoryProperties.externalMemoryFeatures = 0;
+         }
+      }
+   }
+
+   return result;
+}
+
+DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
+                                            VkFormat format,
+                                            VkFormatProperties* pFormatProperties)
+{
+   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+   struct vk_features *supported_features = &pdevice->base_supported_features;
+
+   VkFormat targetFormat = format;
+   if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
+      if (dxvm_bcn_astc_enabled()) {
+         /* BCn -> ASTC emulation: query real ASTC format properties */
+         targetFormat = dxvm_bcn_to_astc_format(format);
+         if (targetFormat != VK_FORMAT_UNDEFINED) {
+            PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, targetFormat, pFormatProperties));
+            /* Do NOT synthesize STORAGE_IMAGE_BIT, BLIT_SRC, STORAGE_TEXEL_BUFFER_BIT, VERTEX_BUFFER_BIT */
+            return;
+         }
+         /* Fallback to legacy if no ASTC mapping */
+      }
+      /* Legacy BCn emulation path */
+      targetFormat = unwrap_vk_format_physical_device(pdevice, format);
+      PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, targetFormat, pFormatProperties));
+      pFormatProperties->optimalTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+      pFormatProperties->linearTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+      pFormatProperties->bufferFeatures |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
+
+   } else {
+      // If the underlying device support BCn or if this is not a BCn texture,
+      // just pass through
+      PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, format, pFormatProperties));
+      return;
+   }
+}
+
