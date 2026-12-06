@@ -1,92 +1,118 @@
 # DXVM
 
-**English** | [Bahasa Indonesia](README.id.md)
+**DirectX to Vulkan for Mali.** A Vulkan-on-Vulkan ICD that lets DXVK run on Mali GPUs, built for Winlator and Bannerlator.
 
-DXVM (DirectX to Vulkan for Mali) is a Vulkan-on-Vulkan ICD for Winlator / Bannerlator.
-It wraps the real Mali/PanVK driver and presents through Mesa's native
-X11/AHardwareBuffer WSI, so D3D8–D3D11 run at full speed without a software
-fallback.
+[![Release](https://img.shields.io/github/v/release/danzfadlullah/DXVM?label=release)](https://github.com/danzfadlullah/DXVM/releases)
+[![License](https://img.shields.io/github/license/danzfadlullah/DXVM?label=license)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Android%20arm64-555)](docs/device-probe.txt)
+[![DXVK](https://img.shields.io/badge/DXVK-3.1.1-478AD6)](https://github.com/doitsujin/dxvk)
 
-The module lives in Mesa as `src/vulkan/dxvm/`. DXVM is not a Vulkan layer:
-the loader sees it as the ICD and DXVM forwards work to the real driver.
+**English** · [Bahasa Indonesia](README.id.md) · [中文](README.zh.md) · [العربية](README.ar.md) · [Русский](README.ru.md)
+
+[What it is](#what-it-is) · [Status](#status) · [Install](#quick-start) · [Supported](#supported) · [Covers](#what-it-covers) · [Limitations](#known-limitations)
+
+## What it is
+
+DXVM sits between DXVK and the real Mali driver. It covers the Vulkan features Mali does not expose, such as block-compressed textures, clip and cull distance, dual-source blend, and multi-viewport, then forwards the rest to the driver. It presents through Mesa's X11/AHardwareBuffer WSI, so D3D8 to D3D11 render at native speed without a software fallback.
+
+DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards work to the real driver.
+
+```mermaid
+flowchart LR
+    Game["Windows game<br/>D3D8 / 9 / 10 / 11"] --> DXVK["DXVK 3.x"]
+    DXVK -->|Vulkan calls| DXVM["DXVM ICD"]
+    DXVM -->|emulate gaps, forward the rest| Mali["Mali driver<br/>libvulkan.mali.so"]
+    DXVM --> WSI["Mesa WSI<br/>X11 / AHardwareBuffer"]
+    WSI --> Surface["Bannerlator / Winlator surface"]
+```
 
 ## Status
 
 **v0.4.14** is the current release (DXVK 2.x/3.x support line).
 
-Highlights since v0.3.4:
+- **DXVK 3.1.1 runs on Mali.** D3D11 and D3D9 titles start, render, and present. Validated with BCnBench x64 (DX11 and DX9) and Need for Speed Most Wanted Black Edition (D3D9).
+- **BCn capability is reported through `vkGetPhysicalDeviceFormatProperties2`**, which is where DXVK 2.x/3.x queries block-compressed support.
+- **sRGB BCn views are preserved.** D3D9 enables sRGB with a sampler state on a UNORM resource. The ASTC rewrite now keeps the UNORM and sRGB view formats and translates the requested view, restoring the sRGB decode.
+- **`VK_KHR_present_wait` is off by default** because the Mali blob faults in `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` to re-enable it.
+- **`vkCmdPipelineBarrier2` stencil-aspect fixup**, plus wider maintenance5/6 forwarding needed by DXVK 2.x/3.x.
+- The validated DXVK 1.10.3 path still works.
 
-- **DXVK 3.1.1 now runs on Mali**: D3D11 and D3D9 titles start, render and
-  present at full speed. Validated with BCnBench x64 (DX11 and DX9) and
-  Need for Speed Most Wanted Black Edition (D3D9).
-- **BCn capability is reported through `vkGetPhysicalDeviceFormatProperties2`**,
-  which is where DXVK 2.x/3.x queries block-compressed support. Translating only
-  the v1 query made every BC format look unsupported to DXVK 3.x.
-- **sRGB BCn views are preserved**: D3D9 turns sRGB on with a sampler state on a
-  UNORM resource, so DXVK creates an sRGB view over a UNORM BCn image. The ASTC
-  rewrite now keeps both the UNORM and sRGB ASTC formats in the image view-format
-  list and translates the requested view format, restoring the sRGB decode.
-- **`VK_KHR_present_wait` is disabled by default**: the Mali blob faults in
-  `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` to re-enable it.
-- **`vkCmdPipelineBarrier2` stencil-aspect fixup** plus wider maintenance5/6
-  forwarding (bind/index buffer 2, copy-buffer-to-image 2) needed by DXVK 2.x/3.x.
-- The validated DXVK 1.10.3 path keeps working.
-- BCn → ASTC transcoding stays the default (BC1–BC7 → ASTC 4×4, BC6H →
-  `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`), with multi-slice / array / 3D images and
-  padded pitches supported.
+Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2)`.
 
-Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`),
-driver `v1.r44p1-01eac0…`, Vulkan 1.3.247 via WineVulkan, with DXVK 3.1.1 and
-DXVK 1.10.3. DXVK/HUDs see the device as `DXVM(Mali-G615 MC2)`.
+## Quick start
 
-Known limitations: BC4/BC5 (ATI1/ATI2) verification on **D3D9** still reports a
-mismatch. The BCn→ASTC transcode itself is verified correct; the difference is in
-the D3D9 sampling/readback path. D3D12 needs vkd3d-proton, not DXVK.
+1. Download `dxvm-v0.4.14.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
+2. Import it in the in-app Wrapper Manager, or extract `usr/` into the container imagefs root.
+3. Select **DXVM** as the Vulkan wrapper for the container or game.
 
-## Install
+<details>
+<summary>Package contents</summary>
 
-1. Download `dxvm-v0.4.14.tzst` from
-   [Releases](https://github.com/danzfadlullah/DXVM/releases).
-2. Import it in the in-app Wrapper Manager, or extract `usr/` into the
-   container imagefs root.
-3. Select **DXVM** as the Vulkan wrapper for the container/game.
-
-Package contents:
-
-```
+```text
 usr/lib/libvulkan_wrapper.so
 usr/lib/libdxvm_wsi_layer.so        # inert; no layer env vars needed
 usr/lib/libadrenotools.so
 usr/lib/lib{file_redirect_hook,hook_impl,main_hook,gsl_alloc_hook}.so
 usr/lib/libc++_shared.so
 usr/share/vulkan/icd.d/wrapper_icd.aarch64.json
+usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 ```
 
-## Environment variables
+</details>
 
-Native AHardwareBuffer WSI is **on by default**; no `DXVM_WSI_AHB` entry is
-required.
+## Supported
+
+| DXVK | D3D9 | D3D11 | D3D12 |
+|---|---|---|---|
+| 3.1.1 | validated | validated | needs vkd3d-proton |
+| 1.10.3 | validated | validated | not supported |
+
+DXVK 3.1.1 is validated with BCnBench x64 and NFS Most Wanted. DXVK 1.10.3 stays on its validated path.
+
+## What it covers
+
+| Area | Strategy |
+|---|---|
+| BC1 to BC7 | BCn to ASTC transcode at 4x4 via the basisu path; the legacy compute-shader path is opt-in with `DXVM_BCN_LEGACY=1` |
+| BCn capability query | `vkGetPhysicalDeviceFormatProperties2` translated from BCn to ASTC, so DXVK 2.x/3.x sees support |
+| sRGB BCn views | ASTC sRGB view over a UNORM image kept as a compatible view format |
+| `dualSrcBlend` | Rewritten to single-source factors with deep-copied state |
+| `fillModeNonSolid` | Line and point modes map to fill |
+| `multiViewport` | Clamped at command time |
+| `shaderClipDistance` / `shaderCullDistance` | Advertised to DXVK 1.10.3 (required) and lowered with patched SPIRV-Tools |
+| `VK_EXT_robustness2` | Core robustness plus dummy-resource substitution |
+| `VK_KHR_load_store_op_none` | `NONE` translated to `DONT_CARE` |
+| `VK_KHR_maintenance5/6` | Forwarded to core equivalents |
+| `VK_KHR_present_wait` | Disabled by default; the Mali blob faults in `vkWaitForPresentKHR` |
+| AHB swapchain | XSync fences, PID-namespaced fence IDs, no extra SCM_RIGHTS fd |
+| Depth clip | Emulated for DXVK 3.x only; hidden from DXVK 1.10.3 to match the original wrapper |
+
+Never hide clip/cull features from DXVK 1.10.3: it rejects FL 11_0, 10_1, and 10_0 when they are false. Lowering, not removal, is the fix for Mali.
+
+See the [gap matrix](docs/gap-matrix.md) and the [device probe](docs/device-probe.txt).
+
+<details>
+<summary>Environment variables</summary>
+
+Native AHardwareBuffer WSI is on by default; no `DXVM_WSI_AHB` entry is required.
 
 | Variable | Meaning |
 |---|---|
-| `DXVM_WSI_AHB` | `1` (default) forces native AHB WSI; `0` opts into Mesa software WSI |
-| `DXVM_BCN_LEGACY` | `1` uses the legacy compute-shader BCn path instead of ASTC transcode |
-| `DXVM_BCN_ASTC_DIAG` | `1` prints `[BCN-ASTC] … transcode=ok\|fail` markers |
-| `DXVM_BCN_ARTIFACTS` | `1` dumps transcode artifacts (debug) |
-| `ADRENOTOOLS_DRIVER_PATH` | Directory/file of the real Vulkan driver |
+| `DXVM_WSI_AHB` | `1` (default) forces native AHB WSI; `0` uses Mesa software WSI |
+| `DXVM_BCN_LEGACY` | `1` uses the legacy compute-shader BCn path instead of the ASTC transcode |
+| `DXVM_BCN_ASTC_DIAG` | `1` prints `[BCN-ASTC]` transcode markers |
+| `DXVM_BCN_ARTIFACTS` | `1` dumps transcode artifacts |
+| `ADRENOTOOLS_DRIVER_PATH` | Directory or file of the real Vulkan driver |
 | `ADRENOTOOLS_DRIVER_NAME` | Driver filename inside that directory |
-| `ADRENOTOOLS_HOOKS_PATH` | Directory with adrenotools hook libraries |
-| `USE_VVL` | Enable intercepted Vulkan Validation Layers path |
+| `ADRENOTOOLS_HOOKS_PATH` | Directory with the adrenotools hook libraries |
+| `USE_VVL` | Enable the intercepted Vulkan Validation Layers path |
 | `DXVM_LOG_LEVEL` / `DXVM_CMD_LOG_LEVEL` | Debug logging only; unset for maximum FPS |
-| `DXVK_LOG_LEVEL` / `DXVK_HUD` | Debug/HUD only; unset for maximum FPS |
+| `DXVK_LOG_LEVEL` / `DXVK_HUD` | Debug and HUD only; unset for maximum FPS |
 | `MESA_LOG` / `MESA_LOG_FILE` | Optional Mesa WSI diagnostics |
 
-For a clean validation run, leave Environment Variables empty. In particular
-unset `DXVK_HUD`, `DXVK_LOG_LEVEL`, `DXVM_LOG_LEVEL` and `DXVM_CMD_LOG_LEVEL`.
+For a clean run, leave Environment Variables empty. Unset `DXVK_HUD`, `DXVK_LOG_LEVEL`, `DXVM_LOG_LEVEL`, and `DXVM_CMD_LOG_LEVEL`.
 
-Do **not** set `VK_INSTANCE_LAYERS`, `VK_LOADER_LAYERS_ENABLE`,
-`VK_LOADER_LAYERS_ALLOW`, `VK_LOADER_LAYERS_DISABLE`, or
-`MESA_VK_WSI_DEBUG`: the current build handles those internally.
+Do not set `VK_INSTANCE_LAYERS`, `VK_LOADER_LAYERS_ENABLE`, `VK_LOADER_LAYERS_ALLOW`, `VK_LOADER_LAYERS_DISABLE`, or `MESA_VK_WSI_DEBUG`. This build handles those internally.
 
 Recommended `dxvk.conf` for Mali stability:
 
@@ -96,35 +122,12 @@ dxvk.numAsyncThreads = 1
 dxvk.enableStateCache = True
 ```
 
-## What it emulates
+</details>
 
-| Area | Strategy |
-|---|---|
-| BC1–BC7 | BCn→ASTC transcode (4×4) via basisu latent path |
-| BCn capability query | `vkGetPhysicalDeviceFormatProperties2` translated BCn→ASTC so DXVK 2.x/3.x sees support |
-| sRGB BCn views | ASTC sRGB view over a UNORM image kept as a compatible view format |
-| `VK_KHR_present_wait` | Disabled by default (the Mali blob faults in `vkWaitForPresentKHR`) |
-| `dualSrcBlend` | Rewritten to single-source factors with deep-copied state |
-| `fillModeNonSolid` | Line/point modes map to fill |
-| `multiViewport` | Clamped at command time |
-| `shaderClipDistance` / `shaderCullDistance` | Advertised to DXVK 1.10.3 (required) and lowered with patched SPIRV-Tools (`DXVM_USE_PATCHED_SPIRV_TOOLS`) |
-| `VK_EXT_robustness2` | Core robustness + dummy-resource substitution |
-| `VK_KHR_load_store_op_none` | `NONE` translated to `DONT_CARE` |
-| `VK_KHR_maintenance5/6` | Forwarded to core equivalents |
-| AHB swapchain | XSync fences, PID-namespaced fence IDs, no extra SCM_RIGHTS fd |
-| Depth clip | Emulated only for DXVK 3.x; hidden from DXVK 1.10.3 to match the original wrapper |
+<details>
+<summary>Build from source</summary>
 
-Never hide clip/cull features from DXVK 1.10.3: it rejects FL 11_0, 10_1 and
-10_0 when they are `false`. Lowering, not feature removal, is the fix for Mali.
-
-See [gap matrix](docs/gap-matrix.md) and the
-[device probe](docs/device-probe.txt).
-
-## Build from source
-
-This repository stores the DXVM ICD module, Mesa patches, packaging scripts and
-the validation contract test. Apply it on top of the Mesa revision recorded in
-`patches/mesa-revision.txt`:
+The repository holds the DXVM ICD module, Mesa patches, packaging scripts, and the validation tests. Apply it on top of the Mesa revision in `patches/mesa-revision.txt`:
 
 ```sh
 git clone https://gitlab.freedesktop.org/mesa/mesa
@@ -132,8 +135,8 @@ git clone https://github.com/danzfadlullah/DXVM
 cd mesa
 git checkout 681b4df9a55dd94315f87011ea9a6ec27d3a96bb
 git am ../DXVM/patches/mesa-681b4df9/*.patch
-# then place the patched SPIRV-Tools static libs in src/vulkan/dxvm/lib/
-# (see docs/build.md prerequisites)
+# place the patched SPIRV-Tools static libs in src/vulkan/dxvm/lib/
+# (see docs/build.md for prerequisites)
 
 meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch64.txt \
   -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
@@ -146,21 +149,23 @@ python3 ../DXVM/scripts/package_dxvm.py \
   --out dxvm-v0.4.14.tzst
 ```
 
-A host smoke build and the entrypoint/dispatch/contract tests are also
-available; see `tests/dxvm/` and `scripts/verify_dxvm.sh`.
+Host smoke builds and the entrypoint, dispatch, and contract tests live in `tests/dxvm/` and `scripts/verify_dxvm.sh`.
+
+</details>
+
+## Known limitations
+
+- BC4 and BC5 (ATI1/ATI2) verification on D3D9 still reports a mismatch. The BCn to ASTC transcode itself is verified correct; the difference is in the D3D9 sampling and readback path.
+- D3D12 needs vkd3d-proton, not DXVK.
 
 ## Branches and releases
 
-- `main` — v0.4.14 DXVK 2.x/3.x source line.
-- `mesa` — full Mesa tree with the DXVM patches applied (builds the wrapper).
-- `0.2.x` — previous v0.2.30 line.
-- `v0.1-line` — historical v0.1 line.
+- `main`: v0.4.14, the DXVK 2.x/3.x source line.
+- `mesa`: full Mesa tree with the DXVM patches applied; this builds the wrapper.
+- `0.2.x`: previous v0.2.30 line.
+- `v0.1-line`: historical v0.1 line.
 - Release tag `dxvm-v0.4.14` is the current release.
 
 ## Credits and license
 
-Ported from [Mesa](https://gitlab.freedesktop.org/mesa/mesa),
-[leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper),
-SPIRV-Tools and Vulkan Loader. AI-generated portions carry the `Generated-by:
-LLM` commit trailer as required by Mesa's `AGENTS.md`. DXVM follows the
-licenses of its upstream sources; see SPDX headers in individual files.
+Ported from [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools, and the Vulkan Loader. AI-generated portions carry the `Generated-by: LLM` commit trailer as required by Mesa's `AGENTS.md`. DXVM follows the licenses of its upstream sources; see the SPDX headers in individual files and [LICENSE](LICENSE).

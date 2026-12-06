@@ -1,93 +1,120 @@
 # DXVM
 
-[Bahasa Indonesia] | [English](README.md)
+**DirectX ke Vulkan untuk Mali.** ICD Vulkan-on-Vulkan yang membuat DXVK jalan di GPU Mali, untuk Winlator dan Bannerlator.
 
-DXVM adalah ICD Vulkan-on-Vulkan yang dioptimasi untuk Winlator / Bannerlator.
-Modul ini membungkus driver Vulkan yang ada (blob Mali atau PanVK) lalu
-menggunakan WSI X11/AHardwareBuffer asli Mesa, sehingga D3D8–D3D11 bisa jalan
-dengan kecepatan penuh tanpa fallback software.
+[![Release](https://img.shields.io/github/v/release/danzfadlullah/DXVM?label=release)](https://github.com/danzfadlullah/DXVM/releases)
+[![License](https://img.shields.io/github/license/danzfadlullah/DXVM?label=license)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Android%20arm64-555)](docs/device-probe.txt)
+[![DXVK](https://img.shields.io/badge/DXVK-3.1.1-478AD6)](https://github.com/doitsujin/dxvk)
 
-Modul ini berada di Mesa sebagai `src/vulkan/dxvm/`. Bukan Vulkan layer: loader
-melihat DXVM sebagai ICD, lalu DXVM meneruskan kerja ke driver asli.
+[English](README.md) · **Bahasa Indonesia** · [中文](README.zh.md) · [العربية](README.ar.md) · [Русский](README.ru.md)
+
+[Apa ini](#apa-ini) · [Status](#status) · [Pasang](#pasang-cepat) · [Dukungan](#dukungan) · [Cakupan](#yang-ditangani) · [Batasan](#batasan-yang-diketahui)
+
+## Apa ini
+
+DXVM berada di antara DXVK dan driver Mali asli. Ia menutupi fitur Vulkan yang tidak dibuka Mali, seperti tekstur block-compressed, clip dan cull distance, dual-source blend, dan multi-viewport, lalu meneruskan sisanya ke driver. Presentasi memakai WSI X11/AHardwareBuffer dari Mesa, jadi D3D8 sampai D3D11 berjalan dengan kecepatan asli tanpa fallback software.
+
+DXVM bukan Vulkan layer. Loader melihatnya sebagai ICD, dan DXVM meneruskan kerja ke driver asli.
+
+```mermaid
+flowchart LR
+    Game["Game Windows<br/>D3D8 / 9 / 10 / 11"] --> DXVK["DXVK 3.x"]
+    DXVK -->|panggilan Vulkan| DXVM["DXVM ICD"]
+    DXVM -->|tiru celah, teruskan sisanya| Mali["Driver Mali<br/>libvulkan.mali.so"]
+    DXVM --> WSI["Mesa WSI<br/>X11 / AHardwareBuffer"]
+    WSI --> Surface["Surface Bannerlator / Winlator"]
+```
 
 ## Status
 
 `v0.4.14` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
 
-Poin utama sejak v0.3.4:
-
-- **DXVK 3.1.1 kini jalan di Mali**: game D3D11 dan D3D9 terbuka, render, dan
-  present dengan kecepatan penuh. Tervalidasi dengan BCnBench x64 (DX11 dan
-  DX9) dan Need for Speed Most Wanted Black Edition (D3D9).
-- **Dukungan BCn dilaporkan lewat `vkGetPhysicalDeviceFormatProperties2`**,
-  tempat DXVK 2.x/3.x menanyakan dukungan block-compressed. Menerjemahkan hanya
-  query v1 membuat semua format BC tampak tidak didukung oleh DXVK 3.x.
-- **View sRGB BCn dipertahankan**: D3D9 mengaktifkan sRGB lewat sampler state
-  pada resource UNORM, jadi DXVK membuat view sRGB di atas image BCn UNORM.
-  Rewrite ASTC kini menyimpan format ASTC UNORM dan sRGB di daftar view-format
-  image sekaligus menerjemahkan format view yang diminta, sehingga decode sRGB
-  kembali benar.
-- **`VK_KHR_present_wait` dimatikan secara default**: blob Mali fault di
-  `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` untuk mengaktifkan kembali.
-- **Perbaikan aspek stencil `vkCmdPipelineBarrier2`** plus penerusan
-  maintenance5/6 yang lebih luas (bind/index buffer 2, copy-buffer-to-image 2)
-  yang dibutuhkan DXVK 2.x/3.x.
+- **DXVK 3.1.1 jalan di Mali.** Game D3D11 dan D3D9 terbuka, render, dan present. Tervalidasi dengan BCnBench x64 (DX11 dan DX9) dan Need for Speed Most Wanted Black Edition (D3D9).
+- **Dukungan BCn dilaporkan lewat `vkGetPhysicalDeviceFormatProperties2`**, tempat DXVK 2.x/3.x menanyakan dukungan block-compressed.
+- **View sRGB BCn dipertahankan.** D3D9 mengaktifkan sRGB lewat sampler state pada resource UNORM. Rewrite ASTC kini menyimpan format view UNORM dan sRGB sekaligus menerjemahkan view yang diminta, sehingga decode sRGB kembali benar.
+- **`VK_KHR_present_wait` dimatikan secara default** karena blob Mali fault di `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` untuk mengaktifkan kembali.
+- **Perbaikan aspek stencil `vkCmdPipelineBarrier2`**, plus penerusan maintenance5/6 yang lebih luas untuk DXVK 2.x/3.x.
 - Jalur DXVK 1.10.3 yang sudah tervalidasi tetap berjalan.
-- Transcode BCn → ASTC tetap default (BC1–BC7 → ASTC 4×4, BC6H →
-  `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`), mendukung image multi-slice / array / 3D
-  dan pitch buffer berpadding.
 
-Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`),
-driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan, dengan DXVK 3.1.1
-dan DXVK 1.10.3. DXVK/HUD melihat device sebagai `DXVM(Mali-G615 MC2)`.
+Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2)`.
 
-Batasan yang diketahui: verifikasi BC4/BC5 (ATI1/ATI2) di **D3D9** masih
-melaporkan selisih. Transcode BCn→ASTC-nya sendiri terverifikasi benar; bedanya
-ada di jalur sampling/readback D3D9. D3D12 butuh vkd3d-proton, bukan DXVK.
+## Pasang cepat
 
-## Pasang
+1. Unduh `dxvm-v0.4.14.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
+2. Impor lewat Wrapper Manager di aplikasi, atau ekstrak `usr/` ke root imagefs container.
+3. Pilih **DXVM** sebagai Vulkan wrapper untuk container atau game.
 
-1. Unduh `dxvm-v0.4.14.tzst` dari
-   [Releases](https://github.com/danzfadlullah/DXVM/releases).
-2. Impor lewat Wrapper Manager di aplikasi, atau ekstrak direktori `usr/` ke
-   root imagefs container.
-3. Pilih **DXVM** sebagai Vulkan wrapper untuk container/game.
+<details>
+<summary>Isi paket</summary>
 
-Isi paket:
-
-```
+```text
 usr/lib/libvulkan_wrapper.so
 usr/lib/libdxvm_wsi_layer.so        # tidak aktif; tidak perlu env layer
 usr/lib/libadrenotools.so
 usr/lib/lib{file_redirect_hook,hook_impl,main_hook,gsl_alloc_hook}.so
 usr/lib/libc++_shared.so
 usr/share/vulkan/icd.d/wrapper_icd.aarch64.json
+usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 ```
 
-## Variabel lingkungan
+</details>
 
-WSI AHardwareBuffer **aktif secara default**; tidak perlu menambahkan
-`DXVM_WSI_AHB`.
+## Dukungan
+
+| DXVK | D3D9 | D3D11 | D3D12 |
+|---|---|---|---|
+| 3.1.1 | tervalidasi | tervalidasi | butuh vkd3d-proton |
+| 1.10.3 | tervalidasi | tervalidasi | tidak didukung |
+
+DXVK 3.1.1 tervalidasi dengan BCnBench x64 dan NFS Most Wanted. DXVK 1.10.3 tetap di jalur yang sudah tervalidasi.
+
+## Yang ditangani
+
+| Bagian | Strategi |
+|---|---|
+| BC1 sampai BC7 | Transcode BCn ke ASTC 4x4 lewat jalur basisu; jalur compute shader lama opsional dengan `DXVM_BCN_LEGACY=1` |
+| Query dukungan BCn | `vkGetPhysicalDeviceFormatProperties2` diterjemahkan dari BCn ke ASTC, agar DXVK 2.x/3.x melihat dukungan |
+| View sRGB BCn | View ASTC sRGB di atas image UNORM disimpan sebagai format view yang kompatibel |
+| `dualSrcBlend` | Faktor dual-source ditulis ulang jadi single-source dengan state deep-copy |
+| `fillModeNonSolid` | Mode line dan point dipetakan ke fill |
+| `multiViewport` | Jumlah viewport dibatasi saat command |
+| `shaderClipDistance` / `shaderCullDistance` | Tetap diiklankan ke DXVK 1.10.3 (wajib) dan diturunkan memakai SPIRV-Tools patch |
+| `VK_EXT_robustness2` | Robustness inti plus substitusi resource dummy |
+| `VK_KHR_load_store_op_none` | `NONE` diterjemahkan ke `DONT_CARE` |
+| `VK_KHR_maintenance5/6` | Diteruskan ke ekuivalen inti |
+| `VK_KHR_present_wait` | Dimatikan secara default; blob Mali fault di `vkWaitForPresentKHR` |
+| Swapchain AHB | XSync fence, ID fence dinamespace per-PID, tanpa fd SCM_RIGHTS tambahan |
+| Depth clip | Hanya ditiru untuk DXVK 3.x; disembunyikan dari DXVK 1.10.3 seperti wrapper original |
+
+Jangan pernah menyembunyikan fitur clip/cull dari DXVK 1.10.3: ia menolak FL 11_0, 10_1, dan 10_0 jika keduanya false. Solusinya lowering, bukan penghapusan fitur.
+
+Lihat [matrix kekurangan](docs/gap-matrix.md) dan [hasil probe perangkat](docs/device-probe.txt).
+
+<details>
+<summary>Variabel lingkungan</summary>
+
+WSI AHardwareBuffer aktif secara default; tidak perlu menambahkan `DXVM_WSI_AHB`.
 
 | Variabel | Fungsi |
 |---|---|
-| `DXVM_WSI_AHB` | `1` (default) memaksa WSI AHB; `0` memilih WSI software Mesa |
-| `ADRENOTOOLS_DRIVER_PATH` | Direktori/file driver Vulkan asli |
+| `DXVM_WSI_AHB` | `1` (default) memaksa WSI AHB; `0` memakai WSI software Mesa |
+| `DXVM_BCN_LEGACY` | `1` memakai jalur BCn compute shader lama, bukan transcode ASTC |
+| `DXVM_BCN_ASTC_DIAG` | `1` mencetak penanda transcode `[BCN-ASTC]` |
+| `DXVM_BCN_ARTIFACTS` | `1` men-dump artifact transcode |
+| `ADRENOTOOLS_DRIVER_PATH` | Direktori atau file driver Vulkan asli |
 | `ADRENOTOOLS_DRIVER_NAME` | Nama file driver di direktori tersebut |
 | `ADRENOTOOLS_HOOKS_PATH` | Direktori berisi library hook adrenotools |
 | `USE_VVL` | Aktifkan jalur Vulkan Validation Layers yang di-intercept |
 | `DXVM_LOG_LEVEL` / `DXVM_CMD_LOG_LEVEL` | Logging debug saja; matikan untuk FPS maksimal |
-| `DXVK_LOG_LEVEL` / `DXVK_HUD` | Debug/HUD saja; matikan untuk FPS maksimal |
+| `DXVK_LOG_LEVEL` / `DXVK_HUD` | Debug dan HUD saja; matikan untuk FPS maksimal |
 | `MESA_LOG` / `MESA_LOG_FILE` | Diagnostik WSI Mesa opsional |
 
-Untuk pengujian bersih, biarkan Environment Variables kosong. Khususnya matikan
-`DXVK_HUD`, `DXVK_LOG_LEVEL`, `DXVM_LOG_LEVEL` dan `DXVM_CMD_LOG_LEVEL`.
+Untuk pengujian bersih, biarkan Environment Variables kosong. Matikan `DXVK_HUD`, `DXVK_LOG_LEVEL`, `DXVM_LOG_LEVEL`, dan `DXVM_CMD_LOG_LEVEL`.
 
-Jangan set `VK_INSTANCE_LAYERS`, `VK_LOADER_LAYERS_ENABLE`,
-`VK_LOADER_LAYERS_ALLOW`, `VK_LOADER_LAYERS_DISABLE`, atau
-`MESA_VK_WSI_DEBUG`: build ini menangani semuanya secara internal.
+Jangan set `VK_INSTANCE_LAYERS`, `VK_LOADER_LAYERS_ENABLE`, `VK_LOADER_LAYERS_ALLOW`, `VK_LOADER_LAYERS_DISABLE`, atau `MESA_VK_WSI_DEBUG`. Build ini menangani semuanya secara internal.
 
-Untuk stabilitas di Mali, disarankan `dxvk.conf` berikut:
+`dxvk.conf` yang disarankan untuk stabilitas di Mali:
 
 ```ini
 dxvk.numCompilerThreads = 1
@@ -95,44 +122,21 @@ dxvk.numAsyncThreads = 1
 dxvk.enableStateCache = True
 ```
 
-## Yang ditiru
+</details>
 
-| Bagian | Strategi |
-|---|---|
-| BC1–BC7 | BCn→ASTC transcode (4×4) lewat jalur basisu; compute shader lama opsional (`DXVM_BCN_LEGACY=1`) |
-| Query dukungan BCn | `vkGetPhysicalDeviceFormatProperties2` diterjemahkan BCn→ASTC agar DXVK 2.x/3.x melihat dukungan |
-| View sRGB BCn | View ASTC sRGB di atas image UNORM disimpan sebagai format view yang kompatibel |
-| `VK_KHR_present_wait` | Dimatikan secara default (blob Mali fault di `vkWaitForPresentKHR`) |
-| `dualSrcBlend` | Faktor dual-source ditulis ulang jadi single-source dengan state deep-copy |
-| `fillModeNonSolid` | Mode line/point dipetakan ke fill |
-| `multiViewport` | Jumlah viewport dibatasi saat command |
-| `shaderClipDistance` / `shaderCullDistance` | Tetap diiklankan ke DXVK 1.10.3 (wajib) dan diturunkan memakai SPIRV-Tools patch (`DXVM_USE_PATCHED_SPIRV_TOOLS`) |
-| `VK_EXT_robustness2` | Robustness inti + substitusi resource dummy |
-| `VK_KHR_load_store_op_none` | `NONE` diterjemahkan ke `DONT_CARE` |
-| `VK_KHR_maintenance5/6` | Diteruskan ke ekuivalen inti |
-| Swapchain AHB | XSync fence, ID fence dinamespace per-PID, tanpa fd SCM_RIGHTS tambahan |
-| Depth clip | Hanya ditiru untuk DXVK 3.x; disembunyikan dari DXVK 1.10.3 seperti wrapper original |
+<details>
+<summary>Build dari source</summary>
 
-Jangan pernah menyembunyikan fitur clip/cull dari DXVK 1.10.3: ia menolak FL
-11_0, 10_1 dan 10_0 jika keduanya `false`. Solusinya adalah lowering, bukan
-penghapusan fitur.
-
-Lihat [matrix kekurangan](docs/gap-matrix.md) dan
-[hasil probe perangkat](docs/device-probe.txt).
-
-## Build dari source
-
-Repository ini menyimpan modul ICD DXVM, patch Mesa, script packaging, dan test
-kontrak validasi. Terapkan di atas revisi Mesa yang tercatat di
-`patches/mesa-revision.txt`:
+Repository menyimpan modul ICD DXVM, patch Mesa, script packaging, dan test validasi. Terapkan di atas revisi Mesa yang tercatat di `patches/mesa-revision.txt`:
 
 ```sh
 git clone https://gitlab.freedesktop.org/mesa/mesa
 git clone https://github.com/danzfadlullah/DXVM
-cd DXVM && sh src/vulkan/dxvm/pull_spirv_tools.sh && cd ..
-cp -a DXVM/src/vulkan/dxvm mesa/src/vulkan/
-cp DXVM/patches/*.patch mesa/
-cd mesa && git apply *.patch
+cd mesa
+git checkout 681b4df9a55dd94315f87011ea9a6ec27d3a96bb
+git am ../DXVM/patches/mesa-681b4df9/*.patch
+# letakkan lib statis SPIRV-Tools yang sudah dipatch di src/vulkan/dxvm/lib/
+# (lihat docs/build.md untuk prasyarat)
 
 meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch64.txt \
   -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
@@ -145,21 +149,23 @@ python3 ../DXVM/scripts/package_dxvm.py \
   --out dxvm-v0.4.14.tzst
 ```
 
-Build smoke di host dan test entrypoint/dispatch/kontrak ada di `tests/dxvm/`
-dan `scripts/verify_dxvm.sh`.
+Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/dxvm/` dan `scripts/verify_dxvm.sh`.
+
+</details>
+
+## Batasan yang diketahui
+
+- Verifikasi BC4 dan BC5 (ATI1/ATI2) di D3D9 masih melaporkan selisih. Transcode BCn ke ASTC-nya sendiri terverifikasi benar; bedanya ada di jalur sampling dan readback D3D9.
+- D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Branch dan rilis
 
-- `main` — source v0.4.14 jalur DXVK 2.x/3.x.
-- `mesa` — pohon Mesa lengkap dengan patch DXVM (dipakai membangun wrapper).
-- `0.2.x` — jalur v0.2.30 sebelumnya.
-- `v0.1-line` — jalur v0.1 historis.
+- `main`: v0.4.14, jalur source DXVK 2.x/3.x.
+- `mesa`: pohon Mesa lengkap dengan patch DXVM; dipakai membangun wrapper.
+- `0.2.x`: jalur v0.2.30 sebelumnya.
+- `v0.1-line`: jalur v0.1 historis.
 - Tag rilis `dxvm-v0.4.14` adalah rilis saat ini.
 
 ## Kredit dan lisensi
 
-Di-port dari [Mesa](https://gitlab.freedesktop.org/mesa/mesa),
-[leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper),
-SPIRV-Tools dan Vulkan Loader. Bagian yang dibuat AI memakai trailer commit
-`Generated-by: LLM` sesuai `AGENTS.md` Mesa. DXVM mengikuti lisensi upstream;
-lihat header SPDX pada masing-masing file.
+Di-port dari [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools, dan Vulkan Loader. Bagian yang dibuat AI memakai trailer commit `Generated-by: LLM` sesuai `AGENTS.md` Mesa. DXVM mengikuti lisensi upstream; lihat header SPDX pada masing-masing file dan [LICENSE](LICENSE).
