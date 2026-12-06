@@ -1,0 +1,77 @@
+From 0bf0b21794b85936c0f2873fd7784d4a6fba4214 Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 07:14:33 +0000
+Subject: [PATCH 22/63] fix(dxvm): mask imported memory types by memoryTypeBits
+
+Ported from leegao debug_wsi: OR-ing memoryTypeBits into property flags can select a memory type the imported fd/AHB does not support.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_device_memory.c |  8 +++++---
+ src/vulkan/dxvm/dxvm_objects.h       |  3 ++-
+ tests/dxvm/test_memory_type_mask.py  | 11 +++++++++++
+ 3 files changed, 18 insertions(+), 4 deletions(-)
+ create mode 100644 tests/dxvm/test_memory_type_mask.py
+
+diff --git a/src/vulkan/dxvm/dxvm_device_memory.c b/src/vulkan/dxvm/dxvm_device_memory.c
+index b796842..9f9b0a6 100644
+--- a/src/vulkan/dxvm/dxvm_device_memory.c
++++ b/src/vulkan/dxvm/dxvm_device_memory.c
+@@ -102,13 +102,15 @@ dxvm_dmabuf_alloc(struct dxvm_device *device, size_t size)
+ 
+ uint32_t
+ dxvm_select_device_memory_type(struct dxvm_device *device,
+-                                  VkMemoryPropertyFlags flags) {
++                                  VkMemoryPropertyFlags flags,
++                                  uint32_t allowed_type_bits) {
+    VkPhysicalDeviceMemoryProperties *props =
+       &device->physical->memory_properties;
+    int idx;
+ 
+    for (idx = 0; idx < props->memoryTypeCount; idx ++) {
+-      if (props->memoryTypes[idx].propertyFlags & flags) {
++      if ((allowed_type_bits & (1u << idx)) &&
++          (props->memoryTypes[idx].propertyFlags & flags)) {
+          break;
+       }
+    }
+@@ -152,7 +154,7 @@ dxvm_allocate_memory_dmaheap(struct dxvm_device *device,
+       dxvm_select_device_memory_type(device,
+          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+-         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+          memory_fd_props.memoryTypeBits);
+ 
+    result = dxvm_device_trampolines.AllocateMemory((VkDevice) device, &allocate_info, pAllocator, pMemory);
+diff --git a/src/vulkan/dxvm/dxvm_objects.h b/src/vulkan/dxvm/dxvm_objects.h
+index 355df44..78e7ab1 100644
+--- a/src/vulkan/dxvm/dxvm_objects.h
++++ b/src/vulkan/dxvm/dxvm_objects.h
+@@ -174,7 +174,8 @@ dxvm_setup_device_features(struct dxvm_physical_device *physical_device);
+ 
+ uint32_t
+ dxvm_select_device_memory_type(struct dxvm_device *device,
+-                                  VkMemoryPropertyFlags flags);
++                                  VkMemoryPropertyFlags flags,
++                                  uint32_t allowed_type_bits);
+ 
+ VkResult
+ dxvm_device_memory_create(struct dxvm_device *device,
+diff --git a/tests/dxvm/test_memory_type_mask.py b/tests/dxvm/test_memory_type_mask.py
+new file mode 100644
+index 0000000..74b5c01
+--- /dev/null
++++ b/tests/dxvm/test_memory_type_mask.py
+@@ -0,0 +1,11 @@
++#!/usr/bin/env python3
++"""Regression: imported-memory type selection must mask allowed memoryTypeBits."""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_device_memory.c").read_text(errors="replace")
++h = (MESA_ROOT / "src/vulkan/dxvm/dxvm_objects.h").read_text(errors="replace")
++assert "uint32_t allowed_type_bits" in src
++assert "allowed_type_bits & (1u << idx)" in src
++assert "uint32_t allowed_type_bits" in h
++print("PASS: imported memory type is masked by memoryTypeBits")

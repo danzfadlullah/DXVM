@@ -1,0 +1,87 @@
+From 8822c57814b91ff2df6073252701b822c475156b Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 02:27:47 +0000
+Subject: [PATCH 25/63] feat(dxvm): enable Mali SPIR-V clip/cull lowering
+
+Link patched SPIRV-Tools statically and define DXVM_USE_PATCHED_SPIRV_TOOLS
+so CreateRemoveClipCullDistPass actually lowers BuiltIn ClipDistance/CullDistance
+before shaders reach Mali. Advertising those features is required by DXVK 1.10.3,
+so lowering is the correct fix rather than hiding the features.
+
+Generated-by: LLM
+---
+ meson.options                             |  7 +++++
+ src/vulkan/dxvm/meson.build               |  2 +-
+ tests/dxvm/test_spirv_lowering_enabled.py | 35 +++++++++++++++++++++++
+ 3 files changed, 43 insertions(+), 1 deletion(-)
+ create mode 100644 tests/dxvm/test_spirv_lowering_enabled.py
+
+diff --git a/meson.options b/meson.options
+index 8900910..7f5943c 100644
+--- a/meson.options
++++ b/meson.options
+@@ -936,3 +936,10 @@ option(
+   value : true,
+   description : 'Build panfrost Rust components.'
+ )
++
++option(
++  'dxvm-patched-spirv-tools',
++  type : 'boolean',
++  value : false,
++  description : 'Enable Mali clip/cull distance SPIR-V lowering with patched SPIRV-Tools.'
++)
+diff --git a/src/vulkan/dxvm/meson.build b/src/vulkan/dxvm/meson.build
+index 626f2ab..520ef68 100644
+--- a/src/vulkan/dxvm/meson.build
++++ b/src/vulkan/dxvm/meson.build
+@@ -223,7 +223,7 @@ libvulkan_dxvm = shared_library(
+     inc_src,
+   ],
+   c_args: ['-DVK_ENTRY_USE_WEAK'],
+-  cpp_args: ['-DVK_ENTRY_USE_WEAK'],
++  cpp_args: ['-DVK_ENTRY_USE_WEAK'] + (get_option('dxvm-patched-spirv-tools') ? ['-DDXVM_USE_PATCHED_SPIRV_TOOLS'] : []),
+   # XCB/X11 symbols are resolved from the imagefs at runtime; the linker stubs
+   # must still be recorded as DT_NEEDED entries.
+   link_args: ['-Wl,--no-as-needed', '-L/tmp/opencode/x11-stubs', '-l:libxcb-sync.so'],
+diff --git a/tests/dxvm/test_spirv_lowering_enabled.py b/tests/dxvm/test_spirv_lowering_enabled.py
+new file mode 100644
+index 0000000..e2a7ee8
+--- /dev/null
++++ b/tests/dxvm/test_spirv_lowering_enabled.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++"""Regression: clip/cull lowering must really be compiled into the wrapper.
++
++Break caught: advertising shaderClipDistance/CullDistance without the Mali
++pass makes DXVK emit raw BuiltIn ClipDistance SPIR-V that Mali discards. This
++test checks the declared pass, the linked static library symbol, and the actual
++compile command for spirv_edit.cpp.
++"""
++from pathlib import Path
++import json
++import subprocess
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++BUILD = MESA_ROOT / "build-dxvm-android"
++
++edit = (MESA_ROOT / "src/vulkan/dxvm/spirv_edit.cpp").read_text(errors="replace")
++header = (MESA_ROOT / "src/vulkan/dxvm/include/spirv-tools/spirv-tools/optimizer.hpp").read_text(errors="replace")
++
++assert "optimizer.RegisterPass(spvtools::CreateRemoveClipCullDistPass());" in edit, \
++    "spirv_edit.cpp must register the Mali clip/cull lowering pass"
++assert "Optimizer::PassToken CreateRemoveClipCullDistPass();" in header, \
++    "SPIRV-Tools optimizer header must declare CreateRemoveClipCullDistPass"
++
++lib = MESA_ROOT / "src/vulkan/dxvm/lib/libSPIRV-Tools-opt.a"
++symbols = subprocess.run(["nm", "-C", str(lib)], capture_output=True, text=True, check=True).stdout
++assert "CreateRemoveClipCullDistPass" in symbols, \
++    "linked libSPIRV-Tools-opt.a must contain the Mali clip/cull lowering pass"
++
++compile_commands = json.loads((BUILD / "compile_commands.json").read_text())
++entries = [e for e in compile_commands if e["file"].endswith("spirv_edit.cpp")]
++assert entries, "no compile command found for spirv_edit.cpp"
++assert "-DDXVM_USE_PATCHED_SPIRV_TOOLS" in entries[0]["command"], \
++    "spirv_edit.cpp must be compiled with DXVM_USE_PATCHED_SPIRV_TOOLS"
++
++print("PASS: clip/cull lowering is declared, linked, and compiled in")

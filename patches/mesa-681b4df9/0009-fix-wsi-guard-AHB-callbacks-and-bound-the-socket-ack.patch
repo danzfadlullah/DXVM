@@ -1,0 +1,270 @@
+From 74eefdc4c0f38f21101f8e46273084596ab1ef4e Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 01:32:48 +0000
+Subject: [PATCH 09/63] fix(wsi): guard AHB callbacks and bound the socket ack
+ wait
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_physical_device.c       |  9 +++
+ src/vulkan/wsi/wsi_common_ahardware_buffer.c | 50 ++++++++++++++++
+ src/vulkan/wsi/wsi_common_x11.c              | 62 +++++++++++++++++---
+ tests/dxvm/test_ahb_wsi_contract.py          | 51 ++++++++++++++++
+ 4 files changed, 164 insertions(+), 8 deletions(-)
+
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index 7623f1b..4b114cd 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -119,6 +119,15 @@ dxvm_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
+ static bool
+ dxvm_ahb_importable(const struct dxvm_physical_device *pdevice)
+ {
++   /* The ICD may not expose GetPhysicalDeviceImageFormatProperties2 at all.
++    * Never call through a NULL dispatch pointer: report "not importable" with
++    * a diagnostic so the caller can fail cleanly instead of crashing. */
++   if (pdevice->dispatch_table.GetPhysicalDeviceImageFormatProperties2 == NULL) {
++      WLOGE("dxvm_ahb_importable: "
++            "GetPhysicalDeviceImageFormatProperties2 is unavailable");
++      return false;
++   }
++
+    VkPhysicalDeviceExternalImageFormatInfo external_info = {
+       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+       .handleType =
+diff --git a/src/vulkan/wsi/wsi_common_ahardware_buffer.c b/src/vulkan/wsi/wsi_common_ahardware_buffer.c
+index 49007c9..2f4a6b1 100644
+--- a/src/vulkan/wsi/wsi_common_ahardware_buffer.c
++++ b/src/vulkan/wsi/wsi_common_ahardware_buffer.c
+@@ -33,6 +33,21 @@ wsi_get_ahardware_buffer_blit_type(const struct wsi_device *wsi,
+    AHardwareBuffer *ahardware_buffer;
+    VkResult result;
+ 
++   /* WSI_GET_CB assigns proc_addr() verbatim, so a driver without
++    * VK_ANDROID_external_memory_android_hardware_buffer leaves these NULL.
++    * Forced AHB skips the capability probe, so never call through them; this
++    * return is safe only because the AHB configure entry point turns the
++    * missing callbacks into a clean Vulkan error before any allocation. */
++   if (wsi->GetAndroidHardwareBufferPropertiesANDROID == NULL ||
++       wsi->GetPhysicalDeviceImageFormatProperties2 == NULL) {
++      WLOGE("wsi_get_ahardware_buffer_blit_type: driver lacks required AHB "
++            "callbacks (GetAndroidHardwareBufferPropertiesANDROID=%s, "
++            "GetPhysicalDeviceImageFormatProperties2=%s)",
++            wsi->GetAndroidHardwareBufferPropertiesANDROID ? "present" : "NULL",
++            wsi->GetPhysicalDeviceImageFormatProperties2 ? "present" : "NULL");
++      return WSI_SWAPCHAIN_IMAGE_BLIT;
++   }
++
+    if (AHardwareBuffer_allocate(&(AHardwareBuffer_Desc){
+           .width = 500,
+           .height = 500,
+@@ -113,6 +128,15 @@ wsi_create_ahardware_buffer_image_mem(const struct wsi_swapchain *chain,
+    VkImage old_image = image->image;
+    VkResult result;
+ 
++   /* Defensive guard: configure already rejects missing callbacks, but keep
++    * create_mem safe if it is ever reached through another call path. */
++   if (wsi->GetAndroidHardwareBufferPropertiesANDROID == NULL) {
++      WLOGE("wsi_create_ahardware_buffer_image_mem: "
++            "GetAndroidHardwareBufferPropertiesANDROID is NULL");
++      return vk_errorf(NULL, VK_ERROR_EXTENSION_NOT_PRESENT,
++                       "AHardwareBuffer properties callback is not available");
++   }
++
+    if (AHardwareBuffer_allocate(info->ahardware_buffer_desc,
+                                 &image->ahardware_buffer) != 0) {
+       WLOGE("wsi_create_ahardware_buffer_image_mem: "
+@@ -195,6 +219,15 @@ wsi_create_ahardware_buffer_blit_context(const struct wsi_swapchain *chain,
+    const VkExternalMemoryHandleTypeFlags handle_types =
+       VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+ 
++   /* Defensive guard: never call a NULL properties callback even if this
++    * create_mem hook is reached without configure's clean-error path. */
++   if (wsi->GetAndroidHardwareBufferPropertiesANDROID == NULL) {
++      WLOGE("wsi_create_ahardware_buffer_blit_context: "
++            "GetAndroidHardwareBufferPropertiesANDROID is NULL");
++      return vk_errorf(NULL, VK_ERROR_EXTENSION_NOT_PRESENT,
++                       "AHardwareBuffer properties callback is not available");
++   }
++
+    if (AHardwareBuffer_allocate(info->ahardware_buffer_desc,
+                                 &image->ahardware_buffer) != 0) {
+       WLOGE("wsi_create_ahardware_buffer_blit_context: "
+@@ -360,6 +393,23 @@ wsi_configure_ahardware_buffer_image(const struct wsi_swapchain *chain,
+    const VkExternalMemoryHandleTypeFlags handle_types =
+       VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+ 
++   /* proc_addr() returns NULL when the ICD does not expose
++    * VK_ANDROID_external_memory_android_hardware_buffer.  Forced AHB bypasses
++    * the capability probe, so reject that case here with a clean Vulkan error
++    * before allocating an AHardwareBuffer or calling any callback.  This is an
++    * error, not a silent SW fallback -- wsi_device->sw is untouched. */
++   if (chain->wsi->GetAndroidHardwareBufferPropertiesANDROID == NULL ||
++       chain->wsi->GetPhysicalDeviceImageFormatProperties2 == NULL) {
++      WLOGE("wsi_configure_ahardware_buffer_image: driver lacks required AHB "
++            "callbacks (GetAndroidHardwareBufferPropertiesANDROID=%s, "
++            "GetPhysicalDeviceImageFormatProperties2=%s); "
++            "forced AHB cannot be honoured",
++            chain->wsi->GetAndroidHardwareBufferPropertiesANDROID ? "present" : "NULL",
++            chain->wsi->GetPhysicalDeviceImageFormatProperties2 ? "present" : "NULL");
++      return vk_errorf(NULL, VK_ERROR_EXTENSION_NOT_PRESENT,
++                       "AHardwareBuffer Vulkan callbacks are not available");
++   }
++
+    result = wsi_configure_image(chain, pCreateInfo,
+                                 blit ? 0 : handle_types, info);
+    if (result != VK_SUCCESS) {
+diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
+index 2793a27..1371b9b 100644
+--- a/src/vulkan/wsi/wsi_common_x11.c
++++ b/src/vulkan/wsi/wsi_common_x11.c
+@@ -41,6 +41,7 @@
+ #include <inttypes.h>
+ #include <unistd.h>
+ #include <errno.h>
++#include <poll.h>
+ #include <string.h>
+ #include <fcntl.h>
+ #include <arpa/inet.h>
+@@ -87,6 +88,11 @@
+ 
+ #define MAX_DAMAGE_RECTS 64
+ 
++/* Upper bound for the X server's AHardwareBuffer handle ack.  Without this
++ * deadline a server that advertises modifier 1255 but never answers would
++ * block swapchain creation forever. */
++#define AHB_ACK_TIMEOUT_MS 3000
++
+ struct wsi_x11_screen_resources {
+    struct list_head link;
+    struct loader_screen_resources screen_resources;
+@@ -2769,21 +2775,61 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
+                                               image->base.drm_modifier,
+                                               fds);
+       ahb_error = xcb_request_check(chain->conn, ahb_cookie);
+-      if (ahb_error == NULL) {
+-         uint8_t buf;
++
++      /* The X server writes one ack byte to the socket once it has consumed
++       * the AHardwareBuffer handle.  Bound the wait: a server that advertises
++       * modifier 1255 but never answers must not hang swapchain creation. */
++      bool ahb_ack_ok = ahb_error == NULL;
++      if (ahb_ack_ok) {
+          xcb_flush(chain->conn);
+-         read(sock_fds[0], &buf, 1);
++
++         struct pollfd pfd = {
++            .fd = sock_fds[0],
++            .events = POLLIN,
++         };
++         int polled;
++         do {
++            polled = poll(&pfd, 1, AHB_ACK_TIMEOUT_MS);
++         } while (polled < 0 && errno == EINTR);
++
++         uint8_t buf;
++         if (polled < 0) {
++            WLOGE("x11_image_init: poll() for AHB handle ack failed "
++                  "(errno %d, VkResult %d)", errno,
++                  VK_ERROR_INITIALIZATION_FAILED);
++            ahb_ack_ok = false;
++         } else if (polled == 0) {
++            WLOGE("x11_image_init: timed out after %d ms waiting for AHB "
++                  "handle ack (VkResult %d)", AHB_ACK_TIMEOUT_MS,
++                  VK_ERROR_INITIALIZATION_FAILED);
++            ahb_ack_ok = false;
++         } else if (!(pfd.revents & POLLIN)) {
++            WLOGE("x11_image_init: poll() reported AHB handle ack revents "
++                  "0x%x (VkResult %d)", pfd.revents,
++                  VK_ERROR_INITIALIZATION_FAILED);
++            ahb_ack_ok = false;
++         } else if (read(sock_fds[0], &buf, 1) != 1) {
++            /* A short read (0) or a failed read (-1) is not an ack. */
++            WLOGE("x11_image_init: short or failed read of AHB handle ack "
++                  "(errno %d, VkResult %d)", errno,
++                  VK_ERROR_INITIALIZATION_FAILED);
++            ahb_ack_ok = false;
++         }
+       }
+ 
+-      /* XCB took ownership of the duplicated fds when the request was sent. */
++      /* XCB took ownership of the duplicated plane fds when the request was
++       * sent.  Only the two socket ends belong to us; close them exactly once
++       * on every exit below and never leave one owned by the image. */
+       close(sock_fds[0]);
+       close(sock_fds[1]);
+       image->base.dma_buf_fd = -1;
+ 
+-      if (ahb_error != NULL) {
+-         WLOGE("x11_image_init: xcb_dri3_pixmap_from_buffers_checked failed "
+-               "(VkResult %d)", VK_ERROR_INITIALIZATION_FAILED);
+-         free(ahb_error);
++      if (!ahb_ack_ok) {
++         if (ahb_error != NULL) {
++            WLOGE("x11_image_init: xcb_dri3_pixmap_from_buffers_checked failed "
++                  "(VkResult %d)", VK_ERROR_INITIALIZATION_FAILED);
++            free(ahb_error);
++         }
+          goto fail_image;
+       }
+       goto out_fence;
+diff --git a/tests/dxvm/test_ahb_wsi_contract.py b/tests/dxvm/test_ahb_wsi_contract.py
+index 4d6c09d..3b0e195 100644
+--- a/tests/dxvm/test_ahb_wsi_contract.py
++++ b/tests/dxvm/test_ahb_wsi_contract.py
+@@ -104,4 +104,55 @@ assert ahb_present.count("close(sock_fds[1])") >= 4, \
+ assert ahb_present.count("image->base.dma_buf_fd = -1") >= 5, \
+     "an AHB exit path leaves a socket fd owned by the image"
+ 
++# Final fix wave: forced AHB on a driver without AHB support must fail with a
++# clean Vulkan error instead of dereferencing a NULL dispatch callback.
++assert "VK_ERROR_EXTENSION_NOT_PRESENT" in ahb_c, \
++    "AHB module has no clean missing-extension Vulkan error"
++
++def guard_precedes_first_use(body: str, first_use: str, callbacks: tuple) -> None:
++    """Require a NULL check of every callback before its first invocation."""
++    use_at = body.find(first_use)
++    assert use_at >= 0, f"callback use {first_use!r} not found"
++    guard_at = body.find("== NULL")
++    assert 0 <= guard_at < use_at, \
++        "NULL-callback guard must precede the first callback use"
++    guard_block = body[body.rfind("if (", 0, guard_at):body.find("}", guard_at)]
++    for cb in callbacks:
++        assert cb in guard_block, \
++            f"NULL-callback guard does not check {cb}"
++
++
++configure_body = function_body(ahb_c, "wsi_configure_ahardware_buffer_image")
++guard_precedes_first_use(configure_body, "wsi_configure_image(",
++                         ("GetAndroidHardwareBufferPropertiesANDROID",
++                          "GetPhysicalDeviceImageFormatProperties2"))
++
++blit_body = function_body(ahb_c, "wsi_get_ahardware_buffer_blit_type")
++guard_precedes_first_use(blit_body, "wsi->GetAndroidHardwareBufferPropertiesANDROID(",
++                         ("GetAndroidHardwareBufferPropertiesANDROID",
++                          "GetPhysicalDeviceImageFormatProperties2"))
++
++for ahb_fn in ("wsi_create_ahardware_buffer_image_mem",
++               "wsi_create_ahardware_buffer_blit_context"):
++    guard_precedes_first_use(function_body(ahb_c, ahb_fn),
++                             "wsi->GetAndroidHardwareBufferPropertiesANDROID(",
++                             ("GetAndroidHardwareBufferPropertiesANDROID",))
++
++assert "dispatch_table.GetPhysicalDeviceImageFormatProperties2 == NULL" in physical_c, \
++    "dxvm_ahb_importable does not guard the physical-device dispatch callback"
++
++# The X11 AHB handle handshake must bound its wait and check read().
++ahb_handshake = ahb_present[ahb_present.index("xcb_dri3_pixmap_from_buffers_checked"):
++                            ahb_present.index("goto out_fence")]
++assert "poll(" in ahb_handshake, "AHB handle ack handshake has no poll() deadline"
++assert re.search(r"#define\s+AHB_ACK_TIMEOUT_MS\s+\d+", x11_c), \
++    "AHB handle ack handshake has no bounded timeout constant"
++assert re.search(r"read\(sock_fds\[0\],\s*&buf,\s*1\)\s*!=\s*1", ahb_handshake), \
++    "AHB handle ack read() return value is not checked"
++
++# Both switch sites in wsi_common.c must wire WSI_IMAGE_TYPE_AHB.
++common_c = source("src/vulkan/wsi/wsi_common.c")
++assert common_c.count("case WSI_IMAGE_TYPE_AHB:") >= 2, \
++    "wsi_common.c is missing WSI_IMAGE_TYPE_AHB wiring"
++
+ print("PASS: AHB WSI contract")

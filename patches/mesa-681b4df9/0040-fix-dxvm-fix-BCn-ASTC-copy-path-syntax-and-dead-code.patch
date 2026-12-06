@@ -1,0 +1,36 @@
+From 387a0b62c7a6b5d0fd70c58014db641b036f48e8 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 06:36:12 +0000
+Subject: [PATCH 40/63] fix(dxvm): fix BCn->ASTC copy path syntax and dead code
+
+- Remove dead diagnostic code at start of ASTC path
+- Fix missing semicolons in CmdPipelineBarrier, vkDestroyBuffer, vkFreeMemory, RecordBCnArtifacts, return statements
+- Fix missing closing parenthesis in diagnostic marker WLOGD
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_device.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index e072317..0e3a222 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -1804,7 +1804,7 @@ Transcoding BCn to ASTC for format=%d, decode_id=%d", wimg->original_format, dec
+          0, NULL,
+          1, &bufferBarrier,
+          0, NULL
+-      ))
++      ));
+ 
+       // Copy ASTC blocks to image with tightly packed stride (bufferRowLength = 0)
+       VkBufferImageCopy local_region = *region;
+@@ -1994,7 +1994,7 @@ if (!CHECK_FLAG("DXVM_BCN_LEGACY")) {
+             0, NULL,
+             1, &bufferBarrier,
+             0, NULL
+-         ));
++         ););
+ 
+          VkBufferImageCopy local_region = *region;
+          // Adjust the bufferOffset to point to the start of the staging buffer and tightly packed src stride

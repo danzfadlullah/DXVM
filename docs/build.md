@@ -19,15 +19,13 @@ module, tests, scripts and the small Meson patches used for the tested build.
 ## Prepare Mesa
 
 ```sh
-cp -a src/vulkan/dxvm /path/to/mesa/src/vulkan/dxvm
 cd /path/to/mesa
-git apply /path/to/DXVM/patches/meson.build.patch
-git apply /path/to/DXVM/patches/meson.options.patch
-git apply /path/to/DXVM/patches/src-vulkan-meson.build.patch
+git checkout 681b4df9a55dd94315f87011ea9a6ec27d3a96bb
+git am /path/to/DXVM/patches/mesa-681b4df9/*.patch
 ```
 
-The patches add the `dxvm` Vulkan driver option and wire the module into the
-build. Apply them to the Mesa revision recorded in
+The patch series adds the `dxvm` Vulkan ICD module, its Meson wiring and the
+AHardwareBuffer WSI support. Apply it to the Mesa revision recorded in
 `patches/mesa-revision.txt`.
 
 ## Host smoke build

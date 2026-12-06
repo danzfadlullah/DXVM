@@ -1,0 +1,188 @@
+From 2264db45eb767b845f45b1c17267eaf3d2ceb35a Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 02:08:07 +0000
+Subject: [PATCH 24/63] revert(dxvm): restore clip/cull/multiViewport feature
+ spoof
+
+DXVK 1.10.3 marks shaderClipDistance and shaderCullDistance as required at
+FL 9.1; hiding them rejects every D3D11 feature level. Restore the spoof and
+replace the incorrect gating regression test.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_physical_device.c    |  8 +--
+ tests/dxvm/test_feature_spirv_gate.py     | 68 -----------------------
+ tests/dxvm/test_feature_spoof_required.py | 62 +++++++++++++++++++++
+ 3 files changed, 63 insertions(+), 75 deletions(-)
+ delete mode 100644 tests/dxvm/test_feature_spirv_gate.py
+ create mode 100644 tests/dxvm/test_feature_spoof_required.py
+
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index 44447d6..8dec4a5 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -228,21 +228,15 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
+ 
+       supported_features->geometryShader = true;
+       supported_features->presentId = true;
++      supported_features->multiViewport = true;
+       supported_features->depthClamp = true;
+       supported_features->depthBiasClamp = true;
+       supported_features->memoryMapPlaced = true;
+       supported_features->memoryUnmapReserve = true;
+       supported_features->textureCompressionBC = true;
+       supported_features->fillModeNonSolid = true;
+-#ifdef DXVM_USE_PATCHED_SPIRV_TOOLS
+-      supported_features->multiViewport = true;
+       supported_features->shaderClipDistance = true;
+       supported_features->shaderCullDistance = true;
+-#else
+-      /* Without the patched pass, lower_eliminate_clip_distance() is a
+-       * pass-through. Leave Mali's native false values so DXVK lowers
+-       * clip/cull distances itself instead of emitting raw BuiltIn SPIR-V. */
+-#endif
+       supported_features->presentWait = supported_features->timelineSemaphore;
+       supported_features->swapchainMaintenance1 = true;
+       supported_features->imageCompressionControlSwapchain = false;
+diff --git a/tests/dxvm/test_feature_spirv_gate.py b/tests/dxvm/test_feature_spirv_gate.py
+deleted file mode 100644
+index d3d4914..0000000
+--- a/tests/dxvm/test_feature_spirv_gate.py
++++ /dev/null
+@@ -1,68 +0,0 @@
+-#!/usr/bin/env python3
+-"""Regression: clip/cull/multiViewport must not be faked without patched SPIR-V tools.
+-
+-Break caught: advertising these features while lower_eliminate_clip_distance()
+-is a pass-through makes DXVK emit raw BuiltIn ClipDistance SPIR-V that Mali
+-discards. The real C preprocessor is exercised on the real source block so both
+-compile-time branches are checked, not just the presence of a string.
+-"""
+-from pathlib import Path
+-import subprocess
+-import tempfile
+-
+-MESA_ROOT = Path(__file__).resolve().parents[2]
+-src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_physical_device.c").read_text(errors="replace")
+-
+-start_marker = "supported_features->geometryShader = true;"
+-end_marker = "supported_features->shaderCullDistance = true;"
+-start = src.index(start_marker)
+-end = src.index(end_marker, start)
+-end = src.index("#endif", end) + len("#endif")
+-block = src[start:end]
+-
+-TU = """struct vk_features {
+-   int geometryShader, presentId, multiViewport, depthClamp, depthBiasClamp;
+-   int memoryMapPlaced, memoryUnmapReserve, textureCompressionBC;
+-   int fillModeNonSolid, shaderClipDistance, shaderCullDistance;
+-};
+-void apply(struct vk_features *supported_features) {
+-%s
+-}
+-""" % block
+-
+-GATED = ("multiViewport", "shaderClipDistance", "shaderCullDistance")
+-UNGATED = ("geometryShader", "presentId", "depthClamp", "depthBiasClamp",
+-           "memoryMapPlaced", "memoryUnmapReserve", "textureCompressionBC",
+-           "fillModeNonSolid")
+-
+-
+-def preprocess(with_patched_tools):
+-    with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
+-        path = Path(tmp) / "feature_block.c"
+-        path.write_text(TU)
+-        cmd = ["cc", "-E", "-P"]
+-        if with_patched_tools:
+-            cmd.append("-DDXVM_USE_PATCHED_SPIRV_TOOLS")
+-        cmd.append(str(path))
+-        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+-
+-
+-through = preprocess(False)
+-patched = preprocess(True)
+-
+-for feature in GATED:
+-    assignment = "supported_features->%s = true;" % feature
+-    assert assignment not in through, (
+-        "%s is advertised without patched SPIRV-Tools; DXVK will emit raw ClipDistance"
+-        % feature
+-    )
+-    assert assignment in patched, (
+-        "%s must still be advertised when SPIRV-Tools lowering is available" % feature
+-    )
+-
+-for feature in UNGATED:
+-    assignment = "supported_features->%s = true;" % feature
+-    assert assignment in through, "unexpectedly disabled in pass-through build: %s" % feature
+-    assert assignment in patched, "unexpectedly disabled in patched build: %s" % feature
+-
+-print("PASS: clip/cull/multiViewport spoof is gated by DXVM_USE_PATCHED_SPIRV_TOOLS")
+diff --git a/tests/dxvm/test_feature_spoof_required.py b/tests/dxvm/test_feature_spoof_required.py
+new file mode 100644
+index 0000000..d9d7a48
+--- /dev/null
++++ b/tests/dxvm/test_feature_spoof_required.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++"""Regression: DXVK 1.10.3 requires clip/cull distance features for every D3D11 feature level.
++
++Break caught: hiding shaderClipDistance/shaderCullDistance makes DXVK reject
++FL 11_0, 10_1 and 10_0 with "Requested feature level not supported". The real C
++preprocessor is exercised on the real source block so the advertised features
++are checked in both possible build configurations.
++"""
++from pathlib import Path
++import subprocess
++import tempfile
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_physical_device.c").read_text(errors="replace")
++
++start_marker = "supported_features->geometryShader = true;"
++end_marker = "supported_features->shaderCullDistance = true;"
++start = src.index(start_marker)
++end = src.index(end_marker, start) + len(end_marker)
++block = src[start:end]
++if "#ifdef" in block:
++    end = src.index("#endif", end) + len("#endif")
++    block = src[start:end]
++
++TU = """struct vk_features {
++   int geometryShader, presentId, multiViewport, depthClamp, depthBiasClamp;
++   int memoryMapPlaced, memoryUnmapReserve, textureCompressionBC;
++   int fillModeNonSolid, shaderClipDistance, shaderCullDistance;
++};
++void apply(struct vk_features *supported_features) {
++%s
++}
++""" % block
++
++REQUIRED = ("multiViewport", "shaderClipDistance", "shaderCullDistance")
++
++
++def preprocess(with_patched_tools):
++    with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
++        path = Path(tmp) / "feature_block.c"
++        path.write_text(TU)
++        cmd = ["cc", "-E", "-P"]
++        if with_patched_tools:
++            cmd.append("-DDXVM_USE_PATCHED_SPIRV_TOOLS")
++        cmd.append(str(path))
++        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
++
++
++through = preprocess(False)
++patched = preprocess(True)
++
++for feature in REQUIRED:
++    assignment = "supported_features->%s = true;" % feature
++    assert assignment in through, (
++        "%s must be advertised; DXVK 1.10.3 rejects every D3D11 feature level without it"
++        % feature
++    )
++    assert assignment in patched, (
++        "%s must remain advertised when SPIRV-Tools lowering is enabled" % feature
++    )
++
++print("PASS: clip/cull/multiViewport stay advertised for DXVK 1.10.3")

@@ -1,0 +1,48 @@
+From efd1c5187250fea1c7c1eecabbb3bbf211077276 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 00:32:31 +0000
+Subject: [PATCH 01/63] test: assert AHB WSI ABI surface
+
+Generated-by: LLM
+---
+ tests/dxvm/test_ahb_wsi_contract.py | 31 +++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+ create mode 100644 tests/dxvm/test_ahb_wsi_contract.py
+
+diff --git a/tests/dxvm/test_ahb_wsi_contract.py b/tests/dxvm/test_ahb_wsi_contract.py
+new file mode 100644
+index 0000000..8db98b2
+--- /dev/null
++++ b/tests/dxvm/test_ahb_wsi_contract.py
+@@ -0,0 +1,31 @@
++#!/usr/bin/env python3
++"""Contract test for the native AHardwareBuffer WSI ABI surface.
++
++Reads the Mesa WSI sources and asserts that the declarations required by the
++AHardwareBuffer swapchain path are present.  Later tasks append assertions
++here as the implementation grows, so this stays the single contract test.
++
++Usage:
++    python3 /root/workspace/mesa/tests/dxvm/test_ahb_wsi_contract.py
++"""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++
++
++def source(relative_path: str) -> str:
++    return (MESA_ROOT / relative_path).read_text(errors="replace")
++
++
++private_h = source("src/vulkan/wsi/wsi_common_private.h")
++common_h = source("src/vulkan/wsi/wsi_common.h")
++meson_build = source("src/vulkan/wsi/meson.build")
++
++assert "WSI_IMAGE_TYPE_AHB" in private_h
++assert "struct AHardwareBuffer_Desc *ahardware_buffer_desc" in private_h
++assert "struct AHardwareBuffer *ahardware_buffer" in private_h
++assert "bool wants_ahardware_buffer" in common_h
++assert "GetAndroidHardwareBufferPropertiesANDROID" in common_h
++assert "wsi_common_ahardware_buffer.c" in meson_build
++
++print("PASS: AHB WSI ABI surface")

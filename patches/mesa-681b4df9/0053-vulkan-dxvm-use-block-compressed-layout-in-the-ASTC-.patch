@@ -1,0 +1,176 @@
+From 8f3871a92df63c170a3cf5531f18244a4809a9c0 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:06:51 +0000
+Subject: [PATCH 53/63] vulkan/dxvm: use block-compressed layout in the ASTC
+ copy path
+
+Compute the source block layout once per region with
+dxvm_bcn_copy_layout() and use it for the staging buffer size and the
+transcode row stride. For block-compressed formats bufferRowLength and
+bufferImageHeight are already expressed in blocks, so the inline
+(bufferRowLength + 3) / 4 conversion is dropped.
+
+The staging buffer now covers every array layer and depth slice; the
+per-slice transcode loop is a later change.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_device.c           | 28 ++++-----
+ tests/dxvm/test_bcn_copy_path_layout.py | 84 +++++++++++++++++++++++++
+ 2 files changed, 98 insertions(+), 14 deletions(-)
+ create mode 100644 tests/dxvm/test_bcn_copy_path_layout.py
+
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index f529e43..81294be 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -19,6 +19,7 @@
+ #include "spirv_edit.h"
+ #include "artifacts.h"
+ #include "dxvm_astc.h"
++#include "dxvm_bcn_copy.h"
+ #include "dxvm_checks.h"
+ 
+ static const uint32_t s3tc_spv[] = {
+@@ -1652,13 +1653,21 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             WLOGD("[BCN-ASTC] depth > 1 (%u), only first slice will be transcoded", region->imageExtent.depth);
+          }
+ 
+-         // Calculate block dimensions
+-         uint32_t blocks_x = (region->imageExtent.width + 3) / 4;
+-         uint32_t blocks_y = (region->imageExtent.height + 3) / 4;
++         // Source block layout. For block-compressed formats bufferRowLength
++         // and bufferImageHeight are already expressed in blocks.
++         struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
++            region->imageExtent,
++            region->imageSubresource.layerCount,
++            region->bufferRowLength,
++            region->bufferImageHeight,
++            get_bc_block_size(wimg->original_format));
++
++         uint32_t blocks_x = layout.blocks_x;
++         uint32_t blocks_y = layout.blocks_y;
+          uint32_t block_count = dxvm_bcn_astc_block_count(region->imageExtent.width, region->imageExtent.height);
+ 
+          // Allocate staging buffer for ASTC blocks (16 bytes per 4x4 block)
+-         size_t staging_size = block_count * 16;
++         size_t staging_size = layout.staging_bytes;
+          VkBuffer stagingBuffer;
+          VkDeviceMemory stagingBufferMemory;
+          result = CreateStagingBuffer(
+@@ -1705,15 +1714,6 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+          return;
+       }
+ 
+-      // Calculate source row stride in blocks from bufferRowLength
+-      // bufferRowLength is in texels, convert to blocks
+-      uint32_t src_row_stride_in_blocks = 0;
+-      if (region->bufferRowLength > 0) {
+-         src_row_stride_in_blocks = (region->bufferRowLength + 3) / 4;
+-      } else {
+-         src_row_stride_in_blocks = blocks_x;
+-      }
+-
+       // Transcode BCn to ASTC
+       bool transcode_ok = dxvm_transcode_bcn_to_astc(
+          wimg->original_format,
+@@ -1721,7 +1721,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+          dstData,
+          blocks_x,
+          blocks_y,
+-         src_row_stride_in_blocks);
++         layout.row_stride_blocks);
+ 
+       // Diagnostic marker
+       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+diff --git a/tests/dxvm/test_bcn_copy_path_layout.py b/tests/dxvm/test_bcn_copy_path_layout.py
+new file mode 100644
+index 0000000..e4862ae
+--- /dev/null
++++ b/tests/dxvm/test_bcn_copy_path_layout.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++"""Source test for the DXVM ASTC copy path using the layout helper.
++
++The BCn -> ASTC buffer-to-image copy path in dxvm_device.c must derive the
++source row stride from dxvm_bcn_copy_layout() instead of converting
++bufferRowLength from texels to blocks by hand.
++
++Usage:
++    python3 tests/dxvm/test_bcn_copy_path_layout.py
++"""
++import re
++import sys
++from pathlib import Path
++
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++DEVICE_C = MESA_ROOT / "src" / "vulkan" / "dxvm" / "dxvm_device.c"
++
++
++def test_uses_copy_layout_helper(content: str) -> bool:
++    """dxvm_device.c includes the helper header and calls the helper."""
++    all_pass = True
++
++    checks = [
++        ('#include "dxvm_bcn_copy.h"', "Includes dxvm_bcn_copy.h"),
++        ("dxvm_bcn_copy_layout(", "Calls dxvm_bcn_copy_layout()"),
++    ]
++
++    for pattern, desc in checks:
++        if pattern in content:
++            print(f"  {desc}: PASS")
++        else:
++            print(f"  {desc}: FAIL - pattern '{pattern}' not found")
++            all_pass = False
++
++    return all_pass
++
++
++def test_no_texel_to_block_conversion(content: str) -> bool:
++    """bufferRowLength is already in blocks; no texel conversion remains."""
++    pattern = "(region->bufferRowLength + 3) / 4"
++
++    if pattern in content:
++        print(f"  Removes the texel-to-block conversion: FAIL - found '{pattern}'")
++        return False
++
++    print("  Removes the texel-to-block conversion: PASS")
++    return True
++
++
++def test_transcode_stride_from_layout(content: str) -> bool:
++    """The stride argument to dxvm_transcode_bcn_to_astc is layout.row_stride_blocks."""
++    call = re.search(r"dxvm_transcode_bcn_to_astc\(.*?\);", content, re.DOTALL)
++    if call is None:
++        print("  Passes layout.row_stride_blocks to transcode: FAIL - "
++              "dxvm_transcode_bcn_to_astc() call not found")
++        return False
++
++    if "layout.row_stride_blocks" in call.group(0):
++        print("  Passes layout.row_stride_blocks to transcode: PASS")
++        return True
++
++    print("  Passes layout.row_stride_blocks to transcode: FAIL - "
++          "stride argument is not layout.row_stride_blocks")
++    return False
++
++
++def main() -> int:
++    if not DEVICE_C.is_file():
++        print(f"FAIL: {DEVICE_C} not found", file=sys.stderr)
++        return 1
++
++    content = DEVICE_C.read_text()
++
++    all_pass = True
++    all_pass &= test_uses_copy_layout_helper(content)
++    all_pass &= test_no_texel_to_block_conversion(content)
++    all_pass &= test_transcode_stride_from_layout(content)
++
++    return 0 if all_pass else 1
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+\ No newline at end of file

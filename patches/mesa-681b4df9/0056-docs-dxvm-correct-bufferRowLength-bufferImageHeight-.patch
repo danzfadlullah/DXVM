@@ -1,0 +1,144 @@
+From 7ad647e8d86b4323b9b6d3127d463b0847d32636 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:30:03 +0000
+Subject: [PATCH 56/63] docs/dxvm: correct bufferRowLength/bufferImageHeight
+ units
+
+The spec and plan claimed the copy fields are in blocks for
+block-compressed formats; they are in texels and are converted with
+(value + 3) / 4. Also update the plan's layout formula and test vectors to
+match what shipped.
+
+Generated-by: LLM
+---
+ .../plans/2026-12-01-dxvm-bcn-multi-slice.md  | 42 +++++++++++--------
+ .../specs/2026-12-01-bcnbench-test-design.md  |  9 ++--
+ 2 files changed, 30 insertions(+), 21 deletions(-)
+
+diff --git a/docs/superpowers/plans/2026-12-01-dxvm-bcn-multi-slice.md b/docs/superpowers/plans/2026-12-01-dxvm-bcn-multi-slice.md
+index 79816a0..cde877a 100644
+--- a/docs/superpowers/plans/2026-12-01-dxvm-bcn-multi-slice.md
++++ b/docs/superpowers/plans/2026-12-01-dxvm-bcn-multi-slice.md
+@@ -16,14 +16,14 @@
+ - Tests run as plain scripts: `python3 tests/dxvm/<file>.py` (no pytest).
+ - Output library name stays `libvulkan_wrapper.so`; no layer env, no silent software fallback.
+ - ASTC payload is always 16 bytes per 4x4 block; BCn block size is 8 for BC1/BC4, 16 for everything else (`get_bc_block_size`).
+-- `VkBufferImageCopy::bufferRowLength` and `bufferImageHeight` are in **blocks** for block-compressed formats.
++- `VkBufferImageCopy::bufferRowLength` and `bufferImageHeight` are in **texels** for all formats, including block-compressed ones; convert to blocks with `(value + 3) / 4` (`0` still means tightly packed, falling back to `blocks_x`/`blocks_y`).
+ - Do not touch the legacy path (`DXVM_BCN_LEGACY=1`) or the compute-shader/image-view branches.
+ - Keep changes surgical: no unrelated refactors, no reformatting of untouched lines.
+ - Commits carry the Mesa trailer `Generated-by: LLM`.
+ 
+ ## Review Focus
+ 
+-- Upload with `bufferRowLength` set to a block count that is not a multiple of 4 (a wrong `/4` turns 7 into 2 and shears every row).
++- Upload with a padded `bufferRowLength` in texels (for example 36 for a 32-texel-wide image): the `(value + 3) / 4` conversion must turn it into 9 blocks. Omitting the conversion leaves 36 as the block stride and makes every row read four times too far.
+ - Array upload where `layerCount > 1` and `bufferImageHeight` is set: slice pitch must be `rowLength * imageHeight * block_size`, not `rowLength * extent.height`.
+ - 3D upload with `extent.depth > 1`: every slice must be transcoded, and the staging buffer must be big enough that the final copy cannot read past it.
+ - BC1/BC4 (8-byte blocks) mixed with BC2/BC3/BC5/BC6H/BC7 (16-byte blocks): the same layout code must produce the right pitch for both.
+@@ -49,16 +49,18 @@
+ Create `tests/dxvm/test_bcn_copy_layout_host.py`. It must compile a C program that includes `dxvm_bcn_copy.h` (with `-I src/vulkan/dxvm -I include`) and assert these cases:
+ 
+ ```c
+-/* name, extent, layers, rowLength, imageHeight, blockSize -> rowStride, imgHeight, slicePitch, staging */
+-{ "tight-bc1",     {32,32,1}, 1, 0, 0, 8,  8, 8,  512,  1024 },
+-{ "padded-bc3",    {32,32,1}, 1, 12, 10, 16, 12, 10, 1920, 1024 },
+-{ "rowlen-blocks", {32,32,1}, 1, 7, 0, 8,   7, 8,  448,  1024 },
+-{ "array2-bc1",    {64,64,1}, 2, 0, 0, 8,  16, 16, 2048, 8192 },
+-{ "array2-padded", {64,64,1}, 2, 12, 10, 8, 12, 10, 960,  8192 },
+-{ "depth3-bc1",    {16,16,3}, 1, 0, 0, 8,   4, 4,  128,  768 },
+-{ "odd-bc7",       {13,7,1},  1, 0, 0, 16,  4, 2,  128,  128 }
++/* name, extent, layers, rowLength(texels), imageHeight(texels), blockSize -> rowStride, imgHeight, slicePitch, staging */
++{ "tight-bc1",     {32,32,1}, 1, 0,  0,  8,  8,  8,  512,  1024 },
++{ "padded-bc3",    {32,32,1}, 1, 48, 40, 16, 12, 10, 1920, 1024 },
++{ "rowlen-texels", {32,32,1}, 1, 36, 0,  8,  9,  8,  576,  1024 },
++{ "array2-bc1",    {64,64,1}, 2, 0,  0,  8,  16, 16, 2048, 8192 },
++{ "array2-padded", {64,64,1}, 2, 80, 72, 8,  20, 18, 2880, 8192 },
++{ "depth3-bc1",    {16,16,3}, 1, 0,  0,  8,  4,  4,  128,  768 },
++{ "odd-bc7",       {13,7,1},  1, 0,  0,  16, 4,  2,  128,  128 }
+ ```
+ 
++Non-zero `bufferRowLength`/`bufferImageHeight` are at least the corresponding extent and a multiple of 4, as Vulkan valid usage requires.
++
+ Also assert `dxvm_bcn_slice_offset(&layout, 1) == slice_pitch_bytes` and that a zero `layerCount`/`depth` is treated as 1.
+ 
+ Run it and confirm it fails because the header does not exist:
+@@ -70,17 +72,17 @@ Expected: FAIL, `dxvm_bcn_copy.h not found`.
+ 
+ - [ ] **Step 2: Add the header with the current (wrong) arithmetic moved in**
+ 
+-Create `src/vulkan/dxvm/dxvm_bcn_copy.h` containing the struct and both functions, but with the arithmetic the layer uses today: `row_stride_blocks = (bufferRowLength + 3) / 4` when `bufferRowLength` is non-zero, `image_height_blocks = blocks_y` always (imageHeight ignored), and `staging_bytes` without `layers`/`depth`.
++Create `src/vulkan/dxvm/dxvm_bcn_copy.h` containing the struct and both functions, but with the arithmetic the layer uses today: `row_stride_blocks = bufferRowLength` when `bufferRowLength` is non-zero, `image_height_blocks = blocks_y` always (imageHeight ignored), and `staging_bytes` without `layers`/`depth`.
+ 
+-Run the test again. Expected: FAIL on `rowlen-blocks` (got 2, want 7), `padded-bc3` (row/imageHeight wrong), `array2-bc1` and `depth3-bc1` (staging too small).
++Run the test again. Expected: FAIL on `rowlen-texels` (got 36, want 9), `padded-bc3` (row/imageHeight wrong), `array2-bc1` and `depth3-bc1` (staging too small).
+ 
+ - [ ] **Step 3: Implement the correct layout**
+ 
+ Replace the arithmetic with:
+ 
+ ```
+-row_stride_blocks   = bufferRowLength ? bufferRowLength : blocks_x;
+-image_height_blocks = bufferImageHeight ? bufferImageHeight : blocks_y;
++row_stride_blocks   = bufferRowLength ? (bufferRowLength + 3) / 4 : blocks_x;
++image_height_blocks = bufferImageHeight ? (bufferImageHeight + 3) / 4 : blocks_y;
+ slice_pitch_bytes   = (uint64_t)row_stride_blocks * image_height_blocks * block_size;
+ staging_bytes       = (uint64_t)blocks_x * blocks_y * 16 * layers * depth;
+ layers              = layerCount ? layerCount : 1;
+@@ -96,7 +98,7 @@ blocks_y            = (extent.height + 3) / 4;
+ ```
+ cd /root/workspace/mesa && python3 tests/dxvm/test_bcn_copy_layout_host.py
+ ```
+-Expected: PASS for all six cases.
++Expected: PASS for all seven cases.
+ 
+ - [ ] **Step 5: Commit**
+ 
+@@ -123,7 +125,8 @@ Create `tests/dxvm/test_bcn_copy_path_layout.py` (same style as `tests/dxvm/test
+ 
+ - includes `"dxvm_bcn_copy.h"`,
+ - calls `dxvm_bcn_copy_layout(`,
+-- no longer contains `(region->bufferRowLength + 3) / 4`,
++- checks that `dxvm_bcn_copy.h` performs the texel→block conversion (both `(bufferRowLength + 3) / 4` and `(bufferImageHeight + 3) / 4`),
++- sizes the staging buffer from `layout.staging_bytes`,
+ - uses `layout.row_stride_blocks` as the stride argument to `dxvm_transcode_bcn_to_astc`.
+ 
+ Run: `python3 tests/dxvm/test_bcn_copy_path_layout.py` — expected FAIL on all four checks.
+@@ -133,9 +136,14 @@ Run: `python3 tests/dxvm/test_bcn_copy_path_layout.py` — expected FAIL on all
+ In the ASTC branch, after the source-mapping succeeds and before the staging buffer is created:
+ 
+ ```c
++uint32_t layer_count = region->imageSubresource.layerCount;
++if (layer_count == VK_REMAINING_ARRAY_LAYERS) {
++   layer_count = wimg->vk.array_layers - region->imageSubresource.baseArrayLayer;
++}
++
+ struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
+    region->imageExtent,
+-   region->imageSubresource.layerCount,
++   layer_count,
+    region->bufferRowLength,
+    region->bufferImageHeight,
+    get_bc_block_size(wimg->original_format));
+diff --git a/docs/superpowers/specs/2026-12-01-bcnbench-test-design.md b/docs/superpowers/specs/2026-12-01-bcnbench-test-design.md
+index 75ad3ac..4649e90 100644
+--- a/docs/superpowers/specs/2026-12-01-bcnbench-test-design.md
++++ b/docs/superpowers/specs/2026-12-01-bcnbench-test-design.md
+@@ -245,12 +245,13 @@ Tiga perubahan pada jalur ASTC di `dxvm_device.c` (`dxvm_CmdCopyBufferToImage`):
+    staging hanya berisi satu layer, sehingga copy membaca di luar staging (UB/crash)
+    untuk array dan 3D — bukan sekadar data salah.
+ 2. **Satuan buffer untuk format terkompresi.** `VkBufferImageCopy::bufferRowLength` dan
+-   `bufferImageHeight` sudah dalam satuan **blok** untuk format terkompresi, jadi
+-   `stride_blocks = bufferRowLength` (bukan `(bufferRowLength + 3) / 4`) dan
++   `bufferImageHeight` tetap dalam satuan **texel** meski formatnya terkompresi (valid usage
++   Vulkan mewajibkan nilainya kelipatan 4), jadi keduanya dikonversi ke blok dengan
++   `(nilai + 3) / 4`: `stride_blocks = (bufferRowLength + 3) / 4` dan
+    `slicePitch = rowLength_blocks * imageHeight_blocks * block_size`, dengan fallback
+    `blocks_x`/`blocks_y` bila nilainya 0.
+-3. **`bufferImageHeight` dihormati** sebagai tinggi gambar dalam blok, sehingga row
+-   padding antar-slice tidak lagi diabaikan.
++3. **`bufferImageHeight` dihormati** sebagai tinggi gambar dalam texel yang dikonversi ke blok,
++   sehingga row padding antar-slice tidak lagi diabaikan.
+ 
+ Acceptance:
+ 

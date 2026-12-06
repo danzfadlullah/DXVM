@@ -1,0 +1,74 @@
+From b44d9655c0f1893b260576f19e14a755a3a07257 Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 19:43:03 +0000
+Subject: [PATCH 13/63] fix(dxvm): initialize allocation accounting on emulated
+ path
+
+map_memory_placed enables the dmabuf allocation path; tracking used an allocate_info initialized only in the fallback branch, causing OOB access/crash in vkAllocateMemory for 32-bit apps.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_device_memory.c      |  4 ++--
+ tests/dxvm/test_allocate_memory_uninit.py | 26 +++++++++++++++++++++++
+ 2 files changed, 28 insertions(+), 2 deletions(-)
+ create mode 100644 tests/dxvm/test_allocate_memory_uninit.py
+
+diff --git a/src/vulkan/dxvm/dxvm_device_memory.c b/src/vulkan/dxvm/dxvm_device_memory.c
+index 1a8e4dc..ae3cd1e 100644
+--- a/src/vulkan/dxvm/dxvm_device_memory.c
++++ b/src/vulkan/dxvm/dxvm_device_memory.c
+@@ -327,6 +327,7 @@ DXVM_AllocateMemory(VkDevice _device,
+                        VkDeviceMemory* pMemory) {
+     VK_FROM_HANDLE(dxvm_device, device, _device);
+     struct dxvm_device_memory *mem;
++    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
+     VkResult result;
+ 
+     bool debug = should_log_memory_debug();
+@@ -397,13 +398,12 @@ DXVM_AllocateMemory(VkDevice _device,
+     }
+ 
+ out:
+-    simple_mtx_unlock(&mem->device->resource_mutex);
++    simple_mtx_unlock(&device->resource_mutex);
+     if (debug) WLOGD("vkAllocateMemory returned %d", result);
+     goto tracking;
+ 
+ fallback:
+     if (debug) WLOGD("Dispatching to vkAllocateMemory (not emulating AllocateMemory)");
+-    VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
+     result = CHECK(AllocateMemory(_device, &allocate_info, pAllocator, pMemory));
+     if (debug) WLOGD("vkAllocateMemory returned %d", result);
+ 
+diff --git a/tests/dxvm/test_allocate_memory_uninit.py b/tests/dxvm/test_allocate_memory_uninit.py
+new file mode 100644
+index 0000000..f4158ff
+--- /dev/null
++++ b/tests/dxvm/test_allocate_memory_uninit.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++"""Regression: DXVM_AllocateMemory must not use uninitialized accounting data.
++
++When map_memory_placed is enabled, AllocateMemory takes the emulated dmabuf
++path. That path jumps to `tracking:` and previously used an `allocate_info`
++local initialized only in the fallback branch, causing stack garbage to index
++`allocated_memory[64]` (out-of-bounds write / crash inside vkAllocateMemory).
++The unlock must also use the function's `device`, not a possibly-null `mem`.
++"""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_device_memory.c").read_text(errors="replace")
++
++start = src.index("DXVM_AllocateMemory(")
++end = src.index("DXVM_MapMemory2(", start)
++body = src[start:end]
++
++assert "allocate_info = *pAllocateInfo;" in body[:body.index("bool debug") + 400], (
++    "allocate_info must be initialized before any branch/goto"
++)
++assert "mem->device->resource_mutex" not in body, (
++    "unlock must use device, not mem (mem may be NULL on create failure)"
++)
++
++print("PASS: AllocateMemory accounting and unlock are safe")

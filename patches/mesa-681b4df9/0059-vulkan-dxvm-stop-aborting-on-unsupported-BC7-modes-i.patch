@@ -1,0 +1,35 @@
+From f0fcebdc1771ad8d1f496512ed0f65dd34239e35 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 15:57:38 +0000
+Subject: [PATCH 59/63] vulkan/dxvm: stop aborting on unsupported BC7 modes in
+ fast_pack_astc
+
+basist::bc7f::fast_pack_astc asserted 0 (abort) in its default case, which
+handles BC7 modes 4/5 (dual-plane, 3 partitions). Those modes are reached
+by the BCn->ASTC path for some block patterns, so a debug build aborted
+and a release build silently returned transcode=fail. Drop the assertion and
+return false so the transcode is reported as transcode=fail instead of
+crashing the process. A full implementation of modes 4/5 is tracked
+separately.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/third_party/basisu/basisu_transcoder.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/vulkan/dxvm/third_party/basisu/basisu_transcoder.cpp b/src/vulkan/dxvm/third_party/basisu/basisu_transcoder.cpp
+index f3d5593..a0f9275 100644
+--- a/src/vulkan/dxvm/third_party/basisu/basisu_transcoder.cpp
++++ b/src/vulkan/dxvm/third_party/basisu/basisu_transcoder.cpp
+@@ -39356,7 +39356,10 @@ namespace bc7f
+ 		}
+ 		default:
+ 		{
+-			assert(0);
++			/* fast_pack_astc does not implement BC7 modes 4/5 (dual-plane,
++			 * 3 partitions). Fall through gracefully instead of aborting so
++			 * the transcode is reported as transcode=fail rather than crashing
++			 * the process. A full implementation is tracked separately. */
+ 			log_blk.m_error_flag = true;
+ 			return false;
+ 		}

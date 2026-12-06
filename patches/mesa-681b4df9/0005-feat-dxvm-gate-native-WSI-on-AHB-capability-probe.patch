@@ -1,0 +1,1958 @@
+From 74ebc7f1da5da1ada5c072b08d5515c40c7fa4ce Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 01:08:14 +0000
+Subject: [PATCH 05/63] feat(dxvm): gate native WSI on AHB capability probe
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_instance.c        | 821 +++++++++++++++++++++++++
+ src/vulkan/dxvm/dxvm_objects.h         | 277 +++++++++
+ src/vulkan/dxvm/dxvm_physical_device.c | 808 ++++++++++++++++++++++++
+ tests/dxvm/test_ahb_wsi_contract.py    |   9 +
+ 4 files changed, 1915 insertions(+)
+ create mode 100644 src/vulkan/dxvm/dxvm_instance.c
+ create mode 100644 src/vulkan/dxvm/dxvm_objects.h
+ create mode 100644 src/vulkan/dxvm/dxvm_physical_device.c
+
+diff --git a/src/vulkan/dxvm/dxvm_instance.c b/src/vulkan/dxvm/dxvm_instance.c
+new file mode 100644
+index 0000000..3869c12
+--- /dev/null
++++ b/src/vulkan/dxvm/dxvm_instance.c
+@@ -0,0 +1,821 @@
++#include "dxvm_private.h"
++#include "dxvm_entrypoints.h"
++#include "vk_alloc.h"
++#include "vk_common_entrypoints.h"
++#include "vk_dispatch_table.h"
++#include "vk_extensions.h"
++#include "vk_util.h"
++#include "vk_debug_utils.h"
++#include "dxvm_debug.h"
++#include "graphics_env_hooks.h"
++
++#include <dlfcn.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++
++const struct vk_instance_extension_table dxvm_instance_extensions = {
++   .KHR_get_surface_capabilities2 = true,
++   /* DXVK 3.x picks this up and asks the Windows Vulkan loader for it. Older
++    * vulkan-1.dll builds bundled with Wine/Proton do not know this extension
++    * and reject vkCreateInstance before winevulkan ever sees it. Hide it so
++    * DXVK falls back to plain VK_KHR_surface. */
++   .EXT_surface_maintenance1 = false,
++   .KHR_surface_protected_capabilities = false,
++   .KHR_surface = true,
++   /* Winlator/Wine asks for VK_KHR_win32_surface on the Windows side.  DXVM
++    * absorbs it: the flag is reported to the app but is filtered out before
++    * the underlying Mali ICD sees it. */
++   .KHR_win32_surface = true,
++   /* WineVulkan translates Windows VK_KHR_win32_surface into a host XLIB
++    * surface.  DXVM has no XLIB WSI in the Android build, so we advertise the
++    * extension and create a headless surface instead. */
++   .KHR_xlib_surface = true,
++   .EXT_swapchain_colorspace = true,
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++   .KHR_android_surface = true,
++#endif
++#ifdef VK_USE_PLATFORM_XCB_KHR
++   .KHR_xcb_surface = true,
++#endif
++#ifdef VK_USE_PLATFORM_XLIB_KHR
++   .KHR_xlib_surface = true,
++#endif
++#ifdef VK_USE_PLATFORM_WAYLAND_KHR
++   .KHR_wayland_surface = true,
++#endif
++#ifdef VK_USE_PLATFORM_DISPLAY_KHR
++   .KHR_display = true,
++   .KHR_get_display_properties2 = true,
++   .EXT_display_surface_counter = true,
++   .EXT_acquire_drm_display = true,
++   .EXT_direct_mode_display = true,
++#endif
++   .EXT_headless_surface = true,
++};
++
++static void *vulkan_library_handle;
++static PFN_vkCreateInstance dispatch_create_instance;
++static PFN_vkGetInstanceProcAddr dispatch_get_instance_proc_addr;
++static PFN_vkEnumerateInstanceVersion enumerate_instance_version;
++static PFN_vkEnumerateInstanceExtensionProperties enumerate_instance_extension_properties;
++static PFN_vkEnumerateInstanceLayerProperties _vkEnumerateInstanceLayerProperties;
++static struct vk_instance_extension_table *supported_instance_extensions;
++
++typedef void *(*dxvm_icd_gipa_t)(void *, const char *);
++typedef void *(*dxvm_adrenotools_open_t)(int, int, const char *, const char *,
++                                         const char *, const char *, const char *,
++                                         void **);
++
++#ifdef __LP64__
++#define DEFAULT_VULKAN_PATH "/system/lib64/libvulkan.so"
++#else
++#define DEFAULT_VULKAN_PATH "/system/lib/libvulkan.so"
++#endif
++
++static bool g_intercepted_layer_path = false;
++
++static void
++dxvm_load_dispatch_from_handle(void *handle)
++{
++   *(void **)&dispatch_create_instance = dlsym(handle, "vkCreateInstance");
++   *(void **)&dispatch_get_instance_proc_addr =
++      dlsym(handle, "vkGetInstanceProcAddr");
++   *(void **)&enumerate_instance_version =
++      dlsym(handle, "vkEnumerateInstanceVersion");
++   *(void **)&enumerate_instance_extension_properties =
++      dlsym(handle, "vkEnumerateInstanceExtensionProperties");
++   *(void **)&_vkEnumerateInstanceLayerProperties =
++      dlsym(handle, "vkEnumerateInstanceLayerProperties");
++
++   /* A real ICD usually exports only vk_icdGetInstanceProcAddr. */
++   dxvm_icd_gipa_t icd_gipa = NULL;
++   *(void **)&icd_gipa = dlsym(handle, "vk_icdGetInstanceProcAddr");
++   if (icd_gipa) {
++      if (!dispatch_create_instance)
++         *(void **)&dispatch_create_instance =
++            icd_gipa(NULL, "vkCreateInstance");
++      if (!dispatch_get_instance_proc_addr)
++         *(void **)&dispatch_get_instance_proc_addr =
++            icd_gipa(NULL, "vkGetInstanceProcAddr");
++      if (!enumerate_instance_version)
++         *(void **)&enumerate_instance_version =
++            icd_gipa(NULL, "vkEnumerateInstanceVersion");
++      if (!enumerate_instance_extension_properties)
++         *(void **)&enumerate_instance_extension_properties =
++            icd_gipa(NULL, "vkEnumerateInstanceExtensionProperties");
++      if (!_vkEnumerateInstanceLayerProperties)
++         *(void **)&_vkEnumerateInstanceLayerProperties =
++            icd_gipa(NULL, "vkEnumerateInstanceLayerProperties");
++   }
++}
++
++static void *
++dxvm_open_with_adrenotools(const char *path, const char *name, const char *hooks)
++{
++   void *lib = dlopen("libadrenotools.so", RTLD_NOW | RTLD_LOCAL);
++   if (!lib) {
++      WLOG("adrenotools unavailable: %s", dlerror());
++      return NULL;
++   }
++
++   dxvm_adrenotools_open_t open_fn = NULL;
++   *(void **)&open_fn = dlsym(lib, "adrenotools_open_libvulkan");
++   if (!open_fn) {
++      WLOGE("adrenotools_open_libvulkan not found");
++      return NULL;
++   }
++
++   /* Adrenotools needs a writable temp dir.  The driver directory itself is
++    * under /vendor and is not writable from the app namespace. */
++   const char *temp_base = hooks ? hooks : path;
++   char *temp = NULL;
++   if (asprintf(&temp, "%s/dxvm-temp", temp_base) < 0)
++      return NULL;
++   mkdir(temp, S_IRWXU | S_IRWXG);
++
++   void *ret = open_fn(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, temp, hooks,
++                       path, name, NULL, NULL);
++   free(temp);
++   return ret;
++}
++
++static void *
++dxvm_open_direct_driver(const char *path, const char *name)
++{
++   char *driver = NULL;
++   if (path && name) {
++      struct stat sb;
++      if (stat(path, &sb) == 0 && S_ISREG(sb.st_mode)) {
++         /* Caller passed a file plus a stale name; the file wins. */
++         driver = strdup(path);
++      } else if (asprintf(&driver, "%s/%s", path, name) < 0) {
++         return NULL;
++      }
++   } else if (path) {
++      driver = strdup(path);
++   }
++
++   void *handle = NULL;
++   if (driver) {
++      handle = dlopen(driver, RTLD_NOW | RTLD_LOCAL);
++      if (handle)
++         WLOG("loaded direct driver %s", driver);
++      free(driver);
++   }
++   return handle;
++}
++
++/* Directory containing this ICD.  Winlator/Bannerlator keep the helper hook
++ * libraries next to libvulkan_wrapper.so, so use that as the default hooks
++ * path instead of requiring the user to set ADRENOTOOLS_HOOKS_PATH. */
++static char *
++dxvm_module_dir(void)
++{
++   Dl_info info;
++   if (!dladdr((void *)(uintptr_t)&dxvm_open_direct_driver, &info) ||
++       !info.dli_fname)
++      return NULL;
++
++   char *path = strdup(info.dli_fname);
++   if (!path)
++      return NULL;
++
++   char *slash = strrchr(path, '/');
++   if (!slash) {
++      free(path);
++      return NULL;
++   }
++   slash[1] = '\0';
++   return path;
++}
++
++/* Resolve symlinks such as /vendor/lib64/hw/vulkan.mali.so to the real file
++ * (e.g. /vendor/lib64/hw/mt6878/vulkan.mali.so) before handing it to
++ * adrenotools.  Plain dlopen() on the /vendor path is blocked by the app's
++ * linker namespace. */
++static void *
++dxvm_open_adrenotools_file(const char *file, const char *hooks)
++{
++   char *resolved = realpath(file, NULL);
++   if (!resolved)
++      return NULL;
++
++   char *slash = strrchr(resolved, '/');
++   if (!slash) {
++      free(resolved);
++      return NULL;
++   }
++
++   char *name = strdup(slash + 1);
++   slash[1] = '\0';
++   WLOG("adrenotools driver %s (dir=%s name=%s hooks=%s)", file, resolved,
++        name ? name : "(null)", hooks ? hooks : "(null)");
++
++   void *handle = name ? dxvm_open_with_adrenotools(resolved, name, hooks) : NULL;
++   free(name);
++   free(resolved);
++   return handle;
++}
++
++static void *
++dxvm_open_env_driver(const char *path, const char *name, const char *hooks)
++{
++   struct stat sb;
++   if (!path || stat(path, &sb) != 0)
++      return NULL;
++
++   if (S_ISREG(sb.st_mode))
++      return dxvm_open_adrenotools_file(path, hooks);
++
++   if (!S_ISDIR(sb.st_mode))
++      return NULL;
++
++   if (name) {
++      char *file = NULL;
++      if (asprintf(&file, "%s/%s", path, name) < 0)
++         return NULL;
++      void *handle = dxvm_open_adrenotools_file(file, hooks);
++      free(file);
++      return handle;
++   }
++
++   static const char *names[] = {
++      "vulkan.mali.so",
++      "vulkan.mali_0.so",
++      "vulkan.panfrost.so",
++   };
++   for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++      char *file = NULL;
++      if (asprintf(&file, "%s/%s", path, names[i]) < 0)
++         continue;
++      void *handle = dxvm_open_adrenotools_file(file, hooks);
++      free(file);
++      if (handle)
++         return handle;
++   }
++   return NULL;
++}
++
++static void *
++dxvm_open_known_driver(const char *hooks)
++{
++   static const char *paths[] = {
++      "/vendor/lib64/hw/vulkan.mali.so",
++      "/vendor/lib64/hw/mt6878/vulkan.mali.so",
++      "/vendor/lib64/hw/mt6878/vulkan.mali_0.so",
++      "/vendor/lib64/hw/vulkan.mali_0.so",
++      "/vendor/lib64/libvulkan_mali.so",
++      "/vendor/lib64/hw/vulkan.panfrost.so",
++      "/vendor/lib64/libvulkan_panfrost.so",
++      "/system/lib64/hw/vulkan.mali.so",
++      "/system/lib64/hw/vulkan.panfrost.so",
++   };
++
++   /* Always try the isolated adrenotools namespace first: /vendor paths are
++    * not in the default app linker namespace. */
++   for (unsigned i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
++      void *handle = dxvm_open_adrenotools_file(paths[i], hooks);
++      if (handle) {
++         WLOG("loaded driver via adrenotools %s", paths[i]);
++         return handle;
++      }
++   }
++
++   /* Direct dlopen only for paths permitted by the default namespace. */
++   static const char *system_paths[] = {
++      "/system/lib64/hw/vulkan.mali.so",
++      "/system/lib64/hw/vulkan.panfrost.so",
++   };
++   for (unsigned i = 0; i < sizeof(system_paths) / sizeof(system_paths[0]); i++) {
++      void *handle = dlopen(system_paths[i], RTLD_NOW | RTLD_LOCAL);
++      if (handle) {
++         WLOG("loaded driver %s", system_paths[i]);
++         return handle;
++      }
++   }
++   return NULL;
++}
++
++static void *
++get_vulkan_handle_icd(void)
++{
++   char *path = getenv("ADRENOTOOLS_DRIVER_PATH");
++   char *name = getenv("ADRENOTOOLS_DRIVER_NAME");
++   char *hooks = getenv("ADRENOTOOLS_HOOKS_PATH");
++   char *owned_hooks = NULL;
++
++#ifdef __TERMUX__
++   if (!hooks && getenv("PREFIX")) {
++      if (asprintf(&hooks, "%s/%s", getenv("PREFIX"), "lib") >= 0)
++         owned_hooks = hooks;
++   }
++#endif
++   if (!hooks) {
++      owned_hooks = dxvm_module_dir();
++      hooks = owned_hooks;
++   }
++
++   void *handle = NULL;
++   if (CHECK_FLAG("USE_VVL"))
++      g_intercepted_layer_path = set_layer_paths();
++
++   if (path) {
++      WLOG("get_vulkan_handle: hooks=%s, path=%s, name=%s",
++           hooks ? hooks : "(null)", path, name ? name : "(null)");
++      handle = dxvm_open_env_driver(path, name, hooks);
++      if (handle)
++         goto out;
++      WLOGE("adrenotools path failed, trying direct driver");
++      handle = dxvm_open_direct_driver(path, name);
++      if (handle)
++         goto out;
++   }
++
++   handle = dxvm_open_known_driver(hooks);
++   if (handle)
++      goto out;
++
++   WLOG("get_vulkan_handle: falling back to %s", DEFAULT_VULKAN_PATH);
++   handle = dlopen(DEFAULT_VULKAN_PATH, RTLD_NOW | RTLD_LOCAL);
++
++out:
++   free(owned_hooks);
++   return handle;
++}
++
++static void *
++get_vulkan_handle(void)
++{
++   return get_vulkan_handle_icd();
++}
++
++static bool
++vulkan_library_init(void)
++{
++   if (vulkan_library_handle)
++      return true;
++
++   should_log();
++
++   vulkan_library_handle = get_vulkan_handle();
++
++   if (vulkan_library_handle) {
++      dxvm_load_dispatch_from_handle(vulkan_library_handle);
++      if (!dispatch_create_instance || !dispatch_get_instance_proc_addr) {
++         WLOGE("loaded Vulkan handle has no usable entrypoints");
++         return false;
++      }
++   } else {
++      WLOGE("Failed to load vulkan handle: %s", dlerror());
++   }
++
++   initialize_cmd_print_masks();
++
++   return vulkan_library_handle ? true : false;
++}
++
++static VkResult dxvm_vulkan_init()
++{
++   VkExtensionProperties props[VK_INSTANCE_EXTENSION_COUNT];
++   uint32_t prop_count = VK_INSTANCE_EXTENSION_COUNT;
++   VkResult result;
++
++   if (supported_instance_extensions)
++      return VK_SUCCESS;
++
++   if (!vulkan_library_init())
++      return VK_ERROR_INCOMPATIBLE_DRIVER;
++
++   result = enumerate_instance_extension_properties(NULL, &prop_count, props);
++   if (result != VK_SUCCESS)
++      return result;
++
++   supported_instance_extensions = malloc(sizeof(*supported_instance_extensions));
++   if (!supported_instance_extensions)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   *supported_instance_extensions = dxvm_instance_extensions;
++
++   for(int i = 0; i < prop_count; i++) {
++      int idx;
++      for (idx = 0; idx < VK_INSTANCE_EXTENSION_COUNT; idx++) {
++         if (strcmp(vk_instance_extensions[idx].extensionName,
++                    props[i].extensionName) == 0)
++            break;
++      }
++
++      if (idx >= VK_INSTANCE_EXTENSION_COUNT)
++         continue;
++
++      supported_instance_extensions->extensions[idx] = true;
++   }
++
++   /* Block extensions that don't work. */
++   supported_instance_extensions->EXT_debug_utils = false;
++   supported_instance_extensions->EXT_debug_report = false;
++   supported_instance_extensions->KHR_device_group_creation = false;
++
++   return VK_SUCCESS;
++}
++
++DXVM_EnumerateInstanceVersion(uint32_t* pApiVersion)
++{
++   if (!vulkan_library_init())
++      return vk_error(NULL, VK_ERROR_INCOMPATIBLE_DRIVER);
++
++   return enumerate_instance_version(pApiVersion);
++}
++
++DXVM_EnumerateInstanceExtensionProperties(const char* pLayerName,
++                                             uint32_t* pPropertyCount,
++                                             VkExtensionProperties* pProperties)
++{
++   VkResult result;
++
++   result = dxvm_vulkan_init();
++   if (result != VK_SUCCESS)
++      return vk_error(NULL, result);
++
++   /* Mesa's shared helper applies vk_android_allowed_instance_extensions when
++    * ANDROID_STRICT is set.  That table is meant for native Android clients and
++    * must not hide Win32 WSI from WineVulkan: DXVK enables VK_KHR_win32_surface
++    * unconditionally, and winevulkan rejects vkCreateInstance if the host ICD
++    * did not advertise it.  DXVM deliberately reports everything it supports. */
++   VK_OUTARRAY_MAKE_TYPED(VkExtensionProperties, out, pProperties, pPropertyCount);
++   bool has_win32 = false;
++   bool has_xlib = false;
++   for (int i = 0; i < VK_INSTANCE_EXTENSION_COUNT; i++) {
++      if (!supported_instance_extensions->extensions[i])
++         continue;
++
++      /* Hidden even if the underlying Mali driver reports them: older Windows
++       * Vulkan loaders bundled with WineVulkan reject these at CreateInstance. */
++      if (strcmp(vk_instance_extensions[i].extensionName,
++                 "VK_EXT_surface_maintenance1") == 0 ||
++          strcmp(vk_instance_extensions[i].extensionName,
++                 "VK_KHR_surface_protected_capabilities") == 0)
++         continue;
++
++      if (strcmp(vk_instance_extensions[i].extensionName,
++                 "VK_KHR_win32_surface") == 0)
++         has_win32 = true;
++      if (strcmp(vk_instance_extensions[i].extensionName,
++                 "VK_KHR_xlib_surface") == 0)
++         has_xlib = true;
++
++      vk_outarray_append_typed(VkExtensionProperties, &out, prop) {
++         *prop = vk_instance_extensions[i];
++      }
++   }
++
++   /* Force Win32 WSI regardless of what the Android ICD table says. */
++   if (!has_win32) {
++      vk_outarray_append_typed(VkExtensionProperties, &out, prop) {
++         *prop = (VkExtensionProperties){ .extensionName = "VK_KHR_win32_surface",
++                                          .specVersion = 6 };
++      }
++   }
++
++   /* WineVulkan needs the host XLIB surface even though the Windows app only
++    * asks for Win32 surface. */
++   if (!has_xlib) {
++      vk_outarray_append_typed(VkExtensionProperties, &out, prop) {
++         *prop = (VkExtensionProperties){ .extensionName = "VK_KHR_xlib_surface",
++                                          .specVersion = 6 };
++      }
++   }
++
++   return vk_outarray_status(&out);
++}
++
++static inline void
++set_dxvm_required_extensions(const struct vk_instance *instance,
++                                uint32_t *enable_extension_count,
++                                const char **enable_extensions)
++{
++   uint32_t count = *enable_extension_count;
++#define REQUIRED_EXTENSION(name) \
++   assert (count < VK_INSTANCE_EXTENSION_COUNT); \
++   if (!instance->enabled_extensions.name && \
++       supported_instance_extensions->name) { \
++      enable_extensions[count++] = "VK_" #name; \
++   }
++   REQUIRED_EXTENSION(KHR_get_physical_device_properties2);
++   REQUIRED_EXTENSION(KHR_external_fence_capabilities);
++   REQUIRED_EXTENSION(KHR_external_memory_capabilities);
++   REQUIRED_EXTENSION(KHR_external_semaphore_capabilities);
++#undef REQUIRED_EXTENSION
++   *enable_extension_count = count;
++}
++
++
++static void dxvm_register_internal_log_callback(struct dxvm_instance *instance)
++{
++    struct vk_debug_utils_messenger *messenger =
++       vk_alloc(&instance->vk.alloc, sizeof(*messenger), 8,
++                VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
++    if (!messenger)
++       return;
++
++    vk_object_base_instance_init(&instance->vk, &messenger->base,
++                                 VK_OBJECT_TYPE_DEBUG_UTILS_MESSENGER_EXT);
++
++    // We want to receive all messages
++    messenger->severity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_VERBOSE_BIT_EXT |
++                          VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT |
++                          VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
++                          VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
++    messenger->type = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
++                      VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
++                      VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
++    messenger->callback = dxvm_debug_callback;
++    messenger->data = NULL;
++   //  mtx_lock(&instance->vk.debug_utils.callbacks_mutex);
++    list_addtail(&messenger->link, &instance->vk.debug_utils.callbacks);
++   //  mtx_unlock(&instance->vk.debug_utils.callbacks_mutex);
++    instance->internal_debug_messenger = messenger;
++}
++
++/* Decide the WSI path once per instance.  With DXVM_WSI_AHB unset the
++ * physical device probes AHardwareBuffer import support; there is no
++ * automatic SW fallback on failure. */
++static void
++dxvm_apply_wsi_env(struct dxvm_instance *instance)
++{
++   const char *ahb = getenv("DXVM_WSI_AHB");
++   if (!ahb) {
++      WLOGD("DXVM_WSI_AHB unset: probing AHardwareBuffer import support");
++      return;
++   }
++
++   if (strcmp(ahb, "1") == 0) {
++      /* Leave MESA_VK_WSI_DEBUG alone: requiring AHB must fail fast, not
++       * quietly re-enable the software WSI path. */
++      instance->force_ahb = true;
++      WLOG("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
++      return;
++   }
++
++   if (strcmp(ahb, "0") == 0) {
++      /* Manual SW selection retained from v0.1. */
++      const int overwrite = 0; /* never clobber an operator's own setting */
++      setenv("MESA_VK_WSI_DEBUG", "sw", overwrite);
++      WLOG("DXVM_WSI_AHB=0: using Mesa software WSI");
++      return;
++   }
++
++   WLOGE("DXVM_WSI_AHB=%s ignored (expected 0 or 1); probing capabilities", ahb);
++}
++
++DXVM_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
++                       const VkAllocationCallbacks *pAllocator,
++                       VkInstance *pInstance)
++{
++   const char *dxvm_enable_extensions[VK_INSTANCE_EXTENSION_COUNT];
++   uint32_t dxvm_enable_extension_count = 0;
++   VkApplicationInfo dxvm_application_info = {};
++   VkInstanceCreateInfo dxvm_create_info = *pCreateInfo;
++   struct vk_instance_dispatch_table dispatch_table;
++   struct dxvm_instance *instance;
++   VkResult result;
++
++   result = dxvm_vulkan_init();
++   if (result != VK_SUCCESS)
++      return vk_error(NULL, result);
++
++   instance = vk_zalloc2(vk_default_allocator(), pAllocator, sizeof(*instance),
++                         8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
++   if (!instance)
++      return vk_error(NULL, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   dxvm_apply_wsi_env(instance);
++
++   vk_instance_dispatch_table_from_entrypoints(
++      &dispatch_table, &dxvm_instance_entrypoints, true);
++   vk_instance_dispatch_table_from_entrypoints(
++      &dispatch_table, &wsi_instance_entrypoints, false);
++
++   result = vk_instance_init(&instance->vk, supported_instance_extensions,
++                             &dispatch_table, pCreateInfo,
++                             pAllocator ? pAllocator : vk_default_allocator());
++
++   if (result != VK_SUCCESS) {
++      WLOGE("vk_instance_init failed: %d (enabledExtensionCount=%u)",
++            result, pCreateInfo->enabledExtensionCount);
++      for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; i++)
++         WLOGE("  enabled[%u]: %s", i, pCreateInfo->ppEnabledExtensionNames[i]);
++      vk_free2(vk_default_allocator(), pAllocator, instance);
++      return vk_error(NULL, result);
++   }
++
++   instance->vk.physical_devices.enumerate = enumerate_physical_device;
++   instance->vk.physical_devices.destroy = destroy_physical_device;
++
++   for (int idx = 0; idx < pCreateInfo->enabledExtensionCount; idx++) {
++      if (dxvm_instance_extensions.extensions[idx])
++         continue;
++
++      if (!instance->vk.enabled_extensions.extensions[idx])
++         continue;
++
++      dxvm_enable_extensions[dxvm_enable_extension_count++] =
++         vk_instance_extensions[idx].extensionName;
++   }
++
++   set_dxvm_required_extensions(&instance->vk,
++                                   &dxvm_enable_extension_count,
++                                   dxvm_enable_extensions);
++
++   if (dxvm_create_info.pApplicationInfo) {
++      dxvm_application_info = *dxvm_create_info.pApplicationInfo;
++   } else {
++      dxvm_application_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
++      dxvm_application_info.pApplicationName = "wrapper";
++      dxvm_application_info.pEngineName = "wrapper";
++   }
++   enumerate_instance_version(&dxvm_application_info.apiVersion);
++   dxvm_create_info.pApplicationInfo = &dxvm_application_info;
++   dxvm_create_info.enabledExtensionCount = dxvm_enable_extension_count;
++   dxvm_create_info.ppEnabledExtensionNames = dxvm_enable_extensions;
++   
++   const char* layers[dxvm_create_info.enabledLayerCount + 1];
++   char time_str[20];
++   char path[256];
++   const char* log_filename[] = { path };
++   const char* report_flags[] = { "error", "info", "warn" };
++   VkBool32 validate_sync[] = { VK_TRUE };
++   VkBool32 printf_enable[] = { VK_TRUE };
++   VkBool32 printf_verbose[] = { VK_TRUE };
++   VkBool32 validate_best_practices[] = { VK_TRUE };
++   VkBool32 validate_best_practices_arm[] = { VK_TRUE };
++
++   const VkLayerSettingEXT layer_setting[] = {
++      {
++         "VK_LAYER_KHRONOS_validation",
++         "log_filename",
++         VK_LAYER_SETTING_TYPE_STRING_EXT,
++         1,
++         log_filename,
++      },
++      {
++         "VK_LAYER_KHRONOS_validation",
++         "report_flags",
++         VK_LAYER_SETTING_TYPE_STRING_EXT,
++         3,
++         report_flags,
++      },
++      {
++         "VK_LAYER_KHRONOS_validation",
++         "validate_sync",
++         VK_LAYER_SETTING_TYPE_BOOL32_EXT,
++         1,
++         validate_sync,
++      },
++      {
++         "VK_LAYER_KHRONOS_validation",
++         "printf_enable",
++         VK_LAYER_SETTING_TYPE_BOOL32_EXT,
++         1,
++         printf_enable,
++      },
++      {
++         "VK_LAYER_KHRONOS_validation",
++         "printf_verbose",
++         VK_LAYER_SETTING_TYPE_BOOL32_EXT,
++         1,
++         printf_verbose,
++      },
++      {
++         "VK_LAYER_KHRONOS_validation",
++         "validate_best_practices",
++         VK_LAYER_SETTING_TYPE_BOOL32_EXT,
++         1,
++         validate_best_practices,
++      },
++      {
++         "VK_LAYER_KHRONOS_validation",
++         "validate_best_practices_arm",
++         VK_LAYER_SETTING_TYPE_BOOL32_EXT,
++         1,
++         validate_best_practices_arm,
++      },
++   };
++
++   VkLayerSettingsCreateInfoEXT layer_settings_create_info = {
++      VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT, 
++      NULL, 
++      3,
++      layer_setting,
++   };
++
++   if (CHECK_FLAG("USE_VVL")) {
++      if (!g_intercepted_layer_path) {
++         WLOGE("Failed to intercept GraphicsEnv::SetLayerPaths(), cannot load VVL");
++         return vk_error(NULL, VK_ERROR_LAYER_NOT_PRESENT);
++      }
++
++      uint32_t layerCount;
++      _vkEnumerateInstanceLayerProperties(&layerCount, NULL);
++
++      if (layerCount == 0) {
++         WLOGE("No layers found, make sure that /data/data/com.winlator.cmod/files/imagefs/usr/lib/libVkLayer_khronos_validation.so exists");
++         return vk_error(NULL, VK_ERROR_LAYER_NOT_PRESENT);
++      } else {
++         VkLayerProperties availableLayers[layerCount];
++         _vkEnumerateInstanceLayerProperties(&layerCount, availableLayers);
++
++         WLOGD("Found %d layers in /data/data/com.winlator.cmod/files/imagefs/usr/lib/", layerCount);
++         for (int i = 0; i < layerCount; i++) {
++            WLOGD("    Layer[%d]: %s", i, availableLayers[i].layerName);
++         }
++      }
++
++      dxvm_create_info.enabledLayerCount += 1;
++      for (int i = 0; i < dxvm_create_info.enabledLayerCount - 1; i++) {
++         WLOGD("enabled_layer[%d]: %s", i, dxvm_create_info.ppEnabledLayerNames[i]);
++         layers[i] = dxvm_create_info.ppEnabledLayerNames[i];
++      }
++      layers[dxvm_create_info.enabledLayerCount - 1] = "VK_LAYER_KHRONOS_validation";
++      dxvm_create_info.ppEnabledLayerNames = layers;
++
++      get_current_time_string(time_str, sizeof(time_str));
++      sprintf(path, "/sdcard/Documents/Wrapper/%s_%s.%s.%d.txt", "vvl", time_str, getprogname(), getpid());
++      layer_settings_create_info.pNext = dxvm_create_info.pNext;
++      dxvm_create_info.pNext = &layer_settings_create_info;
++   }
++
++   result = dispatch_create_instance(&dxvm_create_info, pAllocator,
++                            &instance->dispatch_handle);
++
++   if (result != VK_SUCCESS) {
++      WLOGE("vkCreateInstance failed, result = %d", result);
++      vk_instance_finish(&instance->vk);
++      vk_free2(vk_default_allocator(), pAllocator, instance);
++      return vk_error(NULL, result);
++   }
++   vk_instance_dispatch_table_load(&instance->dispatch_table,
++                                   dispatch_get_instance_proc_addr,
++                                   instance->dispatch_handle);
++
++   dxvm_register_internal_log_callback(instance);
++
++   *pInstance = dxvm_instance_to_handle(instance);
++
++   return VK_SUCCESS;
++}
++
++DXVM_DestroyInstance(VkInstance _instance,
++                        const VkAllocationCallbacks *pAllocator)
++{
++   VK_FROM_HANDLE(dxvm_instance, instance, _instance);
++
++   if (instance->internal_debug_messenger) {
++        // Lock, remove from list, unlock, then free
++        mtx_lock(&instance->vk.debug_utils.callbacks_mutex);
++        list_del(&instance->internal_debug_messenger->link);
++        mtx_unlock(&instance->vk.debug_utils.callbacks_mutex);
++
++        vk_free(&instance->vk.alloc, instance->internal_debug_messenger);
++        instance->internal_debug_messenger = NULL;
++    }
++
++   instance->dispatch_table.DestroyInstance(instance->dispatch_handle,
++                                            pAllocator);
++}
++
++DXVM_GetInstanceProcAddr(VkInstance _instance,
++                            const char *pName)
++{
++
++   VK_FROM_HANDLE(dxvm_instance, instance, _instance);
++   return vk_instance_get_proc_addr(&instance->vk,
++                                    &dxvm_instance_entrypoints,
++                                    pName);
++}
++
++PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vk_icdGetInstanceProcAddr(VkInstance instance,
++                          const char *pName);
++
++
++PUBLIC VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++vk_icdGetInstanceProcAddr(VkInstance instance,
++                          const char *pName)
++{
++   return dxvm_GetInstanceProcAddr(instance, pName);
++}
++
++/* Mesa's ICD loader queries layer properties through the ICD. DXVM does not
++ * implement layers itself (the loader does), so report none. */
++VKAPI_ATTR VkResult VKAPI_CALL
++dxvm_EnumerateInstanceLayerProperties(uint32_t *pPropertyCount,
++                                     VkLayerProperties *pProperties)
++{
++   if (!pProperties) {
++      *pPropertyCount = 0;
++      return VK_SUCCESS;
++   }
++   return *pPropertyCount == 0 ? VK_SUCCESS : VK_INCOMPLETE;
++}
+diff --git a/src/vulkan/dxvm/dxvm_objects.h b/src/vulkan/dxvm/dxvm_objects.h
+new file mode 100644
+index 0000000..355df44
+--- /dev/null
++++ b/src/vulkan/dxvm/dxvm_objects.h
+@@ -0,0 +1,277 @@
++#pragma once
++
++
++#include "util/simple_mtx.h"
++#include "vulkan/runtime/vk_instance.h"
++#include "vulkan/runtime/vk_physical_device.h"
++#include "vulkan/runtime/vk_device.h"
++#include "vulkan/runtime/vk_queue.h"
++#include "vulkan/runtime/vk_command_buffer.h"
++#include "vulkan/runtime/vk_command_pool.h"
++#include "vulkan/runtime/vk_buffer.h"
++#include "vulkan/runtime/vk_image.h"
++#include "vulkan/runtime/vk_log.h"
++#include "vulkan/runtime/vk_render_pass.h"
++#include "vulkan/runtime/vk_framebuffer.h"
++#include "vulkan/util/vk_dispatch_table.h"
++#include "vulkan/wsi/wsi_common.h"
++
++#include "dxvm_trampolines.h"
++#include "dxvm_debug.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct dxvm_instance {
++   struct vk_instance vk;
++
++   VkInstance dispatch_handle;
++   struct vk_instance_dispatch_table dispatch_table;
++   struct vk_debug_utils_messenger* internal_debug_messenger;
++   /* DXVM_WSI_AHB=1 skips the capability probe and requires native AHB WSI. */
++   bool force_ahb;
++};
++
++VK_DEFINE_HANDLE_CASTS(dxvm_instance, vk.base, VkInstance,
++                       VK_OBJECT_TYPE_INSTANCE)
++
++enum dxvm_driver {
++   DXVM_DRIVER_MALI,
++   DXVM_DRIVER_PANVK,
++   DXVM_DRIVER_OTHER,
++};
++
++struct dxvm_physical_device {
++   struct vk_physical_device vk;
++
++   enum dxvm_driver driver;
++   int dma_heap_fd;
++   VkPhysicalDevice dispatch_handle;
++   VkPhysicalDeviceProperties2 properties2;
++   VkPhysicalDeviceDriverProperties driver_properties;
++   VkPhysicalDeviceMemoryProperties memory_properties;
++   VkFormatProperties bc1_format_properties;
++   VkFormatProperties bc4_format_properties;
++   bool needs_bc1_emulation;
++   bool needs_bc4_emulation;
++   struct wsi_device wsi_device;
++   struct dxvm_instance *instance;
++   struct vk_features base_supported_features;
++   struct vk_device_extension_table base_supported_extensions;
++   struct vk_physical_device_dispatch_table dispatch_table;
++};
++
++VK_DEFINE_HANDLE_CASTS(dxvm_physical_device, vk.base, VkPhysicalDevice,
++                       VK_OBJECT_TYPE_PHYSICAL_DEVICE)
++
++#define COMMON_FIELDS(T) \
++   struct dxvm_device *device; \
++   T dispatch_handle; \
++   simple_mtx_t resource_mutex; \
++   struct list_head staging_resources; \
++   uint32_t obj_id
++
++struct dxvm_queue {
++   struct vk_queue vk;
++   COMMON_FIELDS(VkQueue);
++
++   bool is_gfx; // TODO
++};
++
++VK_DEFINE_HANDLE_CASTS(dxvm_queue, vk.base, VkQueue,
++                       VK_OBJECT_TYPE_QUEUE)
++
++// A struct to hold the state required by our interceptor
++typedef struct InterceptorState {
++   VkDevice device;
++   VkPipeline pipeline;
++   VkPipelineLayout pipelineLayout;
++   VkDescriptorSetLayout descriptorSetLayout;
++   VkBuffer constantsBuffer;
++   VkDeviceMemory constantsBufferMemory;
++} InterceptorState;
++
++struct dxvm_device {
++    struct vk_device vk;
++
++    VkDevice dispatch_handle;
++    simple_mtx_t resource_mutex;
++    struct list_head command_buffer_list;
++    struct list_head device_memory_list;
++
++    struct hash_table_u64* image_map;
++    struct hash_table_u64* buffer_map;
++    struct hash_table_u64* command_pool_map;
++
++    struct dxvm_physical_device *physical;
++    struct vk_device_dispatch_table dispatch_table;
++
++    uint32_t queueCount;
++    struct dxvm_queue **queues;
++    struct dxvm_queue *graphics_queue;
++    uint32_t graphics_queue_idx;
++
++    VkCommandPool computePool;
++
++    // BCn decoding
++    InterceptorState s3tc;
++    InterceptorState bc6;
++    InterceptorState bc7;
++
++    // depth-stencil resolution reduction
++    enum DepthFormatOverrideMode depth_override_mode;
++    bool supports_d16_unorm_s8_uint;
++    bool supports_d16_unorm;
++
++    // VK_EXT_robustness2 nullDescriptor emulation. Created lazily.
++    bool null_descriptors_ready;
++    VkBuffer null_buffer;
++    VkDeviceMemory null_buffer_memory;
++    VkImage null_image;
++    VkDeviceMemory null_image_memory;
++    VkImageView null_image_view;
++    VkSampler null_sampler;
++};
++
++VK_DEFINE_HANDLE_CASTS(dxvm_device, vk.base, VkDevice,
++                       VK_OBJECT_TYPE_DEVICE)
++
++struct dxvm_command_buffer {
++   struct vk_command_buffer vk;
++
++   struct list_head link;
++   COMMON_FIELDS(VkCommandBuffer);
++
++   VkCommandPool pool;
++
++   // VkCommandBuffer bcnBuffer;
++   // VkFence bcnBufferFinished;
++   // VkSemaphore bcnBufferFinishedSemaphore;
++   uint32_t bcnCommands;
++};
++
++VK_DEFINE_HANDLE_CASTS(dxvm_command_buffer, vk.base, VkCommandBuffer,
++                       VK_OBJECT_TYPE_COMMAND_BUFFER)
++
++struct dxvm_device_memory {
++   struct AHardwareBuffer *ahardware_buffer;
++   struct dxvm_device *device;
++   struct list_head link;
++   int dmabuf_fd;
++   void *map_address;
++   size_t map_size;
++   size_t alloc_size;
++   VkDeviceMemory dispatch_handle;
++   const VkAllocationCallbacks *alloc;
++};
++
++VkResult enumerate_physical_device(struct vk_instance *_instance);
++void destroy_physical_device(struct vk_physical_device *pdevice);
++
++void
++dxvm_setup_device_features(struct dxvm_physical_device *physical_device);
++
++uint32_t
++dxvm_select_device_memory_type(struct dxvm_device *device,
++                                  VkMemoryPropertyFlags flags);
++
++VkResult
++dxvm_device_memory_create(struct dxvm_device *device,
++                             const VkAllocationCallbacks *alloc,
++                             struct dxvm_device_memory **out_mem);
++
++void
++dxvm_device_memory_destroy(struct dxvm_device_memory *mem);
++
++VkResult dxvm_command_buffer_create(struct dxvm_device *device,
++                              VkCommandPool pool,
++                              VkCommandBuffer dispatch_handle,
++                              VkCommandBuffer *pCommandBuffers);
++
++void dxvm_command_buffer_destroy(struct dxvm_device *device,
++                               struct dxvm_command_buffer *wcb);
++
++typedef struct dxvm_staging_resources {
++    struct list_head link_in_parent;
++    VkObjectType type;
++    bool use_vk_object;
++    void* handle;
++    // If set, this object must be destroyed before the parent
++    // AKA this is set in the parent's staging_resources
++    // Can be more (e.g. a VkImage) or less (e.g. a VkCommandBuffer) specific
++    void* parent;
++    // If set, this object can be destroyed
++    // when the fence is ready or is no longer available
++    VkFence ready;
++} dxvm_staging_resources;
++
++#define TRACK_STAGING(device, type, handle, parent) add_staging_resource_to(device, &parent->staging_resources, VK_OBJECT_TYPE_##type, handle, parent)
++
++void add_staging_resource_to(
++    struct dxvm_device *device,
++    struct list_head *staging_resources,
++    VkObjectType type,
++    void* handle,
++    void* parent);
++
++void free_staging_resources_if_ready(
++    struct dxvm_device *device, 
++    void* handle, 
++    struct list_head* list,
++    bool cleanup_everything);
++
++static void free_staging_resources_final(struct dxvm_device *device, 
++                                         void* handle, 
++                                         struct list_head* list) {
++    return free_staging_resources_if_ready(device, handle, list, true);
++}
++
++#define MAKE_PROTOTYPES(wtype, vtype) \
++struct wtype * get_##wtype(struct dxvm_device *device, vtype handle); \
++struct wtype *wtype##_create(struct dxvm_device *device, const vtype##CreateInfo *pCreateInfo, vtype dispatch_handle); \
++void wtype##_destroy(struct dxvm_device *device, struct wtype *obj)
++
++struct dxvm_image {
++   struct vk_image vk;
++
++   COMMON_FIELDS(VkImage);
++
++   bool is_bcn_emulated;
++   bool is_depth_stencil_reduced;
++   VkFormat original_format;
++   VkFormat format;
++};
++
++MAKE_PROTOTYPES(dxvm_image, VkImage);
++
++struct dxvm_buffer_descriptor_pool {
++    struct list_head link;
++    VkDescriptorPool pool;
++};
++
++typedef struct dxvm_buffer {
++   struct vk_buffer vk;
++
++   COMMON_FIELDS(VkBuffer);
++
++   struct list_head temp_descriptor_pools;
++   VkDeviceMemory memory; // Pointer to the memory allocated by vkAllocateMemory
++   VkDeviceSize memoryOffset; // Size of the memory allocated by vkAllocateMemory
++} dxvm_buffer;
++
++MAKE_PROTOTYPES(dxvm_buffer, VkBuffer);
++
++struct dxvm_command_pool {
++   struct vk_command_pool vk;
++
++   COMMON_FIELDS(VkCommandPool);
++
++   uint32_t queue_idx;
++};
++
++MAKE_PROTOTYPES(dxvm_command_pool, VkCommandPool);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+new file mode 100644
+index 0000000..7623f1b
+--- /dev/null
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -0,0 +1,808 @@
++#include <math.h>
++#include <fcntl.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "dxvm_private.h"
++#include "dxvm_entrypoints.h"
++#include "dxvm_trampolines.h"
++#include "vk_alloc.h"
++#include "vk_common_entrypoints.h"
++#include "vk_dispatch_table.h"
++#include "vk_extensions.h"
++#include "vk_physical_device.h"
++#include "vk_util.h"
++#include "wsi_common.h"
++#include "util/os_misc.h"
++
++/* DXVK 1.10.3 works best with the real driver's feature set.  The DXVK 3.x
++ * spoofing below changes D3D9 presentation behaviour, so keep those gaps
++ * hidden from 1.10.3. */
++static bool
++dxvm_is_dxvk_1_10_3(const struct dxvm_physical_device *pdevice)
++{
++   const char *engine = pdevice->instance->vk.app_info.engine_name;
++   return engine != NULL && strcmp(engine, "DXVK") == 0 &&
++          pdevice->instance->vk.app_info.engine_version == 0x40a003;
++}
++
++static VkResult
++dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
++   struct vk_device_extension_table *exts = &pdevice->vk.supported_extensions;
++   VkExtensionProperties pdevice_extensions[VK_DEVICE_EXTENSION_COUNT];
++   uint32_t pdevice_extension_count = VK_DEVICE_EXTENSION_COUNT;
++   VkResult result;
++
++   result = pdevice->dispatch_table.EnumerateDeviceExtensionProperties(
++      pdevice->dispatch_handle, NULL, &pdevice_extension_count, pdevice_extensions);
++
++   if (result != VK_SUCCESS)
++      return result;
++   
++   static bool has_already_logged_properties = false;
++   if (!has_already_logged_properties) {
++      // has_already_logged_properties = true;
++      WLOGD("EnumerateDeviceExtensionProperties:");
++      for (int i = 0; i < pdevice_extension_count; i++) {
++         LOG_STRUCT(VkExtensionProperties, &pdevice_extensions[i]);
++      }
++   }
++
++   *exts = dxvm_device_extensions;
++
++   for (int i = 0; i < pdevice_extension_count; i++) {
++      int idx;
++      for (idx = 0; idx < VK_DEVICE_EXTENSION_COUNT; idx++) {
++         if (strcmp(vk_device_extensions[idx].extensionName,
++                     pdevice_extensions[i].extensionName) == 0)
++            break;
++      }
++
++      if (idx >= VK_DEVICE_EXTENSION_COUNT)
++         continue;
++
++      if (dxvm_filter_extensions.extensions[idx])
++         continue;
++
++      pdevice->base_supported_extensions.extensions[idx] =
++         exts->extensions[idx] = true;
++   }
++
++   exts->KHR_present_wait = exts->KHR_timeline_semaphore;
++   if (CHECK_FLAG("NO_PRESENT_WAIT")) {
++      if (exts->KHR_present_wait) {
++         WLOG("Disabling KHR_present_wait, some drivers misreport KHR_timeline_semaphore support (e.g. Adreno 6XX, disable by setting NO_PRESENT_WAIT=0)");
++         exts->KHR_present_wait = false;
++      }
++   }
++
++   // Needed by dxvk
++   exts->EXT_transform_feedback = true;
++   exts->EXT_host_query_reset = true;
++   exts->EXT_custom_border_color = true;
++   if (!dxvm_is_dxvk_1_10_3(pdevice))
++      exts->EXT_depth_clip_enable = true;
++   exts->EXT_robustness2 = true;
++   exts->KHR_maintenance5 = true;
++   exts->KHR_maintenance6 = true;
++   // DEBUG: Disable VK_KHR_external_memory_fd to avoid dxvk assuming it has VK_KHR_external_memory_win32
++   // exts->KHR_external_memory_fd = false;
++
++   return VK_SUCCESS;
++}
++
++static void
++dxvm_apply_device_extension_blacklist(struct dxvm_physical_device *physical_device) {
++   char *blacklist = getenv("DXVM_EXTENSION_BLACKLIST");
++   if (!blacklist)
++      return;
++   char *extension = strtok(blacklist, ",");
++   while (extension != NULL) {
++      for (int i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++) {
++         if (strstr(extension, vk_device_extensions[i].extensionName)) {
++            physical_device->vk.supported_extensions.extensions[i] = false;
++         }
++      }
++      extension = strtok(NULL, ",");
++   }
++}
++
++static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
++dxvm_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
++{
++   VK_FROM_HANDLE(vk_physical_device, pdevice, physicalDevice);
++   return vk_instance_get_proc_addr_unchecked(pdevice->instance, pName);
++}
++
++/* Ask the driver directly (not through DXVM's emulated entrypoints) whether it
++ * can import the BGRA8 AHardwareBuffer format used by the swapchain. */
++static bool
++dxvm_ahb_importable(const struct dxvm_physical_device *pdevice)
++{
++   VkPhysicalDeviceExternalImageFormatInfo external_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
++      .handleType =
++         VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
++   };
++   VkPhysicalDeviceImageFormatInfo2 format_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++      .pNext = &external_info,
++      .format = VK_FORMAT_B8G8R8A8_UNORM,
++      .type = VK_IMAGE_TYPE_2D,
++      .tiling = VK_IMAGE_TILING_OPTIMAL,
++      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
++   };
++   VkExternalImageFormatProperties external_props = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
++   };
++   VkImageFormatProperties2 format_props = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++      .pNext = &external_props,
++   };
++
++   VkResult result =
++      pdevice->dispatch_table.GetPhysicalDeviceImageFormatProperties2(
++         pdevice->dispatch_handle, &format_info, &format_props);
++   const bool importable =
++      result == VK_SUCCESS &&
++      (external_props.externalMemoryProperties.externalMemoryFeatures &
++       VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
++
++   WLOG("AHardwareBuffer BGRA8 import %s: "
++        "GetPhysicalDeviceImageFormatProperties2 result=%d, features=0x%x",
++        importable ? "supported" : "unsupported", result,
++        external_props.externalMemoryProperties.externalMemoryFeatures);
++   return importable;
++}
++
++VkResult enumerate_physical_device(struct vk_instance *_instance)
++{
++   struct dxvm_instance *instance = (struct dxvm_instance *)_instance;
++   VkPhysicalDevice physical_devices[16];
++   uint32_t physical_device_count = 16;
++   VkResult result;
++
++   result = instance->dispatch_table.EnumeratePhysicalDevices(
++      instance->dispatch_handle, &physical_device_count, physical_devices);
++
++   if (result != VK_SUCCESS)
++      return result;
++
++   for (int i = 0; i < physical_device_count; i++) {
++      PFN_vkGetInstanceProcAddr get_instance_proc_addr;
++      struct dxvm_physical_device *pdevice;
++
++      pdevice = vk_zalloc(&_instance->alloc, sizeof(*pdevice), 8,
++                          VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
++      if (!pdevice)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++      struct vk_physical_device_dispatch_table dispatch_table;
++      vk_physical_device_dispatch_table_from_entrypoints(
++         &dispatch_table, &dxvm_physical_device_entrypoints, true);
++      vk_physical_device_dispatch_table_from_entrypoints(
++         &dispatch_table, &wsi_physical_device_entrypoints, false);
++      vk_physical_device_dispatch_table_from_entrypoints(
++         &dispatch_table, &dxvm_physical_device_trampolines, false);
++
++      result = vk_physical_device_init(&pdevice->vk,
++                                       &instance->vk,
++                                       NULL, NULL, NULL,
++                                       &dispatch_table);
++      if (result != VK_SUCCESS) {
++         vk_free(&_instance->alloc, pdevice);
++         return result;
++      }
++
++      pdevice->instance = instance;
++      pdevice->dispatch_handle = physical_devices[i];
++      get_instance_proc_addr = instance->dispatch_table.GetInstanceProcAddr;
++
++      vk_physical_device_dispatch_table_load(&pdevice->dispatch_table,
++                                             get_instance_proc_addr,
++                                             instance->dispatch_handle);
++
++      dxvm_setup_device_extensions(pdevice);
++      dxvm_apply_device_extension_blacklist(pdevice);
++      dxvm_setup_device_features(pdevice);
++
++      struct vk_features *supported_features = &pdevice->vk.supported_features;
++      pdevice->base_supported_features = *supported_features;
++      const bool old_dxvk = dxvm_is_dxvk_1_10_3(pdevice);
++
++      supported_features->geometryShader = true;
++      supported_features->presentId = true;
++      supported_features->multiViewport = true;
++      supported_features->depthClamp = true;
++      supported_features->depthBiasClamp = true;
++      supported_features->memoryMapPlaced = true;
++      supported_features->memoryUnmapReserve = true;
++      supported_features->textureCompressionBC = true;
++      supported_features->fillModeNonSolid = true;
++      supported_features->shaderClipDistance = true;
++      supported_features->shaderCullDistance = true;
++      supported_features->presentWait = supported_features->timelineSemaphore;
++      supported_features->swapchainMaintenance1 = true;
++      supported_features->imageCompressionControlSwapchain = false;
++
++      // dxvk extension features support
++      supported_features->geometryStreams = true;
++      supported_features->transformFeedback = true;
++      supported_features->hostQueryReset = true;
++      supported_features->customBorderColors = true;
++      supported_features->customBorderColorWithoutFormat = true;
++      supported_features->dualSrcBlend = true; // Missing on G715 r38p1
++      supported_features->logicOp = true; /* G615 MC2 supports it; older G57 did not. */
++      supported_features->multiDrawIndirect = true; // Missing on G57 r32p1
++      if (!old_dxvk) {
++         supported_features->vertexPipelineStoresAndAtomics = true; // Missing on G57 r32p1
++         supported_features->maintenance5 = true;
++         supported_features->maintenance6 = true;
++         supported_features->depthClipEnable = true;
++         supported_features->robustBufferAccess2 = true;
++         supported_features->robustImageAccess2 =
++            supported_features->robustImageAccess2 || supported_features->robustBufferAccess;
++         supported_features->nullDescriptor = true;
++      }
++      // supported_features->variableMultisampleRate = true; // Missing on G57 r32p1
++
++      result = wsi_device_init(&pdevice->wsi_device,
++                               dxvm_physical_device_to_handle(pdevice),
++                               dxvm_wsi_proc_addr, &_instance->alloc, -1,
++                               NULL, &(struct wsi_device_options){});
++      if (result != VK_SUCCESS) {
++         vk_physical_device_finish(&pdevice->vk);
++         vk_free(&_instance->alloc, pdevice);
++         return result;
++      }
++      pdevice->vk.wsi_device = &pdevice->wsi_device;
++      pdevice->wsi_device.force_bgra8_unorm_first = true;
++      /* AHB is the native present path; never silently drop to SW when it is
++       * unavailable.  Forced AHB skips the probe and fails at swapchain
++       * creation with a Vulkan error if the driver cannot import it. */
++      pdevice->wsi_device.wants_ahardware_buffer =
++         instance->force_ahb || dxvm_ahb_importable(pdevice);
++
++      pdevice->driver_properties = (VkPhysicalDeviceDriverProperties) {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
++      };
++      pdevice->properties2 = (VkPhysicalDeviceProperties2) {
++         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
++         .pNext = &pdevice->driver_properties,
++      };
++
++      WPDEVICE.GetPhysicalDeviceProperties2(
++         (VkPhysicalDevice) pdevice, &pdevice->properties2);
++      
++
++      /* Runtime driver detection.  The Mali blob and PanVK need different
++       * emulation paths (notably the BCn decoders and shader rewrites). */
++      const char *driver_name = pdevice->driver_properties.driverName;
++      if (driver_name && strstr(driver_name, "Mali"))
++         pdevice->driver = DXVM_DRIVER_MALI;
++      else if (driver_name && (strstr(driver_name, "PanVK") ||
++                               pdevice->driver_properties.driverID == VK_DRIVER_ID_MESA_PANVK))
++         pdevice->driver = DXVM_DRIVER_PANVK;
++      else
++         pdevice->driver = DXVM_DRIVER_OTHER;
++      WLOG("DXVM driver path: %s (id=%d)",
++           pdevice->driver == DXVM_DRIVER_MALI ? "Mali blob" :
++           pdevice->driver == DXVM_DRIVER_PANVK ? "PanVK" : "generic",
++           pdevice->driver_properties.driverID);
++
++      WPDEVICE.GetPhysicalDeviceMemoryProperties(
++         (VkPhysicalDevice) pdevice, &pdevice->memory_properties);
++      
++      WLOGD("GetPhysicalDeviceProperties2:");
++      LOG_STRUCT(VkPhysicalDeviceProperties2, &pdevice->properties2);
++      WLOGD("GetPhysicalDeviceMemoryProperties:");
++      LOG_STRUCT(VkPhysicalDeviceMemoryProperties, &pdevice->memory_properties);
++      
++      const char *app_name = instance->vk.app_info.app_name
++         ? instance->vk.app_info.app_name : "wrapper";
++
++      bool is_dxvk = (instance->vk.app_info.engine_name != NULL) && (strcmp(instance->vk.app_info.engine_name, "DXVK") == 0);
++      if (!is_dxvk) WLOGE("WARNING: this wrapper may not be compatible for non-dxvk game engines, use at your own risks");
++
++#define DXVK(a, b, c) (a * 0x400000 + b * 0x1000 + c);
++      bool is_dxvk_2_plus = is_dxvk && instance->vk.app_info.engine_version >= DXVK(2, 0, 0);
++      bool is_dxvk_1_10_3 = is_dxvk && instance->vk.app_info.engine_version == DXVK(1, 10, 3);
++
++      WLOGD("AppInfo: app_name = %s, engine_name = %s, engine_version = %x",
++         instance->vk.app_info.app_name ? instance->vk.app_info.app_name : "(unknown)",
++         instance->vk.app_info.engine_name ? instance->vk.app_info.engine_name : "(unknown)",
++         instance->vk.app_info.engine_version);
++      WLOGD("DriverInfo: driver_id = %d, driver_name = %s, driver_info = %s",
++         pdevice->driver_properties.driverID,
++         pdevice->driver_properties.driverName,
++         pdevice->driver_properties.driverInfo);
++
++      if (pdevice->driver_properties.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY &&
++          pdevice->properties2.properties.driverVersion > VK_MAKE_VERSION(512, 744, 0) &&
++          strstr(app_name, "clvk")) {
++         /* HACK: Fixed clvk not working on qualcomm proprietary driver. */
++         supported_features->globalPriorityQuery = false;
++      }
++
++      if (pdevice->driver_properties.driverID == VK_DRIVER_ID_ARM_PROPRIETARY
++            && pdevice->vk.supported_extensions.EXT_extended_dynamic_state
++            && !is_dxvk_2_plus) {
++         WLOG("Disabling VK_EXT_extended_dynamic_state on Mali proprietary drivers");
++         pdevice->vk.supported_extensions.EXT_extended_dynamic_state = false;
++         pdevice->vk.supported_extensions.EXT_extended_dynamic_state2 = false;
++         pdevice->vk.supported_extensions.EXT_extended_dynamic_state3 = false;
++      }
++
++      if (pdevice->driver_properties.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY) {
++         WLOG("Disabling VK_KHR_shader_float_controls on Qualcom proprietary drivers");
++         pdevice->vk.supported_extensions.KHR_shader_float_controls = false;
++      }
++
++      pdevice->dma_heap_fd = open("/dev/dma_heap/system", O_RDONLY);
++      if (pdevice->dma_heap_fd < 0)
++         pdevice->dma_heap_fd = open("/dev/ion", O_RDONLY);
++
++      // Check for BC1 and BC4 support on Xclipse devices
++      WPDEVICE.GetPhysicalDeviceFormatProperties((VkPhysicalDevice) pdevice, VK_FORMAT_BC1_RGB_UNORM_BLOCK, &pdevice->bc1_format_properties);
++      WLOGD("bc1 support:");
++      LOG_STRUCT(VkFormatProperties, &pdevice->bc1_format_properties);
++      WPDEVICE.GetPhysicalDeviceFormatProperties((VkPhysicalDevice) pdevice, VK_FORMAT_BC4_UNORM_BLOCK, &pdevice->bc4_format_properties);
++      WLOGD("bc4 support:");
++      LOG_STRUCT(VkFormatProperties, &pdevice->bc4_format_properties);
++
++      pdevice->needs_bc1_emulation = !pdevice->base_supported_features.textureCompressionBC && !has_bc1_support(pdevice);
++      pdevice->needs_bc4_emulation = !pdevice->base_supported_features.textureCompressionBC && !has_bc4_support(pdevice);
++
++      if (CHECK_FLAG("FORCE_BCN_EMULATION")) {
++         if (pdevice->base_supported_features.textureCompressionBC) {
++            WLOG("Forcing BCn emulation (disable by setting FORCE_BCN_EMULATION=0)");
++            pdevice->base_supported_features.textureCompressionBC = false;
++         }
++         pdevice->needs_bc1_emulation = true;
++         pdevice->needs_bc4_emulation = true;
++      }
++
++      if (CHECK_FLAG("NO_BCN_EMULATION")) {
++         WLOG("Disabling BCn emulation (disable by setting NO_BCN_EMULATION=0)");
++         pdevice->needs_bc1_emulation = false;
++         pdevice->needs_bc4_emulation = false;
++      }
++
++      if (CHECK_FLAG("NO_BC123_EMULATION")) {
++         WLOG("Disabling BC123 emulation (disable by setting NO_BC123_EMULATION=0)");
++         pdevice->needs_bc1_emulation = false;
++      }
++
++      list_addtail(&pdevice->vk.link, &_instance->physical_devices.list);
++   }
++
++   return VK_SUCCESS;
++}
++
++void destroy_physical_device(struct vk_physical_device *pdevice) {
++   VK_FROM_HANDLE(dxvm_physical_device, wpdevice,
++                  vk_physical_device_to_handle(pdevice));
++   if (wpdevice->dma_heap_fd != -1)
++      close(wpdevice->dma_heap_fd);
++   wsi_device_finish(pdevice->wsi_device, &pdevice->instance->alloc);
++   vk_physical_device_finish(pdevice);
++   vk_free(&pdevice->instance->alloc, pdevice);
++}
++
++DXVM_EnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevice,
++                                           const char* pLayerName,
++                                           uint32_t* pPropertyCount,
++                                           VkExtensionProperties* pProperties)
++{
++   if (pLayerName != NULL)
++      return VK_ERROR_LAYER_NOT_PRESENT;
++
++   /* Same rationale as the instance override: Mesa's shared helper applies
++    * vk_android_allowed_device_extensions under ANDROID_STRICT. DXVM is a
++    * Wine/WineVulkan wrapper and must expose every extension it emulates --
++    * notably VK_EXT_depth_clip_enable, which DXVK 3.x requires before it will
++    * accept the adapter. */
++   VK_FROM_HANDLE(vk_physical_device, pdevice, physicalDevice);
++   VK_OUTARRAY_MAKE_TYPED(VkExtensionProperties, out, pProperties, pPropertyCount);
++
++   for (int i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++) {
++      if (!pdevice->supported_extensions.extensions[i])
++         continue;
++
++      vk_outarray_append_typed(VkExtensionProperties, &out, prop) {
++         *prop = vk_device_extensions[i];
++      }
++   }
++
++   return vk_outarray_status(&out);
++}
++
++/* vk_common_GetPhysicalDeviceFeatures*() query the underlying ICD directly,
++ * so the flags spoofed in pdevice->vk.supported_features would otherwise never
++ * reach the app (this is why Zink still sees fillModeNonSolid=false).  Force
++ * the core features DXVM advertises on top of the raw driver answer. */
++static void
++dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
++                         VkPhysicalDeviceFeatures *features)
++{
++   const struct vk_features *supported = &pdevice->vk.supported_features;
++#define DXVM_SPOOF_CORE(name) \
++   if (supported->name) features->name = VK_TRUE
++   DXVM_SPOOF_CORE(geometryShader);
++   DXVM_SPOOF_CORE(logicOp);
++   DXVM_SPOOF_CORE(fillModeNonSolid);
++   DXVM_SPOOF_CORE(multiViewport);
++   DXVM_SPOOF_CORE(depthClamp);
++   DXVM_SPOOF_CORE(depthBiasClamp);
++   DXVM_SPOOF_CORE(dualSrcBlend);
++   DXVM_SPOOF_CORE(vertexPipelineStoresAndAtomics);
++   DXVM_SPOOF_CORE(multiDrawIndirect);
++   DXVM_SPOOF_CORE(textureCompressionBC);
++   DXVM_SPOOF_CORE(shaderClipDistance);
++   DXVM_SPOOF_CORE(shaderCullDistance);
++#undef DXVM_SPOOF_CORE
++}
++
++DXVM_GetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
++                                  VkPhysicalDeviceFeatures* pFeatures)
++{
++   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
++   vk_common_GetPhysicalDeviceFeatures(physicalDevice, pFeatures);
++   dxvm_spoof_core_features(pdevice, pFeatures);
++}
++
++DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
++                                   VkPhysicalDeviceFeatures2* pFeatures) {
++   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
++   vk_common_GetPhysicalDeviceFeatures2(physicalDevice, pFeatures);
++   dxvm_spoof_core_features(pdevice, &pFeatures->features);
++   const bool old_dxvk = dxvm_is_dxvk_1_10_3(pdevice);
++   // Fake select dxvk 1.10.3 mandatory features
++   vk_foreach_struct(_stype, pnext, pFeatures->pNext) {
++      switch (((const VkBaseInStructure *) pnext)->sType) {
++         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT:
++         {
++            VkPhysicalDeviceTransformFeedbackFeaturesEXT *extTransformFeedback =
++                (VkPhysicalDeviceTransformFeedbackFeaturesEXT*) pnext;
++            extTransformFeedback->transformFeedback = true;
++            extTransformFeedback->geometryStreams = true;
++            break;
++         }
++         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT:
++         {
++            VkPhysicalDeviceCustomBorderColorFeaturesEXT *extCustomBorderColor =
++                (VkPhysicalDeviceCustomBorderColorFeaturesEXT*) pnext;
++            extCustomBorderColor->customBorderColors = VK_TRUE;
++            extCustomBorderColor->customBorderColorWithoutFormat = VK_TRUE;
++            break;
++         }
++         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT:
++         {
++            VkPhysicalDeviceHostQueryResetFeaturesEXT *extHostQueryReset =
++                (VkPhysicalDeviceHostQueryResetFeaturesEXT*) pnext;
++            extHostQueryReset->hostQueryReset = VK_TRUE;
++            break;
++         }
++         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT:
++         {
++            if (!old_dxvk) {
++               VkPhysicalDeviceDepthClipEnableFeaturesEXT *features =
++                  (VkPhysicalDeviceDepthClipEnableFeaturesEXT *) pnext;
++               features->depthClipEnable = VK_TRUE;
++            }
++            break;
++         }
++         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT:
++         {
++            if (!old_dxvk) {
++               VkPhysicalDeviceRobustness2FeaturesEXT *features =
++                  (VkPhysicalDeviceRobustness2FeaturesEXT *) pnext;
++               features->robustBufferAccess2 = VK_TRUE;
++               features->robustImageAccess2 = VK_TRUE;
++               features->nullDescriptor = VK_TRUE;
++            }
++            break;
++         }
++         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR:
++         {
++            VkPhysicalDeviceMaintenance5FeaturesKHR *features =
++               (VkPhysicalDeviceMaintenance5FeaturesKHR *) pnext;
++            features->maintenance5 = VK_TRUE;
++            break;
++         }
++         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES_KHR:
++         {
++            VkPhysicalDeviceMaintenance6FeaturesKHR *features =
++               (VkPhysicalDeviceMaintenance6FeaturesKHR *) pnext;
++            features->maintenance6 = VK_TRUE;
++            break;
++         }
++         default:
++            break;
++      }
++   }
++}
++
++DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
++                                     VkPhysicalDeviceProperties2* pProperties)
++{
++   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
++   pdevice->dispatch_table.GetPhysicalDeviceProperties2(
++      pdevice->dispatch_handle, pProperties);
++
++   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at command
++    * time and approximates dual-source blending, so advertise the values the
++    * app needs to get past device creation. */
++   if (pProperties->properties.limits.maxViewports < 16)
++      pProperties->properties.limits.maxViewports = 16;
++   if (pProperties->properties.limits.maxFragmentDualSrcAttachments < 1)
++      pProperties->properties.limits.maxFragmentDualSrcAttachments = 1;
++
++   vk_foreach_struct(_stype, prop, pProperties->pNext) {
++      switch (((const VkBaseInStructure *) prop)->sType) {
++      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_PROPERTIES_EXT:
++      {
++         VkPhysicalDeviceMapMemoryPlacedPropertiesEXT *placed_prop =
++               (VkPhysicalDeviceMapMemoryPlacedPropertiesEXT *)prop;
++         uint64_t os_page_size;
++         os_get_page_size(&os_page_size);
++         placed_prop->minPlacedMemoryMapAlignment = os_page_size;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES_EXT:
++      {
++      	 VkPhysicalDeviceTexelBufferAlignmentPropertiesEXT *texel_prop =
++      	      (VkPhysicalDeviceTexelBufferAlignmentPropertiesEXT *)prop;
++      	 texel_prop->storageTexelBufferOffsetAlignmentBytes = 1;
++      	 texel_prop->uniformTexelBufferOffsetAlignmentBytes = 1;
++      	 break;
++      }
++      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES_KHR:
++      {
++         VkPhysicalDeviceFloatControlsPropertiesKHR *float_prop =
++              (VkPhysicalDeviceFloatControlsPropertiesKHR *)prop;
++         float_prop->denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
++         float_prop->roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;     
++         float_prop->shaderDenormFlushToZeroFloat16 = false;
++         float_prop->shaderDenormFlushToZeroFloat32 = false;
++         float_prop->shaderRoundingModeRTEFloat16 = false;
++         float_prop->shaderRoundingModeRTEFloat32 = false;
++         float_prop->shaderSignedZeroInfNanPreserveFloat16 = false;
++         float_prop->shaderSignedZeroInfNanPreserveFloat32 = false;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT:
++      {
++         VkPhysicalDeviceTransformFeedbackPropertiesEXT *feedback_prop = 
++              (VkPhysicalDeviceTransformFeedbackPropertiesEXT *)prop;
++         feedback_prop->maxTransformFeedbackStreams = 4;
++         feedback_prop->maxTransformFeedbackBuffers = 4;
++         feedback_prop->maxTransformFeedbackBufferSize = 0xffffffff;
++         feedback_prop->maxTransformFeedbackStreamDataSize = 512;
++         feedback_prop->maxTransformFeedbackBufferDataSize = 512;
++         feedback_prop->maxTransformFeedbackBufferDataStride = 512;
++         feedback_prop->transformFeedbackQueries = true;
++         feedback_prop->transformFeedbackStreamsLinesTriangles = true;
++         feedback_prop->transformFeedbackRasterizationStreamSelect = false;
++         feedback_prop->transformFeedbackDraw = true;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES:
++      {
++         VkPhysicalDeviceVulkan11Properties *vk11_prop =
++              (VkPhysicalDeviceVulkan11Properties *)prop;
++         vk11_prop->subgroupSupportedOperations = 0;
++         vk11_prop->subgroupSupportedStages = 0;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES:
++      {
++         VkPhysicalDeviceVulkan12Properties *vk12_prop =
++              (VkPhysicalDeviceVulkan12Properties *)prop;
++         vk12_prop->denormBehaviorIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
++         vk12_prop->roundingModeIndependence = VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE;
++         vk12_prop->shaderDenormFlushToZeroFloat16 = false;
++         vk12_prop->shaderDenormFlushToZeroFloat32 = false;
++         vk12_prop->shaderRoundingModeRTEFloat16 = false;
++         vk12_prop->shaderRoundingModeRTEFloat32 = false;
++         vk12_prop->shaderSignedZeroInfNanPreserveFloat16 = false;
++         vk12_prop->shaderSignedZeroInfNanPreserveFloat32 = false;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES:
++      {
++         VkPhysicalDeviceVulkan13Properties *vk13_prop =
++              (VkPhysicalDeviceVulkan13Properties *)prop;
++         vk13_prop->storageTexelBufferOffsetAlignmentBytes = 1;
++         vk13_prop->uniformTexelBufferOffsetAlignmentBytes = 1;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES:
++      {
++         VkPhysicalDeviceSubgroupProperties *subgroup_prop =
++              (VkPhysicalDeviceSubgroupProperties *)prop;
++         subgroup_prop->supportedOperations = 0;
++         subgroup_prop->supportedStages = 0;
++         break;
++      }
++      default:
++         break;
++      }
++   }
++}
++
++DXVM_GetPhysicalDeviceImageFormatProperties(VkPhysicalDevice physicalDevice,
++	                                           VkFormat format,
++	                                           VkImageType type,
++	                                           VkImageTiling tiling,
++	                                           VkImageUsageFlags usage,
++	                                           VkImageCreateFlags flags,
++	                                           VkImageFormatProperties *pImageFormatProperties)
++{
++   VkResult result;
++   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
++
++   result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties(
++      physicalDevice, format, type, tiling, usage, flags, pImageFormatProperties);
++      
++   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(format)) {
++      if (type & VK_IMAGE_TYPE_1D) {
++         pImageFormatProperties->maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension1D;
++         pImageFormatProperties->maxExtent.height = 1;
++         pImageFormatProperties->maxExtent.depth = 1;
++      }
++      if (type & VK_IMAGE_TYPE_2D) {
++         if (flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) {
++            pImageFormatProperties->maxExtent.width = pdevice->properties2.properties.limits.maxImageDimensionCube;
++            pImageFormatProperties->maxExtent.height = pdevice->properties2.properties.limits.maxImageDimensionCube;
++         }
++         else {
++            pImageFormatProperties->maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension2D;
++            pImageFormatProperties->maxExtent.height = pdevice->properties2.properties.limits.maxImageDimension2D;
++         }
++         pImageFormatProperties->maxExtent.depth = 1;
++      }
++      if (type & VK_IMAGE_TYPE_3D) {
++         pImageFormatProperties->maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension3D;
++         pImageFormatProperties->maxExtent.height = pdevice->properties2.properties.limits.maxImageDimension3D;
++         pImageFormatProperties->maxExtent.depth = pdevice->properties2.properties.limits.maxImageDimension3D;
++      }
++      if (tiling & VK_IMAGE_TILING_LINEAR ||
++             tiling & VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT ||
++             flags & VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT)
++             pImageFormatProperties->maxMipLevels = 1;
++      else 
++         pImageFormatProperties->maxMipLevels = log2(
++            pImageFormatProperties->maxExtent.width > pImageFormatProperties->maxExtent.height ? pImageFormatProperties->maxExtent.width :  pImageFormatProperties->maxExtent.height 	
++         );
++    
++      if (tiling & VK_IMAGE_TILING_LINEAR ||
++            ((tiling & VK_IMAGE_TILING_OPTIMAL) && type & VK_IMAGE_TYPE_3D))
++         pImageFormatProperties->maxArrayLayers = 1;
++      else
++         pImageFormatProperties->maxArrayLayers = pdevice->properties2.properties.limits.maxImageArrayLayers;
++      // We do not handle any case here for now
++      pImageFormatProperties->sampleCounts = VK_SAMPLE_COUNT_1_BIT;      
++      pImageFormatProperties->maxResourceSize = 562949953421312;
++      return VK_SUCCESS;
++   }
++
++   return result;   
++}	                                           
++
++DXVM_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
++                                                const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo,
++                                                VkImageFormatProperties2* pImageFormatProperties)
++{
++   VkResult result;
++   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
++   result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties2(
++         physicalDevice, pImageFormatInfo, pImageFormatProperties);
++   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(pImageFormatInfo->format)) {
++      if (pImageFormatInfo->type & VK_IMAGE_TYPE_1D) {
++         pImageFormatProperties->imageFormatProperties.maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension1D;
++         pImageFormatProperties->imageFormatProperties.maxExtent.height = 1;
++         pImageFormatProperties->imageFormatProperties.maxExtent.depth = 1;
++      }
++      if (pImageFormatInfo->type & VK_IMAGE_TYPE_2D) {
++         if (pImageFormatInfo->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) {
++            pImageFormatProperties->imageFormatProperties.maxExtent.width = pdevice->properties2.properties.limits.maxImageDimensionCube;
++            pImageFormatProperties->imageFormatProperties.maxExtent.height = pdevice->properties2.properties.limits.maxImageDimensionCube;
++         }
++         else {
++            pImageFormatProperties->imageFormatProperties.maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension2D;
++            pImageFormatProperties->imageFormatProperties.maxExtent.height = pdevice->properties2.properties.limits.maxImageDimension2D;
++         }
++         pImageFormatProperties->imageFormatProperties.maxExtent.depth = 1;
++      }
++      if (pImageFormatInfo->type & VK_IMAGE_TYPE_3D) {
++         pImageFormatProperties->imageFormatProperties.maxExtent.width = pdevice->properties2.properties.limits.maxImageDimension3D;
++         pImageFormatProperties->imageFormatProperties.maxExtent.height = pdevice->properties2.properties.limits.maxImageDimension3D;
++         pImageFormatProperties->imageFormatProperties.maxExtent.depth = pdevice->properties2.properties.limits.maxImageDimension3D;
++      }
++      // We do not handle the case where vkPhysicalDeviceImageFormatInfo pNext has
++      // a handleType which does not require mipMaps
++      if (pImageFormatInfo->tiling & VK_IMAGE_TILING_LINEAR ||
++             pImageFormatInfo->tiling & VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT ||
++             pImageFormatInfo->flags & VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT)
++             pImageFormatProperties->imageFormatProperties.maxMipLevels = 1;
++      else 
++         pImageFormatProperties->imageFormatProperties.maxMipLevels = log2(
++            pImageFormatProperties->imageFormatProperties.maxExtent.width > pImageFormatProperties->imageFormatProperties.maxExtent.height ? pImageFormatProperties->imageFormatProperties.maxExtent.width :  pImageFormatProperties->imageFormatProperties.maxExtent.height 	
++         );
++    
++      if (pImageFormatInfo->tiling & VK_IMAGE_TILING_LINEAR ||
++            ((pImageFormatInfo->tiling & VK_IMAGE_TILING_OPTIMAL) && pImageFormatInfo->type & VK_IMAGE_TYPE_3D))
++         pImageFormatProperties->imageFormatProperties.maxArrayLayers = 1;
++      else
++         pImageFormatProperties->imageFormatProperties.maxArrayLayers = pdevice->properties2.properties.limits.maxImageArrayLayers;
++      // We do not handle any case here for now
++      pImageFormatProperties->imageFormatProperties.sampleCounts = VK_SAMPLE_COUNT_1_BIT;      
++      pImageFormatProperties->imageFormatProperties.maxResourceSize = 562949953421312;
++      return VK_SUCCESS;
++   }
++
++   // Unset the external memory bit
++   // GetPhysicalDeviceImageFormatProperties2 (id=3280)
++   //    in: physicalDevice: VkPhysicalDevice (handle) = 0xb400007940754010 (id=3280)
++   //    in: pImageFormatInfo: VkPhysicalDeviceImageFormatInfo2* (id=3280)
++   //       .format: VkFormat = 0x2c
++   //       .type: VkImageType = 0x1
++   //       .tiling: VkImageTiling = 0x0
++   //       .usage: VkImageUsageFlags = 0x7
++   //       .flags: VkImageCreateFlags = 0x8
++   //       .pNext(VkPhysicalDeviceExternalImageFormatInfo)
++   //          .handleType: VkExternalMemoryHandleTypeFlagBits = 0x1
++   //    out: result: VkResult = 0 (id=3280)
++   //    out: pImageFormatProperties: VkImageFormatProperties2* (id=3280)
++   //       .imageFormatProperties: VkImageFormatProperties
++   //          .maxExtent: VkExtent3D
++   //          .width: uint32_t = 0x4000
++   //          .height: uint32_t = 0x4000
++   //          .depth: uint32_t = 0x1
++   //          .maxMipLevels: uint32_t = 0xf
++   //          .maxArrayLayers: uint32_t = 0x800
++   //          .sampleCounts: VkSampleCountFlags = 0x7
++   //          .maxResourceSize: VkDeviceSize = 0xffffffff
++   //       .pNext(VkExternalImageFormatProperties)
++   //          .externalMemoryProperties: VkExternalMemoryProperties
++   //          .externalMemoryFeatures: VkExternalMemoryFeatureFlags = 0x7
++   //          .exportFromImportedHandleTypes: VkExternalMemoryHandleTypeFlags = 0x201
++   //          .compatibleHandleTypes: VkExternalMemoryHandleTypeFlags = 0x201
++   if (CHECK_FLAG("DISABLE_EXTERNAL_FD")) {
++      vk_foreach_struct(_stype, pnext, pImageFormatProperties->pNext) {
++         if (((const VkBaseInStructure *) pnext)->sType == VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES) {
++            WLOGD("Unsetting VkExternalImageFormatProperties::externalMemoryFeatures");
++            VkExternalImageFormatProperties* obj = (VkExternalImageFormatProperties*) pnext;
++            obj->externalMemoryProperties.externalMemoryFeatures = 0;
++         }
++      }
++   }
++
++   return result;
++}                                                
++
++DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
++                                            VkFormat format,
++                                            VkFormatProperties* pFormatProperties)
++{
++   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
++   struct vk_features *supported_features = &pdevice->base_supported_features;
++
++   VkFormat targetFormat = format;
++   bool modified = false;
++   if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
++      targetFormat = unwrap_vk_format_physical_device(pdevice, format);
++      PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, targetFormat, pFormatProperties));
++      pFormatProperties->optimalTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
++      pFormatProperties->linearTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
++      pFormatProperties->bufferFeatures |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
++
++   } else {
++      // If the underlying device support BCn or if this is not a BCn texture,
++      // just pass through
++      PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, format, pFormatProperties));
++      return;
++   }
++}
++
+diff --git a/tests/dxvm/test_ahb_wsi_contract.py b/tests/dxvm/test_ahb_wsi_contract.py
+index c46790c..76f44c9 100644
+--- a/tests/dxvm/test_ahb_wsi_contract.py
++++ b/tests/dxvm/test_ahb_wsi_contract.py
+@@ -69,4 +69,13 @@ assert "AHardwareBuffer_sendHandleToUnixSocket" in x11_c
+ assert "socketpair(AF_UNIX, SOCK_STREAM, 0" in x11_c
+ assert "1255" in x11_c
+ 
++# Task 4: one-time AHB capability probe and the DXVM_WSI_AHB decision.
++instance_c = source("src/vulkan/dxvm/dxvm_instance.c")
++physical_c = source("src/vulkan/dxvm/dxvm_physical_device.c")
++
++assert "DXVM_WSI_AHB" in instance_c
++assert 'setenv("MESA_VK_WSI_DEBUG", "sw", 0)' not in instance_c
++assert "dxvm_ahb_importable" in physical_c
++assert "VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT" in physical_c
++
+ print("PASS: AHB WSI contract")

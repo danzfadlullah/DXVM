@@ -1,0 +1,23 @@
+From f2a637fef845c10ce5256dd0491b9809ce0abc94 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 01:22:38 +0000
+Subject: [PATCH 08/63] fix(wsi): report correct VkResult for fd dup failure
+
+Generated-by: LLM
+---
+ src/vulkan/wsi/wsi_common_x11.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
+index c1fe0f9..2793a27 100644
+--- a/src/vulkan/wsi/wsi_common_x11.c
++++ b/src/vulkan/wsi/wsi_common_x11.c
+@@ -2740,7 +2740,7 @@ x11_image_init(VkDevice device_h, struct x11_swapchain *chain,
+          fds[i] = os_dupfd_cloexec(image->base.dma_buf_fd);
+          if (fds[i] == -1) {
+             WLOGE("x11_image_init: os_dupfd_cloexec failed for plane %d "
+-                  "(VkResult %d)", i, VK_ERROR_OUT_OF_HOST_MEMORY);
++                  "(VkResult %d)", i, VK_ERROR_INITIALIZATION_FAILED);
+             for (int j = 0; j < i; j++)
+                close(fds[j]);
+             close(sock_fds[0]);

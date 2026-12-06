@@ -1,0 +1,46 @@
+From 96f84df4ae51420d3e1f524188e98cade2b8784b Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:52:10 +0000
+Subject: [PATCH 18/63] diag(dxvm): add DXVM_NO_BUFFER_STORAGE switch
+
+Tests whether forced STORAGE_BUFFER usage on every buffer changes Mali vertex-buffer visibility for the new AIO build.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_device.c          | 5 +++--
+ tests/dxvm/test_buffer_storage_diag.py | 9 +++++++++
+ 2 files changed, 12 insertions(+), 2 deletions(-)
+ create mode 100644 tests/dxvm/test_buffer_storage_diag.py
+
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index e421646..dbb1276 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -749,9 +749,10 @@ DXVM_CreateBuffer(
+    VkBuffer* pBuffer)
+ {
+    VK_FROM_HANDLE(dxvm_device, base, device);
+-   // Add storage bit to createInfo
++   // Add storage bit to createInfo (diag: DXVM_NO_BUFFER_STORAGE=1 disables)
+    VkBufferCreateInfo _pCreateInfo = *pCreateInfo;
+-   _pCreateInfo.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
++   if (!CHECK_FLAG("DXVM_NO_BUFFER_STORAGE"))
++      _pCreateInfo.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    VkResult result = CHECK(CreateBuffer(device, &_pCreateInfo, pAllocator, pBuffer));
+    dxvm_buffer *wbuf = dxvm_buffer_create(base, &_pCreateInfo, *pBuffer);
+    if (wbuf == NULL) {
+diff --git a/tests/dxvm/test_buffer_storage_diag.py b/tests/dxvm/test_buffer_storage_diag.py
+new file mode 100644
+index 0000000..584c7b8
+--- /dev/null
++++ b/tests/dxvm/test_buffer_storage_diag.py
+@@ -0,0 +1,9 @@
++#!/usr/bin/env python3
++"""Diagnostic: DXVM_NO_BUFFER_STORAGE=1 keeps original buffer usage."""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_device.c").read_text(errors="replace")
++assert 'if (!CHECK_FLAG("DXVM_NO_BUFFER_STORAGE"))' in src
++assert "_pCreateInfo.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT" in src
++print("PASS: buffer-storage diagnostic switch present")

@@ -1,0 +1,34 @@
+From 6e48927a2c68a91faf43b80c17d411e872deb78d Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 17:21:28 +0000
+Subject: [PATCH 63/63] vulkan/dxvm: revert partially-analytical BC7 encoder
+ flag
+
+The partially-analytical flag did not improve the BCn->ASTC deltas on device
+(BC4_UNORM 0.0167 unchanged, BC1_7x3 0.0295 -> 0.0314 slightly worse,
+BC3_UNORM 0.0078 -> 0.0083). The bottleneck is the latent BC7->ASTC
+transcode (fast_pack_astc), not the BC7 encoder, so the change added
+complexity without benefit. Revert to cPackBC7FlagDefault.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_astc.cpp | 6 +-----
+ 1 file changed, 1 insertion(+), 5 deletions(-)
+
+diff --git a/src/vulkan/dxvm/dxvm_astc.cpp b/src/vulkan/dxvm/dxvm_astc.cpp
+index 773a785..7be176a 100644
+--- a/src/vulkan/dxvm/dxvm_astc.cpp
++++ b/src/vulkan/dxvm/dxvm_astc.cpp
+@@ -148,11 +148,7 @@ static bool encode_rgba8_to_astc_via_bc7(const uint8_t *rgba8_pixels, void *dst_
+         pixels[i].a = rgba8_pixels[i * 4 + 3];
+     }
+ 
+-    // Use the partially-analytical (higher quality) BC7 encoder instead of
+-    // the default fast one. The latent BC7->ASTC transcode inherits the
+-    // same flags for its fallback path, reducing the RGBA8->ASTC
+-    // quantisation error that dominated the BC4/BC5 (and BC1 edge) deltas.
+-    uint32_t bc7f_flags = bc7f::cPackBC7FlagDefaultPartiallyAnalytical;
++    uint32_t bc7f_flags = bc7f::cPackBC7FlagDefault;
+     if (is_srgb) {
+         bc7f_flags |= 0;
+     }

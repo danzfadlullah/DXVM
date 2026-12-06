@@ -1,0 +1,266 @@
+From 1380d0c323e8b82a95c90517128a1c169f3e120a Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 14:14:00 +0000
+Subject: [PATCH 54/63] vulkan/dxvm: transcode every layer and depth slice
+
+The ASTC copy path sized the staging buffer for every array layer and
+depth slice but only transcoded slice 0, leaving the remaining staging
+bytes uninitialised while the final VkBufferImageCopy already covered
+the application's full layerCount/extent.depth.
+
+Walk slices = layout.layers * layout.depth, point each source slice at
+srcData + dxvm_bcn_slice_offset() and each destination slice at the
+matching tightly packed ASTC block offset, and accumulate every
+dxvm_transcode_bcn_to_astc() result into transcode_ok. Drop the
+"only first layer/slice" diagnostics they replace.
+
+The [BCN-ASTC] marker now reports the real staging size
+(layout.staging_bytes) plus the slice count.
+
+test_bcn_astc.py asserted the removed guard strings; update it to check
+the per-slice handling instead.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_device.c      |  35 ++++----
+ tests/dxvm/test_bcn_astc.py        |   6 +-
+ tests/dxvm/test_bcn_multi_slice.py | 138 +++++++++++++++++++++++++++++
+ 3 files changed, 157 insertions(+), 22 deletions(-)
+ create mode 100644 tests/dxvm/test_bcn_multi_slice.py
+
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 81294be..ccbf9c6 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -1645,14 +1645,6 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+       for (uint32_t i = 0; i < regionCount; ++i) {
+          const VkBufferImageCopy* region = &pRegions[i];
+ 
+-         // Guard: layerCount > 1 or depth > 1
+-         if (region->imageSubresource.layerCount > 1) {
+-            WLOGD("[BCN-ASTC] layerCount > 1 (%u), only first layer will be transcoded", region->imageSubresource.layerCount);
+-         }
+-         if (region->imageExtent.depth > 1) {
+-            WLOGD("[BCN-ASTC] depth > 1 (%u), only first slice will be transcoded", region->imageExtent.depth);
+-         }
+-
+          // Source block layout. For block-compressed formats bufferRowLength
+          // and bufferImageHeight are already expressed in blocks.
+          struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
+@@ -1663,7 +1655,6 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             get_bc_block_size(wimg->original_format));
+ 
+          uint32_t blocks_x = layout.blocks_x;
+-         uint32_t blocks_y = layout.blocks_y;
+          uint32_t block_count = dxvm_bcn_astc_block_count(region->imageExtent.width, region->imageExtent.height);
+ 
+          // Allocate staging buffer for ASTC blocks (16 bytes per 4x4 block)
+@@ -1714,14 +1705,18 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+          return;
+       }
+ 
+-      // Transcode BCn to ASTC
+-      bool transcode_ok = dxvm_transcode_bcn_to_astc(
+-         wimg->original_format,
+-         srcData,
+-         dstData,
+-         blocks_x,
+-         blocks_y,
+-         layout.row_stride_blocks);
++      // Transcode BCn to ASTC for every array layer and depth slice
++      bool transcode_ok = true;
++      uint32_t slices = layout.layers * layout.depth;
++      for (uint32_t slice = 0; slice < slices; slice++) {
++         const uint8_t *src_slice = (const uint8_t *)srcData +
++                                    dxvm_bcn_slice_offset(&layout, slice);
++         uint8_t *dst_slice = (uint8_t *)dstData +
++                              (uint64_t)slice * layout.blocks_x * layout.blocks_y * 16;
++         transcode_ok &= dxvm_transcode_bcn_to_astc(
++            wimg->original_format, src_slice, dst_slice,
++            layout.blocks_x, layout.blocks_y, layout.row_stride_blocks);
++      }
+ 
+       // Diagnostic marker
+       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+@@ -1755,8 +1750,10 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             default: break;
+          }
+ 
+-         WLOGM("[BCN-ASTC] format=%s blocks=%u staging=%zu stride=%u transcode=%s",
+-               format_str, block_count, block_count * 16, blocks_x,
++         WLOGM("[BCN-ASTC] format=%s blocks=%u staging=%llu slices=%u stride=%u transcode=%s",
++               format_str, block_count,
++               (unsigned long long)layout.staging_bytes,
++               layout.layers * layout.depth, blocks_x,
+                transcode_ok ? "ok" : "fail");
+       }
+ 
+diff --git a/tests/dxvm/test_bcn_astc.py b/tests/dxvm/test_bcn_astc.py
+index 378449a..2295dee 100644
+--- a/tests/dxvm/test_bcn_astc.py
++++ b/tests/dxvm/test_bcn_astc.py
+@@ -227,7 +227,7 @@ def test_copy_path_astc():
+     Test that the copy path for BCn->ASTC transcode:
+     1. Uses dxvm_transcode_bcn_to_astc() in the ASTC branch
+     2. Uses dxvm_bcn_astc_block_count() for block counting
+-    3. Handles layerCount > 1 and depth > 1
++    3. Transcodes every layerCount and depth slice via dxvm_bcn_slice_offset()
+     4. Uses VK_ACCESS_HOST_WRITE_BIT for flushing
+     5. Logs DXVM_BCN_ASTC_DIAG marker [BCN-ASTC] with format, blocks, staging, stride, transcode status
+     6. Calls RecordBCnArtifacts for artifact dumping
+@@ -246,8 +246,8 @@ def test_copy_path_astc():
+     astc_checks = [
+         ("dxvm_transcode_bcn_to_astc", "Calls dxvm_transcode_bcn_to_astc()"),
+         ("dxvm_bcn_astc_block_count", "Uses dxvm_bcn_astc_block_count()"),
+-        ("layerCount > 1", "Handles layerCount > 1"),
+-        ("depth > 1", "Handles depth > 1"),
++        ("dxvm_bcn_slice_offset", "Uses dxvm_bcn_slice_offset() per slice"),
++        ("layout.layers * layout.depth", "Covers layerCount > 1 / depth > 1 slices"),
+         ("VK_ACCESS_HOST_WRITE_BIT", "Uses VK_ACCESS_HOST_WRITE_BIT"),
+         ("[BCN-ASTC]", "Logs [BCN-ASTC] diagnostic marker"),
+         ("RecordBCnArtifacts", "Calls RecordBCnArtifacts for artifacts"),
+diff --git a/tests/dxvm/test_bcn_multi_slice.py b/tests/dxvm/test_bcn_multi_slice.py
+new file mode 100644
+index 0000000..726f765
+--- /dev/null
++++ b/tests/dxvm/test_bcn_multi_slice.py
+@@ -0,0 +1,138 @@
++#!/usr/bin/env python3
++"""Source test for multi-layer / multi-depth BCn -> ASTC transcoding.
++
++The ASTC branch of dxvm_CmdCopyBufferToImage must transcode every array
++layer and every 3D depth slice into the staging buffer, packed slice after
++slice, instead of only filling slice 0.
++
++Usage:
++    python3 tests/dxvm/test_bcn_multi_slice.py
++"""
++import re
++import sys
++from pathlib import Path
++
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++DEVICE_C = MESA_ROOT / "src" / "vulkan" / "dxvm" / "dxvm_device.c"
++
++
++def test_no_first_slice_guards(content: str) -> bool:
++    """The 'only first ...' diagnostics are gone."""
++    all_pass = True
++
++    stale = [
++        "only first layer will be transcoded",
++        "only first slice will be transcoded",
++    ]
++
++    for pattern in stale:
++        if pattern in content:
++            print(f"  Removes '{pattern}': FAIL - string still present")
++            all_pass = False
++        else:
++            print(f"  Removes '{pattern}': PASS")
++
++    return all_pass
++
++
++def test_loop_over_slices(content: str) -> bool:
++    """A loop is bounded by layout.layers * layout.depth."""
++    if "layout.layers * layout.depth" not in content:
++        print("  Slice count is layout.layers * layout.depth: FAIL - "
++              "expression not found")
++        return False
++    print("  Slice count is layout.layers * layout.depth: PASS")
++
++    loop = re.search(
++        r"for\s*\(\s*uint32_t\s+slice\s*=\s*0\s*;\s*slice\s*<\s*slices\s*;"
++        r"\s*slice\+\+\s*\)",
++        content)
++    if loop is None:
++        print("  Loop walks slices: FAIL - slice loop not found")
++        return False
++    print("  Loop walks slices: PASS")
++    return True
++
++
++def test_calls_slice_offset(content: str) -> bool:
++    """The per-slice source offset comes from dxvm_bcn_slice_offset()."""
++    if "dxvm_bcn_slice_offset(" not in content:
++        print("  Calls dxvm_bcn_slice_offset(): FAIL - call not found")
++        return False
++    print("  Calls dxvm_bcn_slice_offset(): PASS")
++    return True
++
++
++def test_slice_pointer_from_mapped_src(content: str) -> bool:
++    """Each slice pointer is derived from the already-offset mapped srcData.
++
++    The mapInfoSrc offset already includes region->bufferOffset, so adding
++    the per-slice block offset to srcData applies that offset to every slice.
++    """
++    pattern = (r"\(\s*const\s+uint8_t\s*\*\s*\)\s*srcData\s*\+"
++               r"\s*dxvm_bcn_slice_offset\(")
++    if re.search(pattern, content) is None:
++        print("  Slice source pointer starts at srcData + "
++              "dxvm_bcn_slice_offset(): FAIL - pattern not found")
++        return False
++    print("  Slice source pointer starts at srcData + "
++          "dxvm_bcn_slice_offset(): PASS")
++    return True
++
++
++def test_accumulates_transcode_result(content: str) -> bool:
++    """The per-slice transcode result is accumulated, not overwritten."""
++    if "transcode_ok &=" not in content:
++        print("  Accumulates transcode results with 'transcode_ok &=': "
++              "FAIL - pattern not found")
++        return False
++    print("  Accumulates transcode results with 'transcode_ok &=': PASS")
++    return True
++
++
++def test_keeps_app_layer_and_depth(content: str) -> bool:
++    """The final copy keeps the application's layerCount and depth."""
++    all_pass = True
++
++    if "local_region = *region" not in content:
++        print("  Keeps local_region = *region: FAIL - assignment not found")
++        all_pass = False
++    else:
++        print("  Keeps local_region = *region: PASS")
++
++    overrides = [
++        "local_region.imageSubresource.layerCount = 1",
++        "local_region.imageExtent.depth = 1",
++    ]
++
++    for pattern in overrides:
++        if pattern in content:
++            print(f"  Does not override with '{pattern}': FAIL - found")
++            all_pass = False
++        else:
++            print(f"  Does not override with '{pattern}': PASS")
++
++    return all_pass
++
++
++def main() -> int:
++    if not DEVICE_C.is_file():
++        print(f"FAIL: {DEVICE_C} not found", file=sys.stderr)
++        return 1
++
++    content = DEVICE_C.read_text()
++
++    all_pass = True
++    all_pass &= test_no_first_slice_guards(content)
++    all_pass &= test_loop_over_slices(content)
++    all_pass &= test_calls_slice_offset(content)
++    all_pass &= test_slice_pointer_from_mapped_src(content)
++    all_pass &= test_accumulates_transcode_result(content)
++    all_pass &= test_keeps_app_layer_and_depth(content)
++
++    return 0 if all_pass else 1
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+\ No newline at end of file

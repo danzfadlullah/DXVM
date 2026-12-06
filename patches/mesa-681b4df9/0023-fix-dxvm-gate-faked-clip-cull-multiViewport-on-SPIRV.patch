@@ -1,0 +1,138 @@
+From bebafdbe4ee0000d2e17bcfadb576667878522f1 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 10:57:38 +0000
+Subject: [PATCH 23/63] fix(dxvm): gate faked clip/cull/multiViewport on
+ SPIRV-Tools lowering
+
+Without DXVM_USE_PATCHED_SPIRV_TOOLS, lower_eliminate_clip_distance() is a
+pass-through, so advertising these features makes DXVK emit raw BuiltIn
+ClipDistance SPIR-V that Mali discards. Leave the driver's native false values
+in that build.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_physical_device.c |  8 ++-
+ tests/dxvm/test_ahb_wsi_contract.py    |  7 ++-
+ tests/dxvm/test_feature_spirv_gate.py  | 68 ++++++++++++++++++++++++++
+ 3 files changed, 80 insertions(+), 3 deletions(-)
+ create mode 100644 tests/dxvm/test_feature_spirv_gate.py
+
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index 8dec4a5..44447d6 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -228,15 +228,21 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
+ 
+       supported_features->geometryShader = true;
+       supported_features->presentId = true;
+-      supported_features->multiViewport = true;
+       supported_features->depthClamp = true;
+       supported_features->depthBiasClamp = true;
+       supported_features->memoryMapPlaced = true;
+       supported_features->memoryUnmapReserve = true;
+       supported_features->textureCompressionBC = true;
+       supported_features->fillModeNonSolid = true;
++#ifdef DXVM_USE_PATCHED_SPIRV_TOOLS
++      supported_features->multiViewport = true;
+       supported_features->shaderClipDistance = true;
+       supported_features->shaderCullDistance = true;
++#else
++      /* Without the patched pass, lower_eliminate_clip_distance() is a
++       * pass-through. Leave Mali's native false values so DXVK lowers
++       * clip/cull distances itself instead of emitting raw BuiltIn SPIR-V. */
++#endif
+       supported_features->presentWait = supported_features->timelineSemaphore;
+       supported_features->swapchainMaintenance1 = true;
+       supported_features->imageCompressionControlSwapchain = false;
+diff --git a/tests/dxvm/test_ahb_wsi_contract.py b/tests/dxvm/test_ahb_wsi_contract.py
+index a0caed0..e86d7c8 100644
+--- a/tests/dxvm/test_ahb_wsi_contract.py
++++ b/tests/dxvm/test_ahb_wsi_contract.py
+@@ -330,8 +330,11 @@ assert "x11_sync_fence_id(" in ahb_handshake, \
+     "AHB image init must use PID-namespaced SYNC fence IDs"
+ 
+ # DXVK should identify the ICD as DXVM(<GPU>) instead of the bare driver name.
+-assert '"DXVM(%s)"' in phys_c, \
+-    "physical device name must be prefixed with DXVM(...)"
++# DXVM_ORIGINAL_BRAND keeps the original wrapper spelling for A/B diagnostics.
++assert '"%s(%s)"' in phys_c, \
++    "physical device name must be prefixed with a brand plus (<GPU>)"
++assert 'CHECK_FLAG("DXVM_ORIGINAL_BRAND")' in phys_c, \
++    "original-brand diagnostic must be available without changing the default"
+ 
+ # AHB is the default WSI path; the env var is still accepted for explicit
+ # disable (0), but no longer needs to be set for normal use.
+diff --git a/tests/dxvm/test_feature_spirv_gate.py b/tests/dxvm/test_feature_spirv_gate.py
+new file mode 100644
+index 0000000..d3d4914
+--- /dev/null
++++ b/tests/dxvm/test_feature_spirv_gate.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++"""Regression: clip/cull/multiViewport must not be faked without patched SPIR-V tools.
++
++Break caught: advertising these features while lower_eliminate_clip_distance()
++is a pass-through makes DXVK emit raw BuiltIn ClipDistance SPIR-V that Mali
++discards. The real C preprocessor is exercised on the real source block so both
++compile-time branches are checked, not just the presence of a string.
++"""
++from pathlib import Path
++import subprocess
++import tempfile
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_physical_device.c").read_text(errors="replace")
++
++start_marker = "supported_features->geometryShader = true;"
++end_marker = "supported_features->shaderCullDistance = true;"
++start = src.index(start_marker)
++end = src.index(end_marker, start)
++end = src.index("#endif", end) + len("#endif")
++block = src[start:end]
++
++TU = """struct vk_features {
++   int geometryShader, presentId, multiViewport, depthClamp, depthBiasClamp;
++   int memoryMapPlaced, memoryUnmapReserve, textureCompressionBC;
++   int fillModeNonSolid, shaderClipDistance, shaderCullDistance;
++};
++void apply(struct vk_features *supported_features) {
++%s
++}
++""" % block
++
++GATED = ("multiViewport", "shaderClipDistance", "shaderCullDistance")
++UNGATED = ("geometryShader", "presentId", "depthClamp", "depthBiasClamp",
++           "memoryMapPlaced", "memoryUnmapReserve", "textureCompressionBC",
++           "fillModeNonSolid")
++
++
++def preprocess(with_patched_tools):
++    with tempfile.TemporaryDirectory(dir="/tmp/opencode") as tmp:
++        path = Path(tmp) / "feature_block.c"
++        path.write_text(TU)
++        cmd = ["cc", "-E", "-P"]
++        if with_patched_tools:
++            cmd.append("-DDXVM_USE_PATCHED_SPIRV_TOOLS")
++        cmd.append(str(path))
++        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
++
++
++through = preprocess(False)
++patched = preprocess(True)
++
++for feature in GATED:
++    assignment = "supported_features->%s = true;" % feature
++    assert assignment not in through, (
++        "%s is advertised without patched SPIRV-Tools; DXVK will emit raw ClipDistance"
++        % feature
++    )
++    assert assignment in patched, (
++        "%s must still be advertised when SPIRV-Tools lowering is available" % feature
++    )
++
++for feature in UNGATED:
++    assignment = "supported_features->%s = true;" % feature
++    assert assignment in through, "unexpectedly disabled in pass-through build: %s" % feature
++    assert assignment in patched, "unexpectedly disabled in patched build: %s" % feature
++
++print("PASS: clip/cull/multiViewport spoof is gated by DXVM_USE_PATCHED_SPIRV_TOOLS")

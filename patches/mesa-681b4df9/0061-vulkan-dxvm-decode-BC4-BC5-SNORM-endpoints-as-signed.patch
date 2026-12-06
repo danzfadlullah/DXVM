@@ -1,0 +1,117 @@
+From 5b15b4f66929bbdbc283dbec53336d6e3cb9fa06 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 16:38:26 +0000
+Subject: [PATCH 61/63] vulkan/dxvm: decode BC4/BC5 SNORM endpoints as signed
+ char
+
+bcdec__bc4_block() and bcdec__bc4_block_float() read the signed BC4/BC5
+endpoints with a plain (char) cast. Plain char is unsigned on AArch64, so
+negative endpoints were read as 128..255. That flips the e0>e1 mode test
+and interpolates the wrong palette, which the BCn->ASTC path then bakes
+into the ASTC block: BC4_SNORM/BC5_SNORM sampled back as 2*u-1 were off by
+up to 1.4286 on the Mali-G615 target instead of the expected ~0.006.
+
+Use (signed char) for the endpoint reads and for the palette store, and
+extend the host test with an interpolated BC4 block that fails when plain
+char is unsigned. Verified on AArch64: worst delta 1.4286 -> 0.0061.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/bcdec.h           | 10 ++++-----
+ tests/dxvm/test_bcn_snorm_host.py | 34 +++++++++++++++++++++++++++++++
+ 2 files changed, 39 insertions(+), 5 deletions(-)
+
+diff --git a/src/vulkan/dxvm/bcdec.h b/src/vulkan/dxvm/bcdec.h
+index 77adee0..7dcff17 100644
+--- a/src/vulkan/dxvm/bcdec.h
++++ b/src/vulkan/dxvm/bcdec.h
+@@ -285,8 +285,8 @@ static void bcdec__bc4_block(const void* compressedBlock, void* decompressedBloc
+     block = *(unsigned long long*)compressedBlock;
+ 
+     if (isSigned) {
+-        alpha[0] = (char)(block & 0xFF);
+-        alpha[1] = (char)((block >> 8) & 0xFF);
++        alpha[0] = (signed char)(block & 0xFF);
++        alpha[1] = (signed char)((block >> 8) & 0xFF);
+         if (alpha[0] < -127) alpha[0] = -127;     /* -128 clamps to -127 */
+         if (alpha[1] < -127) alpha[1] = -127;     /* -128 clamps to -127 */
+     } else {
+@@ -317,7 +317,7 @@ static void bcdec__bc4_block(const void* compressedBlock, void* decompressedBloc
+         sblock = (signed char*)decompressedBlock;
+         for (i = 0; i < 4; ++i) {
+             for (j = 0; j < 4; ++j) {
+-                sblock[j * pixelSize] = (char)alpha[indices & 0x07];
++                sblock[j * pixelSize] = (signed char)alpha[indices & 0x07];
+                 indices >>= 3;
+             }
+             sblock += destinationPitch;
+@@ -344,8 +344,8 @@ static void bcdec__bc4_block_float(const void* compressedBlock, void* decompress
+     decompressed = (float*)decompressedBlock;
+ 
+     if (isSigned) {
+-        alpha[0] = (float)((char)(block & 0xFF)) / 127.0f;
+-        alpha[1] = (float)((char)((block >> 8) & 0xFF)) / 127.0f;
++        alpha[0] = (float)((signed char)(block & 0xFF)) / 127.0f;
++        alpha[1] = (float)((signed char)((block >> 8) & 0xFF)) / 127.0f;
+         if (alpha[0] < -1.0f) alpha[0] = -1.0f;     /* -128 clamps to -127 */
+         if (alpha[1] < -1.0f) alpha[1] = -1.0f;     /* -128 clamps to -127 */
+     } else {
+diff --git a/tests/dxvm/test_bcn_snorm_host.py b/tests/dxvm/test_bcn_snorm_host.py
+index 5facbc9..612a1de 100644
+--- a/tests/dxvm/test_bcn_snorm_host.py
++++ b/tests/dxvm/test_bcn_snorm_host.py
+@@ -43,6 +43,22 @@ static void bc4_block(unsigned char b[8], int e0, int e1)
+    b[1] = (unsigned char)(signed char)e1;
+ }
+ 
++/* Same as bc4_block(), but every texel selects palette entry `index`. */
++static void bc4_block_indices(unsigned char b[8], int e0, int e1, int index)
++{
++   unsigned long long bits = 0;
++   int i;
++
++   for (i = 0; i < 16; i++)
++      bits |= (unsigned long long)index << (i * 3);
++
++   memset(b, 0, 8);
++   b[0] = (unsigned char)(signed char)e0;
++   b[1] = (unsigned char)(signed char)e1;
++   for (i = 0; i < 6; i++)
++      b[2 + i] = (unsigned char)((bits >> (i * 8)) & 0xFF);
++}
++
+ static void test_bc4_extremes(void)
+ {
+    unsigned char blk[8];
+@@ -94,6 +110,23 @@ static void test_bc5_channels(void)
+    check("BC5 A", px[3], 255);
+ }
+ 
++static void test_bc4_interpolated(void)
++{
++   unsigned char blk[8];
++   unsigned char px[64];
++
++   /* e0=127, e1=-127 selects the 6-value (interpolated) mode under the
++    * signed comparison the format requires. Index 2 resolves to
++    * (6*127 + 1*(-127))/7 ~= 90.7, i.e. UNORM 219 after 2*u-1 recovery.
++    *
++    * On targets where plain char is unsigned (AArch64), the decoder used to
++    * read the endpoints as unsigned, pick the 4-value mode instead, and
++    * emit 255 here. */
++   bc4_block_indices(blk, 127, -127, 2);
++   dxvm_decode_bc_block(blk, px, 0, 1);
++   check("BC4 interpolated R", px[0], 219);
++}
++
+ static void test_roundtrip(void)
+ {
+    unsigned char blk[8];
+@@ -125,6 +158,7 @@ static void test_roundtrip(void)
+ int main(void)
+ {
+    test_bc4_extremes();
++   test_bc4_interpolated();
+    test_bc4_unorm_unchanged();
+    test_bc5_channels();
+    test_roundtrip();

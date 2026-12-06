@@ -1,0 +1,51 @@
+From fa4a8ebd03e1f1e4d4bbc929f5ae9aad56a023d3 Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:40:38 +0000
+Subject: [PATCH 16/63] diag(dxvm): add DXVM_NO_LOGICOP switch
+
+Lets us test whether spoofed logicOp=true is the only functional capability difference from the working original wrapper.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_physical_device.c | 4 ++--
+ tests/dxvm/test_logicop_diag.py        | 9 +++++++++
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+ create mode 100644 tests/dxvm/test_logicop_diag.py
+
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index ebaba3e..6bd246d 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -248,7 +248,7 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
+       supported_features->customBorderColors = true;
+       supported_features->customBorderColorWithoutFormat = true;
+       supported_features->dualSrcBlend = true; // Missing on G715 r38p1
+-      supported_features->logicOp = true; /* G615 MC2 supports it; older G57 did not. */
++      supported_features->logicOp = !CHECK_FLAG("DXVM_NO_LOGICOP"); /* diag: match original wrapper */
+       supported_features->multiDrawIndirect = true; // Missing on G57 r32p1
+       if (!old_dxvk) {
+          supported_features->vertexPipelineStoresAndAtomics = true; // Missing on G57 r32p1
+@@ -445,7 +445,7 @@ dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
+ #define DXVM_SPOOF_CORE(name) \
+    if (supported->name) features->name = VK_TRUE
+    DXVM_SPOOF_CORE(geometryShader);
+-   DXVM_SPOOF_CORE(logicOp);
++   if (!CHECK_FLAG("DXVM_NO_LOGICOP")) DXVM_SPOOF_CORE(logicOp);
+    DXVM_SPOOF_CORE(fillModeNonSolid);
+    DXVM_SPOOF_CORE(multiViewport);
+    DXVM_SPOOF_CORE(depthClamp);
+diff --git a/tests/dxvm/test_logicop_diag.py b/tests/dxvm/test_logicop_diag.py
+new file mode 100644
+index 0000000..5518992
+--- /dev/null
++++ b/tests/dxvm/test_logicop_diag.py
+@@ -0,0 +1,9 @@
++#!/usr/bin/env python3
++"""Diagnostic switch: DXVM_NO_LOGICOP=1 must make logicOp match original wrapper."""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_physical_device.c").read_text(errors="replace")
++assert 'logicOp = !CHECK_FLAG("DXVM_NO_LOGICOP")' in src
++assert 'if (!CHECK_FLAG("DXVM_NO_LOGICOP")) DXVM_SPOOF_CORE(logicOp)' in src
++print("PASS: logicOp diagnostic switch present")

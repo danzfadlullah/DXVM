@@ -1,0 +1,45 @@
+From 3989153796458741a258b1f32031f7fbb71e9743 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 01:11:23 +0000
+Subject: [PATCH 06/63] fix(dxvm): clear stale MESA_VK_WSI_DEBUG when AHB is
+ forced
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_instance.c     | 9 +++++++--
+ tests/dxvm/test_ahb_wsi_contract.py | 3 +++
+ 2 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/vulkan/dxvm/dxvm_instance.c b/src/vulkan/dxvm/dxvm_instance.c
+index 3869c12..3181cc0 100644
+--- a/src/vulkan/dxvm/dxvm_instance.c
++++ b/src/vulkan/dxvm/dxvm_instance.c
+@@ -551,8 +551,13 @@ dxvm_apply_wsi_env(struct dxvm_instance *instance)
+    }
+ 
+    if (strcmp(ahb, "1") == 0) {
+-      /* Leave MESA_VK_WSI_DEBUG alone: requiring AHB must fail fast, not
+-       * quietly re-enable the software WSI path. */
++      /* wsi->sw is checked before wants_ahardware_buffer, so a leftover
++       * MESA_VK_WSI_DEBUG=sw would silently override the forced AHB path. */
++      const char *wsi_debug = getenv("MESA_VK_WSI_DEBUG");
++      if (wsi_debug) {
++         WLOGE("DXVM_WSI_AHB=1 overriding MESA_VK_WSI_DEBUG=%s", wsi_debug);
++         unsetenv("MESA_VK_WSI_DEBUG");
++      }
+       instance->force_ahb = true;
+       WLOG("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
+       return;
+diff --git a/tests/dxvm/test_ahb_wsi_contract.py b/tests/dxvm/test_ahb_wsi_contract.py
+index 76f44c9..d5422c0 100644
+--- a/tests/dxvm/test_ahb_wsi_contract.py
++++ b/tests/dxvm/test_ahb_wsi_contract.py
+@@ -77,5 +77,8 @@ assert "DXVM_WSI_AHB" in instance_c
+ assert 'setenv("MESA_VK_WSI_DEBUG", "sw", 0)' not in instance_c
+ assert "dxvm_ahb_importable" in physical_c
+ assert "VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT" in physical_c
++# Forced AHB must clear a stale SW WSI selection, which takes precedence
++# over wants_ahardware_buffer in wsi_common_x11.c.
++assert 'unsetenv("MESA_VK_WSI_DEBUG")' in instance_c
+ 
+ print("PASS: AHB WSI contract")

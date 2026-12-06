@@ -1,0 +1,95 @@
+From 29cef00b6b4c0d4762c953f1e837d7aee8386625 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 09:24:24 +0000
+Subject: [PATCH 44/63] fix(dxvm): define dxvm_dump_artifact and stop
+ destroying tracked staging buffers
+
+The v0.3.0 BCn->ASTC build left three undefined symbols in
+libvulkan_wrapper.so: dxvm_dump_artifact (declared and called, never
+defined) and vkDestroyBuffer/vkFreeMemory (bare calls made from the ASTC
+copy path). The library is linked with -z now, so the Vulkan loader's
+dlopen() failed with an unresolved symbol, no ICD was registered, and
+DXVK aborted with "Required Vulkan extension VK_KHR_surface not
+supported" (D3D11CreateDevice: Failed to create a DXGI factory).
+
+- Define dxvm_dump_artifact() in artifacts.cpp, sharing the artifacts
+  directory with open_log_file().
+- Drop the explicit vkDestroyBuffer/vkFreeMemory calls in the ASTC copy
+  path: those staging buffers are already tracked with TRACK_STAGING and
+  released by free_staging_resources_final() on image destruction, so the
+  extra destroys were a double-free and raced the recorded copy.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/artifacts.cpp | 23 ++++++++++++++++++++++-
+ src/vulkan/dxvm/dxvm_device.c |  9 ++++-----
+ 2 files changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/src/vulkan/dxvm/artifacts.cpp b/src/vulkan/dxvm/artifacts.cpp
+index 3bd0ca4..5c41831 100644
+--- a/src/vulkan/dxvm/artifacts.cpp
++++ b/src/vulkan/dxvm/artifacts.cpp
+@@ -11,7 +11,7 @@
+ #include <sstream>
+ #include <iomanip>
+ 
+-static FILE* open_log_file(const std::string postfix, VkFormat original_format, int w, int h, int id, const char* mode) {
++static const std::string& artifacts_dir() {
+     static std::string dir;
+     static bool initialized = false;
+     if (!initialized) {
+@@ -25,6 +25,27 @@ static FILE* open_log_file(const std::string postfix, VkFormat original_format,
+             WLOGD("Logging artifacts to %s", dir.c_str());
+         }
+     }
++    return dir;
++}
++
++extern "C"
++void dxvm_dump_artifact(const char* name, const void* data, size_t size) {
++    if (!name || !data || size == 0)
++        return;
++
++    std::string path = artifacts_dir() + "/" + std::string(name) + ".bin";
++    FILE* file = fopen(path.c_str(), "wb");
++    if (!file) {
++        WLOGE("Failed to open artifact %s", path.c_str());
++        return;
++    }
++    fwrite(data, 1, size, file);
++    fclose(file);
++    WLOGD("Wrote artifact %s (%zu bytes)", path.c_str(), size);
++}
++
++static FILE* open_log_file(const std::string postfix, VkFormat original_format, int w, int h, int id, const char* mode) {
++    const std::string& dir = artifacts_dir();
+     std::stringstream padded_id;
+     padded_id << std::setw(5) << std::setfill('0') << id;
+ 
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index be471bc..1785eb1 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -1770,8 +1770,9 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+             .memory = stagingBufferMemory,
+          }));
+-         vkDestroyBuffer((VkDevice) _device, stagingBuffer, NULL);;
+-         vkFreeMemory((VkDevice) _device, stagingBufferMemory, NULL);;
++         /* Staging buffers are tracked via TRACK_STAGING and released by
++          * free_staging_resources_final() when the image is destroyed.
++          * Destroying them here would double-free and race the recorded copy. */
+          return;
+       }
+ 
+@@ -1813,9 +1814,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+       local_region.bufferImageHeight = 0;
+       CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
+ 
+-      // Clean up staging buffer
+-      vkDestroyBuffer((VkDevice) _device, stagingBuffer, NULL);
+-      vkFreeMemory((VkDevice) _device, stagingBufferMemory, NULL);
++      // Staging buffer is tracked via TRACK_STAGING and released with the image.
+ 
+       // Dump artifacts if enabled
+       bool dump_artifacts = (get_dump_bcn_masks() & (1 << (wimg->original_format - 131))) != 0;

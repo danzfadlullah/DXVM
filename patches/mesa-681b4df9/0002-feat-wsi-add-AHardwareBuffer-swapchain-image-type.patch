@@ -1,0 +1,597 @@
+From 1c4adcf18c58f836d5389cfc8b67d89daedb9d1d Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 00:47:53 +0000
+Subject: [PATCH 02/63] feat(wsi): add AHardwareBuffer swapchain image type
+
+Generated-by: LLM
+---
+ src/vulkan/wsi/meson.build                   |   4 +
+ src/vulkan/wsi/wsi_common.c                  |  24 ++
+ src/vulkan/wsi/wsi_common.h                  |   5 +
+ src/vulkan/wsi/wsi_common_ahardware_buffer.c | 370 +++++++++++++++++++
+ src/vulkan/wsi/wsi_common_private.h          |  15 +
+ tests/dxvm/test_ahb_wsi_contract.py          |  35 +-
+ 6 files changed, 452 insertions(+), 1 deletion(-)
+ create mode 100644 src/vulkan/wsi/wsi_common_ahardware_buffer.c
+
+diff --git a/src/vulkan/wsi/meson.build b/src/vulkan/wsi/meson.build
+index 403da70..8dc94f2 100644
+--- a/src/vulkan/wsi/meson.build
++++ b/src/vulkan/wsi/meson.build
+@@ -9,6 +9,10 @@ if dep_libdrm.found()
+   files_vulkan_wsi += files('wsi_common_drm.c')
+ endif
+ 
++if with_platform_android
++  files_vulkan_wsi += files('wsi_common_ahardware_buffer.c')
++endif
++
+ if with_platform_x11
+   files_vulkan_wsi += files('wsi_common_x11.c')
+   links_vulkan_wsi += libloader_x11
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 0a261f2..95d6ac4 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -50,6 +50,10 @@
+ #include <unistd.h>
+ #endif
+ 
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++#include <android/hardware_buffer.h>
++#endif
++
+ uint64_t WSI_DEBUG;
+ 
+ static const struct debug_control debug_control[] = {
+@@ -214,6 +218,9 @@ wsi_device_init(struct wsi_device *wsi,
+    WSI_GET_CB(EndCommandBuffer);
+    WSI_GET_CB(FreeMemory);
+    WSI_GET_CB(FreeCommandBuffers);
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++   WSI_GET_CB(GetAndroidHardwareBufferPropertiesANDROID);
++#endif
+    WSI_GET_CB(GetBufferMemoryRequirements);
+    WSI_GET_CB(GetFenceStatus);
+    WSI_GET_CB(GetImageDrmFormatModifierPropertiesEXT);
+@@ -445,6 +452,10 @@ get_blit_type(const struct wsi_device *wsi,
+        * considerable. */
+       return WSI_SWAPCHAIN_IMAGE_BLIT;
+    }
++#endif
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++   case WSI_IMAGE_TYPE_AHB:
++      return wsi_get_ahardware_buffer_blit_type(wsi, params, device);
+ #endif
+    default:
+       UNREACHABLE("Invalid image type");
+@@ -486,6 +497,10 @@ configure_image(const struct wsi_swapchain *chain,
+          container_of(params, const struct wsi_metal_image_params, base);
+       return wsi_metal_configure_image(chain, pCreateInfo, metal_params, info);
+    }
++#endif
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++   case WSI_IMAGE_TYPE_AHB:
++      return wsi_configure_ahardware_buffer_image(chain, pCreateInfo, params, info);
+ #endif
+    default:
+       UNREACHABLE("Invalid image type");
+@@ -879,6 +894,10 @@ wsi_destroy_image_info(const struct wsi_swapchain *chain,
+       vk_free(&chain->alloc, info->modifier_props);
+       info->modifier_props = NULL;
+    }
++   if (info->ahardware_buffer_desc != NULL) {
++      vk_free(&chain->alloc, info->ahardware_buffer_desc);
++      info->ahardware_buffer_desc = NULL;
++   }
+ }
+ 
+ VkResult
+@@ -1028,6 +1047,11 @@ wsi_destroy_image(const struct wsi_swapchain *chain,
+ {
+    const struct wsi_device *wsi = chain->wsi;
+ 
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++   if (image->ahardware_buffer)
++      AHardwareBuffer_release(image->ahardware_buffer);
++#endif
++
+ #ifndef _WIN32
+    if (image->dma_buf_fd >= 0)
+       close(image->dma_buf_fd);
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index fef8aee..254093f 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -169,6 +169,8 @@ struct wsi_device {
+ 
+    bool sw;
+ 
++   bool wants_ahardware_buffer;
++
+    /* Set to true if the implementation is ok with linear WSI images. */
+    bool wants_linear;
+ 
+@@ -238,6 +240,9 @@ struct wsi_device {
+    WSI_CB(EndCommandBuffer);
+    WSI_CB(FreeMemory);
+    WSI_CB(FreeCommandBuffers);
++#ifdef VK_USE_PLATFORM_ANDROID_KHR
++   WSI_CB(GetAndroidHardwareBufferPropertiesANDROID);
++#endif
+    WSI_CB(GetBufferMemoryRequirements);
+    WSI_CB(GetCalibratedTimestampsKHR);
+    WSI_CB(GetFenceStatus);
+diff --git a/src/vulkan/wsi/wsi_common_ahardware_buffer.c b/src/vulkan/wsi/wsi_common_ahardware_buffer.c
+new file mode 100644
+index 0000000..0d0b22d
+--- /dev/null
++++ b/src/vulkan/wsi/wsi_common_ahardware_buffer.c
+@@ -0,0 +1,370 @@
++/*
++ * Copyright © 2026 DXVM contributors
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "wsi_common.h"
++#include "wsi_common_private.h"
++#include "vk_log.h"
++
++#include <android/hardware_buffer.h>
++#include <assert.h>
++
++/* The android_stub header predates the BGRA8 AHB format. */
++#define AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM 5
++
++enum wsi_swapchain_blit_type
++wsi_get_ahardware_buffer_blit_type(const struct wsi_device *wsi,
++                                   const struct wsi_base_image_params *params,
++                                   VkDevice device)
++{
++   AHardwareBuffer *ahardware_buffer;
++   VkResult result;
++
++   if (AHardwareBuffer_allocate(&(AHardwareBuffer_Desc){
++          .width = 500,
++          .height = 500,
++          .layers = 1,
++          .format = AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM,
++          .usage = AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
++                   AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
++                   AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |
++                   AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
++       }, &ahardware_buffer) != 0)
++      return WSI_SWAPCHAIN_IMAGE_BLIT;
++
++   VkAndroidHardwareBufferFormatPropertiesANDROID ahardware_buffer_format_props = {
++      .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID,
++      .pNext = NULL,
++   };
++   VkAndroidHardwareBufferPropertiesANDROID ahardware_buffer_props = {
++      .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
++      .pNext = &ahardware_buffer_format_props,
++   };
++   result = wsi->GetAndroidHardwareBufferPropertiesANDROID(
++      device, ahardware_buffer, &ahardware_buffer_props);
++   AHardwareBuffer_release(ahardware_buffer);
++   if (result != VK_SUCCESS)
++      return WSI_SWAPCHAIN_IMAGE_BLIT;
++
++   VkPhysicalDeviceExternalImageFormatInfo external_format_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
++      .pNext = NULL,
++      .handleType =
++         VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
++   };
++   VkPhysicalDeviceImageFormatInfo2 format_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++      .pNext = &external_format_info,
++      .format = ahardware_buffer_format_props.format,
++      .type = VK_IMAGE_TYPE_2D,
++      .tiling = VK_IMAGE_TILING_OPTIMAL,
++      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++               VK_IMAGE_USAGE_SAMPLED_BIT,
++      .flags = 0u,
++   };
++   VkExternalImageFormatProperties external_format_props = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
++      .pNext = NULL,
++   };
++   VkImageFormatProperties2 format_props = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++      .pNext = &external_format_props,
++   };
++   result = wsi->GetPhysicalDeviceImageFormatProperties2(
++      wsi->pdevice, &format_info, &format_props);
++   if (result != VK_SUCCESS)
++      return WSI_SWAPCHAIN_IMAGE_BLIT;
++   if (!(external_format_props.externalMemoryProperties.externalMemoryFeatures &
++         VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT))
++      return WSI_SWAPCHAIN_IMAGE_BLIT;
++
++   return WSI_SWAPCHAIN_NO_BLIT;
++}
++
++static VkResult
++wsi_create_ahardware_buffer_image_mem(const struct wsi_swapchain *chain,
++                                      const struct wsi_image_info *info,
++                                      struct wsi_image *image)
++{
++   const struct wsi_device *wsi = chain->wsi;
++   VkImage old_image = image->image;
++   VkResult result;
++
++   if (AHardwareBuffer_allocate(info->ahardware_buffer_desc,
++                                &image->ahardware_buffer) != 0)
++      return vk_errorf(NULL, VK_ERROR_OUT_OF_HOST_MEMORY,
++                       "Failed to allocate ahardware_buffer");
++
++   VkAndroidHardwareBufferFormatPropertiesANDROID ahardware_buffer_format_props = {
++      .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID,
++      .pNext = NULL,
++   };
++   VkAndroidHardwareBufferPropertiesANDROID ahardware_buffer_props = {
++      .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
++      .pNext = &ahardware_buffer_format_props,
++   };
++   result = wsi->GetAndroidHardwareBufferPropertiesANDROID(
++      chain->device, image->ahardware_buffer, &ahardware_buffer_props);
++   if (result != VK_SUCCESS)
++      return result;
++
++   VkImageCreateInfo new_image_create_info = info->create;
++   if (ahardware_buffer_format_props.externalFormat)
++      new_image_create_info.flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++   new_image_create_info.format = ahardware_buffer_format_props.format;
++   result = wsi->CreateImage(chain->device, &new_image_create_info,
++                             &chain->alloc, &image->image);
++   if (result != VK_SUCCESS)
++      return vk_errorf(NULL, result, "Failed to create image");
++   wsi->DestroyImage(chain->device, old_image, &chain->alloc);
++
++   const VkMemoryDedicatedAllocateInfo memory_dedicated_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .image = image->image,
++      .buffer = VK_NULL_HANDLE,
++   };
++   VkImportAndroidHardwareBufferInfoANDROID import_ahardware_buffer_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
++      .pNext = &memory_dedicated_info,
++      .buffer = image->ahardware_buffer,
++   };
++   VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &import_ahardware_buffer_info,
++      .allocationSize = ahardware_buffer_props.allocationSize,
++      .memoryTypeIndex =
++         wsi_select_device_memory_type(wsi, ahardware_buffer_props.memoryTypeBits),
++   };
++   result = wsi->AllocateMemory(chain->device, &memory_info,
++                                &chain->alloc, &image->memory);
++   if (result != VK_SUCCESS)
++      return vk_errorf(NULL, result, "Failed to allocate memory");
++
++   image->num_planes = 1;
++   image->drm_modifier = 1255;
++   return VK_SUCCESS;
++}
++
++static VkResult
++wsi_create_ahardware_buffer_blit_context(const struct wsi_swapchain *chain,
++                                         const struct wsi_image_info *info,
++                                         struct wsi_image *image)
++{
++   assert(chain->blit.type == WSI_SWAPCHAIN_IMAGE_BLIT);
++   const struct wsi_device *wsi = chain->wsi;
++   VkResult result;
++   const VkExternalMemoryHandleTypeFlags handle_types =
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
++
++   if (AHardwareBuffer_allocate(info->ahardware_buffer_desc,
++                                &image->ahardware_buffer) != 0)
++      return vk_errorf(NULL, VK_ERROR_OUT_OF_HOST_MEMORY,
++                       "Failed to allocate ahardware_buffer");
++
++   VkAndroidHardwareBufferFormatPropertiesANDROID ahardware_buffer_format_props = {
++      .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID,
++      .pNext = NULL,
++   };
++   VkAndroidHardwareBufferPropertiesANDROID ahardware_buffer_props = {
++      .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
++      .pNext = &ahardware_buffer_format_props,
++   };
++   result = wsi->GetAndroidHardwareBufferPropertiesANDROID(
++      chain->device, image->ahardware_buffer, &ahardware_buffer_props);
++   if (result != VK_SUCCESS)
++      return result;
++
++   const VkExternalFormatANDROID external_format = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_FORMAT_ANDROID,
++      .externalFormat = ahardware_buffer_format_props.externalFormat,
++   };
++   const VkExternalMemoryImageCreateInfo external_memory_info = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .pNext = &external_format,
++      .handleTypes = handle_types,
++   };
++   VkImageCreateInfo image_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .pNext = &external_memory_info,
++      .flags = 0u,
++      .extent = info->create.extent,
++      .format = ahardware_buffer_format_props.format,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .mipLevels = 1,
++      .arrayLayers = 1,
++      .samples = VK_SAMPLE_COUNT_1_BIT,
++      .tiling = VK_IMAGE_TILING_LINEAR,
++      .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++      .queueFamilyIndexCount = info->create.queueFamilyIndexCount,
++      .pQueueFamilyIndices = info->create.pQueueFamilyIndices,
++      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++   };
++
++   /* An external format requires VK_FORMAT_UNDEFINED, sampled usage and
++    * optimal tiling; a Vulkan format requires the opposite. */
++   if (external_format.externalFormat != 0) {
++      image_info.format = VK_FORMAT_UNDEFINED;
++      image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
++      image_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
++   }
++
++   result = wsi->CreateImage(chain->device, &image_info,
++                             &chain->alloc, &image->blit.image);
++   if (result != VK_SUCCESS)
++      return vk_errorf(NULL, result, "Failed create blit image");
++
++   VkMemoryDedicatedAllocateInfo blit_mem_dedicated_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .pNext = NULL,
++      .image = image->blit.image,
++      .buffer = VK_NULL_HANDLE,
++   };
++   VkImportAndroidHardwareBufferInfoANDROID import_ahardware_buffer_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
++      .pNext = &blit_mem_dedicated_info,
++      .buffer = image->ahardware_buffer,
++   };
++   VkMemoryAllocateInfo blit_mem_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &import_ahardware_buffer_info,
++      .allocationSize = ahardware_buffer_props.allocationSize,
++      .memoryTypeIndex =
++         wsi_select_device_memory_type(wsi, ahardware_buffer_props.memoryTypeBits),
++   };
++   result = wsi->AllocateMemory(chain->device, &blit_mem_info,
++                                &chain->alloc, &image->blit.memory);
++   if (result != VK_SUCCESS)
++      return vk_errorf(NULL, result, "Failed to allocate blit memory");
++   result = wsi->BindImageMemory(chain->device, image->blit.image,
++                                 image->blit.memory, 0);
++   if (result != VK_SUCCESS)
++      return result;
++
++   VkMemoryRequirements reqs;
++   wsi->GetImageMemoryRequirements(chain->device, image->image, &reqs);
++   const VkMemoryDedicatedAllocateInfo memory_dedicated_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .image = image->image,
++   };
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &memory_dedicated_info,
++      .allocationSize = reqs.size,
++      .memoryTypeIndex = wsi_select_device_memory_type(wsi, reqs.memoryTypeBits),
++   };
++   result = wsi->AllocateMemory(chain->device, &memory_info,
++                                &chain->alloc, &image->memory);
++   if (result != VK_SUCCESS)
++      return result;
++
++   image->num_planes = 1;
++   image->drm_modifier = 1255;
++   return VK_SUCCESS;
++}
++
++static uint32_t
++to_ahardware_buffer_format(VkFormat format)
++{
++   switch (format) {
++   case VK_FORMAT_R8G8B8A8_UNORM:
++      return AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
++   case VK_FORMAT_B8G8R8A8_SRGB:
++   case VK_FORMAT_B8G8R8A8_UNORM:
++      return AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM;
++   case VK_FORMAT_R5G6B5_UNORM_PACK16:
++      return AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM;
++   case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
++      return AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM;
++   default:
++      mesa_loge("unsupported VkFormat %d for AHardwareBuffer", format);
++      return 0;
++   }
++}
++
++VkResult
++wsi_configure_ahardware_buffer_image(const struct wsi_swapchain *chain,
++                                     const VkSwapchainCreateInfoKHR *pCreateInfo,
++                                     const struct wsi_base_image_params *params,
++                                     struct wsi_image_info *info)
++{
++   assert(params->image_type == WSI_IMAGE_TYPE_AHB);
++   assert(chain->blit.type == WSI_SWAPCHAIN_NO_BLIT ||
++          chain->blit.type == WSI_SWAPCHAIN_IMAGE_BLIT);
++
++   const bool blit = chain->blit.type == WSI_SWAPCHAIN_IMAGE_BLIT;
++   VkResult result;
++   const VkExternalMemoryHandleTypeFlags handle_types =
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
++
++   result = wsi_configure_image(chain, pCreateInfo,
++                                blit ? 0 : handle_types, info);
++   if (result != VK_SUCCESS)
++      return result;
++
++   VkPhysicalDeviceExternalImageFormatInfo external_format_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
++      .pNext = NULL,
++      .handleType = handle_types,
++   };
++   VkPhysicalDeviceImageFormatInfo2 format_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++      .pNext = &external_format_info,
++      .format = blit ? VK_FORMAT_R8G8B8A8_UNORM : info->create.format,
++      .type = VK_IMAGE_TYPE_2D,
++      .tiling = blit ? VK_IMAGE_TILING_LINEAR : info->create.tiling,
++      .usage = blit ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : info->create.usage,
++      .flags = blit ? 0u : info->create.flags,
++   };
++   VkAndroidHardwareBufferUsageANDROID ahardware_buffer_usage = {
++      .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_USAGE_ANDROID,
++      .pNext = NULL,
++   };
++   VkImageFormatProperties2 format_props = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++      .pNext = &ahardware_buffer_usage,
++   };
++   result = chain->wsi->GetPhysicalDeviceImageFormatProperties2(
++      chain->wsi->pdevice, &format_info, &format_props);
++   if (result != VK_SUCCESS)
++      return result;
++
++   info->ahardware_buffer_desc = vk_zalloc(&chain->alloc,
++      sizeof(AHardwareBuffer_Desc), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!info->ahardware_buffer_desc) {
++      wsi_destroy_image_info(chain, info);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++
++   uint32_t format = blit ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
++                          : to_ahardware_buffer_format(info->create.format);
++   if (format == 0) {
++      wsi_destroy_image_info(chain, info);
++      return vk_errorf(NULL, VK_ERROR_FORMAT_NOT_SUPPORTED,
++                       "AHardwareBuffer does not support VkFormat %d",
++                       info->create.format);
++   }
++
++   *info->ahardware_buffer_desc = (AHardwareBuffer_Desc) {
++      .width = pCreateInfo->imageExtent.width,
++      .height = pCreateInfo->imageExtent.height,
++      .layers = pCreateInfo->imageArrayLayers,
++      .format = format,
++      .usage = ahardware_buffer_usage.androidHardwareBufferUsage |
++               AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
++               AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
++               AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |
++               AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
++   };
++   if (info->ahardware_buffer_desc->usage & AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER)
++      info->ahardware_buffer_desc->usage &= ~AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER;
++
++   if (blit) {
++      wsi_configure_image_blit_image(chain, info);
++      info->create_mem = wsi_create_ahardware_buffer_blit_context;
++   } else {
++      info->create_mem = wsi_create_ahardware_buffer_image_mem;
++   }
++   return VK_SUCCESS;
++}
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 58b592a..b9c1a61 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -49,6 +49,7 @@ enum wsi_image_type {
+    WSI_IMAGE_TYPE_DRM,
+    WSI_IMAGE_TYPE_DXGI,
+    WSI_IMAGE_TYPE_METAL,
++   WSI_IMAGE_TYPE_AHB,
+ };
+ 
+ struct wsi_base_image_params {
+@@ -89,6 +90,7 @@ struct wsi_image_info {
+    VkImageFormatListCreateInfo format_list;
+    VkImageDrmFormatModifierListCreateInfoEXT drm_mod_list;
+    VkImageCompressionControlEXT img_compr_ctrl;
++   struct AHardwareBuffer_Desc *ahardware_buffer_desc;
+    VkColorSpaceKHR color_space;
+ 
+    enum wsi_image_type image_type;
+@@ -191,6 +193,7 @@ struct wsi_image {
+    int dma_buf_fd;
+ #endif
+    void *cpu_map;
++   struct AHardwareBuffer *ahardware_buffer;
+ 
+    VkQueryPool query_pool;
+    VkCommandBuffer *timestamp_cmd_buffers;
+@@ -440,6 +443,18 @@ wsi_configure_image(const struct wsi_swapchain *chain,
+                     const VkSwapchainCreateInfoKHR *pCreateInfo,
+                     VkExternalMemoryHandleTypeFlags handle_types,
+                     struct wsi_image_info *info);
++
++enum wsi_swapchain_blit_type
++wsi_get_ahardware_buffer_blit_type(const struct wsi_device *wsi,
++                                   const struct wsi_base_image_params *params,
++                                   VkDevice device);
++
++VkResult
++wsi_configure_ahardware_buffer_image(const struct wsi_swapchain *chain,
++                                     const VkSwapchainCreateInfoKHR *pCreateInfo,
++                                     const struct wsi_base_image_params *params,
++                                     struct wsi_image_info *info);
++
+ void
+ wsi_destroy_image_info(const struct wsi_swapchain *chain,
+                        struct wsi_image_info *info);
+diff --git a/tests/dxvm/test_ahb_wsi_contract.py b/tests/dxvm/test_ahb_wsi_contract.py
+index 8db98b2..197a04e 100644
+--- a/tests/dxvm/test_ahb_wsi_contract.py
++++ b/tests/dxvm/test_ahb_wsi_contract.py
+@@ -8,6 +8,7 @@ here as the implementation grows, so this stays the single contract test.
+ Usage:
+     python3 /root/workspace/mesa/tests/dxvm/test_ahb_wsi_contract.py
+ """
++import re
+ from pathlib import Path
+ 
+ MESA_ROOT = Path(__file__).resolve().parents[2]
+@@ -28,4 +29,36 @@ assert "bool wants_ahardware_buffer" in common_h
+ assert "GetAndroidHardwareBufferPropertiesANDROID" in common_h
+ assert "wsi_common_ahardware_buffer.c" in meson_build
+ 
+-print("PASS: AHB WSI ABI surface")
++ahb_path = MESA_ROOT / "src/vulkan/wsi/wsi_common_ahardware_buffer.c"
++assert ahb_path.is_file(), "AHB module missing"
++ahb_c = ahb_path.read_text(errors="replace")
++
++# Both entry points consumed by wsi_common.c must be exported definitions.
++assert re.search(r"^enum wsi_swapchain_blit_type\nwsi_get_ahardware_buffer_blit_type\(",
++                 ahb_c, re.MULTILINE)
++assert re.search(r"^VkResult\nwsi_configure_ahardware_buffer_image\(",
++                 ahb_c, re.MULTILINE)
++
++
++def function_body(text: str, name: str) -> str:
++    """Return the braced body of the first definition of name()."""
++    start = text.index(name + "(")
++    brace = text.index("{", start)
++    depth = 0
++    for i in range(brace, len(text)):
++        if text[i] == "{":
++            depth += 1
++        elif text[i] == "}":
++            depth -= 1
++            if depth == 0:
++                return text[brace:i + 1]
++    raise AssertionError(f"unterminated body for {name}()")
++
++
++format_body = function_body(ahb_c, "to_ahardware_buffer_format")
++for fmt in ("VK_FORMAT_R8G8B8A8_UNORM", "VK_FORMAT_B8G8R8A8_UNORM",
++            "VK_FORMAT_R5G6B5_UNORM_PACK16", "VK_FORMAT_A2R10G10B10_UNORM_PACK32"):
++    assert f"case {fmt}:" in format_body, f"missing AHB format case {fmt}"
++assert "unreachable" not in format_body
++
++print("PASS: AHB WSI contract")

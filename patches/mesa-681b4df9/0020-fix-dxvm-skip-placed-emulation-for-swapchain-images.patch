@@ -1,0 +1,55 @@
+From e701d99d1bfb79181ff265e734db032b6db4a62b Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 04:56:52 +0000
+Subject: [PATCH 20/63] fix(dxvm): skip placed emulation for swapchain images
+
+Ported from leegao debug_wsi: dedicated OPTIMAL images must use normal allocation, not dmabuf/AHB emulation. This is the black-frame root cause on Mali with the new AIO swapchain.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_device_memory.c      | 14 ++++++++++++++
+ tests/dxvm/test_dedicated_optimal_skip.py | 10 ++++++++++
+ 2 files changed, 24 insertions(+)
+ create mode 100644 tests/dxvm/test_dedicated_optimal_skip.py
+
+diff --git a/src/vulkan/dxvm/dxvm_device_memory.c b/src/vulkan/dxvm/dxvm_device_memory.c
+index ae3cd1e..b796842 100644
+--- a/src/vulkan/dxvm/dxvm_device_memory.c
++++ b/src/vulkan/dxvm/dxvm_device_memory.c
+@@ -362,6 +362,20 @@ DXVM_AllocateMemory(VkDevice _device,
+     if (vk_find_struct_const(pAllocateInfo, EXPORT_MEMORY_ALLOCATE_INFO))
+         goto fallback;
+ 
++    /* Ported from leegao/bionic-vulkan-wrapper debug_wsi: WSI swapchain
++     * primary images are dedicated + OPTIMAL. Emulating their allocation as
++     * external dmabuf/AHB memory binds the render target to memory Mali never
++     * writes, giving a black frame even though present succeeds. */
++    const VkMemoryDedicatedAllocateInfo *dedicated =
++       vk_find_struct_const(pAllocateInfo, MEMORY_DEDICATED_ALLOCATE_INFO);
++    if (dedicated && dedicated->image != VK_NULL_HANDLE) {
++       struct dxvm_image *wimg = get_dxvm_image(device, dedicated->image);
++       if (wimg && wimg->vk.tiling == VK_IMAGE_TILING_OPTIMAL) {
++          if (debug) WLOGD("Skipping map_memory_placed emulation for dedicated OPTIMAL image");
++          goto fallback;
++       }
++    }
++
+     if (debug) WLOGD("Emulating AllocateMemory");
+     simple_mtx_lock(&device->resource_mutex);
+ 
+diff --git a/tests/dxvm/test_dedicated_optimal_skip.py b/tests/dxvm/test_dedicated_optimal_skip.py
+new file mode 100644
+index 0000000..33cb241
+--- /dev/null
++++ b/tests/dxvm/test_dedicated_optimal_skip.py
+@@ -0,0 +1,10 @@
++#!/usr/bin/env python3
++"""Regression: skip placed-memory emulation for dedicated OPTIMAL images."""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_device_memory.c").read_text(errors="replace")
++assert "MEMORY_DEDICATED_ALLOCATE_INFO" in src
++assert "vk.tiling == VK_IMAGE_TILING_OPTIMAL" in src
++assert "Skipping map_memory_placed emulation for dedicated OPTIMAL image" in src
++print("PASS: dedicated OPTIMAL images skip placed-memory emulation")

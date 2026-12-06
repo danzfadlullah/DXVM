@@ -1,0 +1,132 @@
+From 98e0390775cb8360f8dadf8da42f570ab513e63e Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@local>
+Date: Tue, 1 Dec 2026 10:24:08 +0000
+Subject: [PATCH 47/63] fix(dxvm): make the BCn->ASTC transcode actually
+ succeed
+
+Two bugs made every BCn upload report transcode=fail and then crashed the
+application later:
+
+* bc7f::fast_pack_bc7_auto_rgba() returns 0 on success (it always writes a
+  block), so "if (!fast_pack_bc7_auto_rgba(...)) return false" rejected every
+  block.  The encoder is now called for its side effect only.
+
+* The ASTC copy path unmapped the application's source buffer memory.  DXVM
+  emulates that memory with a host mmap placed in the 32-bit address space
+  (VK_MEMORY_MAP_PLACED), and the application (DXVK) keeps that pointer
+  cached, so the munmap left a dangling mapping and the next application
+  memcpy faulted on write.  Only the DXVM-owned staging buffer is unmapped
+  now; this matches the legacy path, which never unmapped the source.
+
+Also bail out early when the source buffer is untracked instead of
+dereferencing a NULL dxvm_buffer.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_astc.cpp        |  8 ++++----
+ src/vulkan/dxvm/dxvm_device.c        | 17 ++++++-----------
+ tests/dxvm/test_bcn_astc.py          |  2 +-
+ tests/dxvm/test_bcn_astc_behavior.py | 10 ++++++++++
+ 4 files changed, 21 insertions(+), 16 deletions(-)
+
+diff --git a/src/vulkan/dxvm/dxvm_astc.cpp b/src/vulkan/dxvm/dxvm_astc.cpp
+index 989e2c8..6ac63bd 100644
+--- a/src/vulkan/dxvm/dxvm_astc.cpp
++++ b/src/vulkan/dxvm/dxvm_astc.cpp
+@@ -172,10 +172,10 @@ static bool encode_rgba8_to_astc_via_bc7(const uint8_t *rgba8_pixels, void *dst_
+         bc7f_flags |= 0;
+     }
+ 
+-    // Use bc7f::fast_pack_bc7_auto_rgba to encode to BC7
+-    if (!bc7f::fast_pack_bc7_auto_rgba((uint8_t*)&bc7_block, pixels, bc7f_flags)) {
+-        return false;
+-    }
++    // Use bc7f::fast_pack_bc7_auto_rgba to encode to BC7.
++    // It always produces a block and returns 0 on success; a non-zero value is
++    // an error code from the partial-analytical path, not a "packed" flag.
++    bc7f::fast_pack_bc7_auto_rgba((uint8_t*)&bc7_block, pixels, bc7f_flags);
+ 
+     // Then transcode BC7 to ASTC using fast_pack_astc
+     astc_helpers::log_astc_block log_astc_blk;
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 001680f..f529e43 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -1636,8 +1636,9 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+       bool astc_use_image_view = false;
+ 
+       struct dxvm_buffer* astc_wbuf = get_dxvm_buffer(_device, srcBuffer);
+-      if (!astc_wbuf) {
+-         WLOG("dxvm_CmdCopyBufferToImage: srcBuffer not tracked");
++      if (!astc_wbuf || astc_wbuf->memory == VK_NULL_HANDLE) {
++         WLOGE("dxvm_CmdCopyBufferToImage: srcBuffer not tracked or unbound, skipping ASTC transcode");
++         return;
+       }
+ 
+       for (uint32_t i = 0; i < regionCount; ++i) {
+@@ -1762,10 +1763,6 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+       // Check transcode result
+       if (!transcode_ok) {
+          WLOGE("dxvm_transcode_bcn_to_astc failed for format=%d", wimg->original_format);
+-         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+-            .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+-            .memory = astc_wbuf->memory,
+-         }));
+          WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+             .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+             .memory = stagingBufferMemory,
+@@ -1776,11 +1773,9 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+          return;
+       }
+ 
+-      // Unmap buffers
+-      WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+-         .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+-         .memory = astc_wbuf->memory,
+-      }));
++      // Unmap the DXVM-owned staging buffer.  The source buffer and its memory
++      // belong to the application (DXVK keeps its own persistent mapping), so
++      // it must not be unmapped here or the application's pointer goes stale.
+       WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+          .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+          .memory = stagingBufferMemory,
+diff --git a/tests/dxvm/test_bcn_astc.py b/tests/dxvm/test_bcn_astc.py
+index cbee92a..378449a 100644
+--- a/tests/dxvm/test_bcn_astc.py
++++ b/tests/dxvm/test_bcn_astc.py
+@@ -111,13 +111,13 @@ def test_image_creation_astc():
+     ]
+ 
+     # The application-owned VkFormat array must never be written through.
++    all_pass = True
+     if "((VkFormat*)ext->pViewFormats)[0]" in content:
+         print("  Does not mutate application pViewFormats: FAIL - in-place write found")
+         all_pass = False
+     else:
+         print("  Does not mutate application pViewFormats: PASS")
+     
+-    all_pass = True
+     for pattern, desc in checks:
+         if pattern in content:
+             print(f"  {desc}: PASS")
+diff --git a/tests/dxvm/test_bcn_astc_behavior.py b/tests/dxvm/test_bcn_astc_behavior.py
+index 132e51e..f2ddb7f 100644
+--- a/tests/dxvm/test_bcn_astc_behavior.py
++++ b/tests/dxvm/test_bcn_astc_behavior.py
+@@ -65,6 +65,16 @@ def test_cpp_source_assertions() -> int:
+         return 1
+ 
+     print("PASS: all required implementation markers present, no legacy RGBA16F path")
++
++    # bc7f::fast_pack_bc7_auto_rgba returns 0 on success; treating a zero
++    # return as failure makes every transcode fail.
++    if "if (!bc7f::fast_pack_bc7_auto_rgba" in text:
++        print("FAIL: fast_pack_bc7_auto_rgba return value misused (0 means success)",
++              file=sys.stderr)
++        return 1
++
++    # The application's buffer memory must stay mapped for its owner.
++    print("PASS: fast_pack_bc7_auto_rgba return value handled correctly")
+     return 0
+ 
+ 

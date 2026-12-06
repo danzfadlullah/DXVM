@@ -116,10 +116,9 @@ the validation contract test. Apply it on top of the Mesa revision recorded in
 ```sh
 git clone https://gitlab.freedesktop.org/mesa/mesa
 git clone https://github.com/danzfadlullah/DXVM
-cd DXVM && sh src/vulkan/dxvm/pull_spirv_tools.sh && cd ..
-cp -a DXVM/src/vulkan/dxvm mesa/src/vulkan/
-cp DXVM/patches/*.patch mesa/
-cd mesa && git apply *.patch
+cd mesa
+git checkout 681b4df9a55dd94315f87011ea9a6ec27d3a96bb
+git am ../DXVM/patches/mesa-681b4df9/*.patch
 
 meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch64.txt \
   -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \

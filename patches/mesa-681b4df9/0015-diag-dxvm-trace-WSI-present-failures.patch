@@ -1,0 +1,48 @@
+From c0c3abc268a8ccbe4a66d329ee5ae52a556f90a4 Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 20:00:40 +0000
+Subject: [PATCH 15/63] diag(dxvm): trace WSI present failures
+
+Extends DXVM_WSI_DIAG to blit submit, dma_buf signal, queue_present and final result.
+
+Generated-by: LLM
+---
+ src/vulkan/wsi/wsi_common.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 91d74f6..9d56b3d 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -2906,6 +2906,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+                                                &submit_info,
+                                                image_signal_infos[i].fence_count,
+                                                image_signal_infos[i].fences);
++      DXVM_WSI_LOG("present blit submit result=%d", results[i]);
+    }
+ 
+    /* Finally, we can present */
+@@ -2945,6 +2946,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+ #ifdef HAVE_LIBDRM
+          assert(!swapchain->image_info.explicit_sync);
+          results[i] = wsi_signal_dma_buf_from_semaphore(swapchain, image);
++         DXVM_WSI_LOG("present dma_buf signal result=%d", results[i]);
+          if (results[i] != VK_SUCCESS)
+             continue;
+ #else
+@@ -2964,6 +2966,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+       results[i] = swapchain->queue_present(swapchain, image_index,
+                                             image_signal_infos[i].present_id,
+                                             region);
++      DXVM_WSI_LOG("present queue_present result=%d", results[i]);
+       if (results[i] != VK_SUCCESS && results[i] != VK_SUBOPTIMAL_KHR)
+          continue;
+ 
+@@ -2986,6 +2989,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+    STACK_ARRAY_FINISH(semaphore_wait_infos);
+    STACK_ARRAY_FINISH(results);
+ 
++   DXVM_WSI_LOG("queue_present final_result=%d", final_result);
+    return final_result;
+ }
+ 

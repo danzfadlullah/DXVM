@@ -1,0 +1,26 @@
+From 95a70f5cc1dd3f01cce217e375f9625e9e4c50e8 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 05:40:47 +0000
+Subject: [PATCH 36/63] fix(dxvm): restore src_block_size for source stride
+ calculation
+
+The variable was accidentally removed but is needed to calculate correct
+offset into source blocks array (different BC formats have different block sizes).
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_astc.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/vulkan/dxvm/dxvm_astc.cpp b/src/vulkan/dxvm/dxvm_astc.cpp
+index ef3df28..e9462c1 100644
+--- a/src/vulkan/dxvm/dxvm_astc.cpp
++++ b/src/vulkan/dxvm/dxvm_astc.cpp
+@@ -371,6 +371,7 @@ bool dxvm_transcode_bcn_to_astc(VkFormat format,
+     uint32_t total_blocks = blocks_x * blocks_y;
+     // ASTC 4x4 block is always 16 bytes per spec
+     size_t staging_bytes = total_blocks * 16;
++    uint32_t src_block_size = get_bc_block_size(format);
+ 
+     bool all_ok = true;
+ 

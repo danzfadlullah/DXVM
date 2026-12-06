@@ -1,0 +1,186 @@
+From afec162d2cd2943edf2e0ca60e9b1ecebc4e3409 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 06:51:41 +0000
+Subject: [PATCH 42/63] docs(dxvm): document BCn to ASTC mapping
+
+Generated-by: LLM
+---
+ docs/dxvm/README.md         | 44 +++++++++++++++++++++++++++++++-
+ docs/dxvm/gap-matrix.md     | 23 +++++++++++++++++
+ tests/dxvm/test_bcn_astc.py | 50 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 116 insertions(+), 1 deletion(-)
+
+diff --git a/docs/dxvm/README.md b/docs/dxvm/README.md
+index 08eb5b3..a494b46 100644
+--- a/docs/dxvm/README.md
++++ b/docs/dxvm/README.md
+@@ -33,6 +33,48 @@ DXVM detects the underlying driver from `VkPhysicalDeviceDriverProperties`:
+ * `DXVM_DRIVER_PANVK` — Mesa path, keeps hardware BC where available.
+ * `DXVM_DRIVER_OTHER` — conservative feature advertisement only.
+ 
++## BCn to ASTC emulation
++
++DXVM implements BCn→ASTC transcoding using Basis Universal v2_50 for Mali-G615
++MC2, which lacks native BCn support. The BCn image is created with an ASTC
++target format and transcoded on the copy path.
++
++### Format mapping (4x4 blocks)
++
++| BCn format | ASTC target format | Notes |
++|---|---|---|
++| `BC1_RGB_UNORM_BLOCK` / `BC1_RGBA_UNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | |
++| `BC2_UNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | |
++| `BC3_UNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | |
++| `BC1_RGB_SRGB_BLOCK` / `BC1_RGBA_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
++| `BC2_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
++| `BC3_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
++| `BC4_UNORM_BLOCK` / `BC5_UNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | |
++| `BC4_SNORM_BLOCK` / `BC5_SNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | **BC4/BC5 SNORM** → **ASTC UNORM**; accepted delta: SNORM `[-1,1]` → UNORM `[0,1]` remap is lossy but accepted; log emits `delta=accepted` |
++| `BC6H_UFLOAT_BLOCK` / `BC6H_SFLOAT_BLOCK` | `ASTC_4x4_SFLOAT_BLOCK` | **No silent RGBA16F fallback** — BC6H maps directly to ASTC SFLOAT |
++| `BC7_UNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | |
++| `BC7_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
++
++### Control flags
++
++* `DXVM_BCN_LEGACY=1` — Force legacy compute-shader decode path (disables ASTC path).
++* `DXVM_BCN_ASTC_DIAG=1` — Emit runtime diagnostic marker:
++  ```
++  [BCN-ASTC] format=<vkformat> blocks=<n> staging=<bytes> stride=<blocks> transcode=ok|fail
++  ```
++  Find these in `Wrapper/dxvm_log_*.txt` and grep for `[BCN-ASTC]` to confirm `transcode=ok`
++  with the expected `blocks` and `staging` values.
++* `DXVM_BCN_ARTIFACTS=1` — Dump source BC and output ASTC blocks via the existing
++  artifact path for comparison.
++
++### Proof procedure
++
++1. Set `DXVM_BCN_ASTC_DIAG=1`
++2. Run the game
++3. `grep "\[BCN-ASTC\]" Wrapper/dxvm_log_*.txt`
++4. Confirm `transcode=ok` with expected `blocks` and `staging` values
++5. Optionally set `DXVM_BCN_ARTIFACTS=1` to compare source BC and output ASTC blocks
++
+ ## Emulated gaps
+ 
+ See [gap-matrix.md](gap-matrix.md). The raw device probe is in
+@@ -48,4 +90,4 @@ See [gap-matrix.md](gap-matrix.md). The raw device probe is in
+   platforms, debug callbacks) remain absent and will return `NULL` from
+   `vkGetDeviceProcAddr`.
+ * Struct print logging is stubbed out in this port; command logging still
+-  works.
++  works.
+\ No newline at end of file
+diff --git a/docs/dxvm/gap-matrix.md b/docs/dxvm/gap-matrix.md
+index 276a320..ba288d5 100644
+--- a/docs/dxvm/gap-matrix.md
++++ b/docs/dxvm/gap-matrix.md
+@@ -11,6 +11,8 @@ emulates every entry that the Mali blob or PanVK lacks.
+ | `multiViewport` | no | yes | advertise; clamp viewport count in `vkCmdSetViewport[WithCount]` to driver maximum | emulated, caveat |
+ | `shaderClipDistance` / `shaderCullDistance` | no | varies | advertise; SPIR-V clip-distance lowering pass | pass requires patched SPIRV-Tools; system fallback passes module through |
+ | `textureCompressionBC` | no | yes/no | BC1–BC7 compute decode via `s3tc/bc6/bc7` shaders | ported from leegao |
++| `textureCompressionASTC_LDR` | yes | yes | advertise; hardware support | native |
++| `textureCompressionASTC_HDR` | no | varies | BC6H→ASTC SFLOAT emulation | emulated |
+ | `VK_EXT_depth_clip_enable` | no | no | advertise; map `depthClipEnable=false` to core `depthClampEnable=true` | emulated |
+ | `VK_EXT_robustness2` (`robustBufferAccess2`, `nullDescriptor`) | no | no | advertise; core robustBufferAccess + null-handle substitution with dummy resources | emulated, caveat |
+ | `VK_KHR_load_store_op_none` | no (EXT only) | varies | advertise; translate `LOAD_OP_NONE`/`STORE_OP_NONE` to `DONT_CARE` | emulated |
+@@ -19,6 +21,26 @@ emulates every entry that the Mali blob or PanVK lacks.
+ | `VK_KHR_robustness2` | no | no | alias of EXT_robustness2 for apps querying the KHR name | advertised |
+ | `computeFullSubgroups` / `subgroupSizeControl` | unknown | varies | runtime property query; no spoof unless probed | pending |
+ 
++## BCn→ASTC emulation
++
++DXVM implements BCn→ASTC transcoding for Mali-G615 MC2 using Basis Universal v2_50.
++The BCn formats are mapped to ASTC 4x4 block formats at image creation time, and the
++transcoding occurs on the copy path (`vkCmdCopyBufferToImage`, `vkCmdCopyImageToBuffer`,
++`vkCmdCopyImage`).
++
++| BCn format | ASTC target | Notes |
++|---|---|---|
++| BC1–BC3 (UNORM/SRGB) | `ASTC_4x4_UNORM_BLOCK` / `ASTC_4x4_SRGB_BLOCK` | |
++| BC4/BC5 UNORM | `ASTC_4x4_UNORM_BLOCK` | |
++| BC4/BC5 SNORM | `ASTC_4x4_UNORM_BLOCK` | SNORM `[-1,1]` → UNORM `[0,1]` remap; accepted delta |
++| BC6H UFLOAT/SFLOAT | `ASTC_4x4_SFLOAT_BLOCK` | No silent RGBA16F fallback |
++| BC7 UNORM/SRGB | `ASTC_4x4_UNORM_BLOCK` / `ASTC_4x4_SRGB_BLOCK` | |
++
++Control via environment:
++- `DXVM_BCN_LEGACY=1` — Force legacy compute-shader decode path
++- `DXVM_BCN_ASTC_DIAG=1` — Emit `[BCN-ASTC]` diagnostic markers to `Wrapper/dxvm_log_*.txt`
++- `DXVM_BCN_ARTIFACTS=1` — Dump source BC and output ASTC blocks for verification
++
+ ## Caveats
+ 
+ * Dual-source blending is **not** bit-exact: DXVK shaders that use
+@@ -36,3 +58,4 @@ emulates every entry that the Mali blob or PanVK lacks.
+   module is passed through unchanged; enable
+   `DXVM_USE_PATCHED_SPIRV_TOOLS` and link the patched static libraries for
+   full behavior.
++* BC4/BC5 SNORM → ASTC UNORM remap is lossy but accepted for compatibility.
+\ No newline at end of file
+diff --git a/tests/dxvm/test_bcn_astc.py b/tests/dxvm/test_bcn_astc.py
+index 84df891..58adedf 100644
+--- a/tests/dxvm/test_bcn_astc.py
++++ b/tests/dxvm/test_bcn_astc.py
+@@ -163,6 +163,55 @@ def test_is_bcn_astc_flag_in_objects():
+         print("  is_bcn_astc field in dxvm_image: FAIL")
+         return False
+ 
++def test_documented_bcn_astc():
++    """
++    Test that documentation contains required BCn->ASTC information:
++    - README.md: BC4/BC5 SNORM, ASTC UNORM, BC6H, ASTC_4x4_SFLOAT_BLOCK,
++      DXVM_BCN_LEGACY, DXVM_BCN_ASTC_DIAG, [BCN-ASTC], Wrapper/dxvm_log_*.txt
++    - gap-matrix.md: ASTC
++    """
++    print("test_documented_bcn_astc: Testing documentation...")
++    
++    with open('/root/workspace/mesa/docs/dxvm/README.md', 'r') as f:
++        readme_content = f.read()
++    
++    with open('/root/workspace/mesa/docs/dxvm/gap-matrix.md', 'r') as f:
++        gap_matrix_content = f.read()
++    
++    readme_checks = [
++        ("BC4/BC5 SNORM", "README: BC4/BC5 SNORM"),
++        ("ASTC UNORM", "README: ASTC UNORM"),
++        ("BC6H", "README: BC6H"),
++        ("ASTC_4x4_SFLOAT_BLOCK", "README: ASTC_4x4_SFLOAT_BLOCK"),
++        ("DXVM_BCN_LEGACY", "README: DXVM_BCN_LEGACY"),
++        ("DXVM_BCN_ASTC_DIAG", "README: DXVM_BCN_ASTC_DIAG"),
++        ("[BCN-ASTC]", "README: [BCN-ASTC] marker"),
++        ("Wrapper/dxvm_log_", "README: Wrapper/dxvm_log_*.txt"),
++    ]
++    
++    gap_matrix_checks = [
++        ("ASTC", "gap-matrix.md: ASTC"),
++    ]
++    
++    all_pass = True
++    
++    for pattern, desc in readme_checks:
++        if pattern in readme_content:
++            print(f"  {desc}: PASS")
++        else:
++            print(f"  {desc}: FAIL - pattern '{pattern}' not found")
++            all_pass = False
++    
++    for pattern, desc in gap_matrix_checks:
++        if pattern in gap_matrix_content:
++            print(f"  {desc}: PASS")
++        else:
++            print(f"  {desc}: FAIL - pattern '{pattern}' not found")
++            all_pass = False
++    
++    return all_pass
++
++
+ def test_copy_path_astc():
+     """
+     Test that the copy path for BCn->ASTC transcode:
+@@ -257,6 +306,7 @@ if __name__ == "__main__":
+         "test_dxvm_bcn_to_astc_format": test_dxvm_bcn_to_astc_format,
+         "test_is_bcn_astc_flag_in_objects": test_is_bcn_astc_flag_in_objects,
+         "test_copy_path_astc": test_copy_path_astc,
++        "test_documented_bcn_astc": test_documented_bcn_astc,
+     }
+     
+     if args.test_name:

@@ -1,0 +1,221 @@
+From 5ffc5a8d8a721349de5ec050efa74c0db1753831 Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 07:05:36 +0000
+Subject: [PATCH 21/63] feat(dxvm): add RGBA8 AHB virtual BGRA8 swapchain
+ switch
+
+Ported from leegao rgba8-mali: physical RGBA8 AHB with MUTABLE_FORMAT, virtual BGRA8 surface format, DXVM_USE_RGBA8=1 for A/B.
+
+Generated-by: LLM
+---
+ src/vulkan/wsi/wsi_common.c                  | 17 ++++++++
+ src/vulkan/wsi/wsi_common.h                  |  3 ++
+ src/vulkan/wsi/wsi_common_ahardware_buffer.c |  7 +++-
+ src/vulkan/wsi/wsi_common_x11.c              | 42 ++++++++++++++++++--
+ tests/dxvm/test_rgba8_wsi.py                 | 21 ++++++++++
+ 5 files changed, 84 insertions(+), 6 deletions(-)
+ create mode 100644 tests/dxvm/test_rgba8_wsi.py
+
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 9d56b3d..c3ddda6 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -45,6 +45,7 @@
+ #include <time.h>
+ #include <stdlib.h>
+ #include <stdio.h>
++#include <string.h>
+ 
+ #ifndef _WIN32
+ #include <unistd.h>
+@@ -140,6 +141,11 @@ wsi_device_init(struct wsi_device *wsi,
+    wsi->timestamp_period = properties.limits.timestampPeriod;
+    wsi->timestamp_bits = 64;
+ 
++   /* DXVM diag: physical RGBA8 AHB + virtual BGRA8 view for Mali. */
++   const char *use_rgba8 = os_get_option("DXVM_USE_RGBA8");
++   wsi->use_rgba8 = use_rgba8 != NULL && strcmp(use_rgba8, "1") == 0;
++
++
+    for (unsigned i = 0; i < wsi->queue_family_count; i++) {
+       VkFlags req_flags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+       if (queue_properties[i].queueFlags & req_flags)
+@@ -786,6 +792,10 @@ wsi_configure_image(const struct wsi_swapchain *chain,
+    if (pCreateInfo->flags & VK_SWAPCHAIN_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT)
+       info->create.flags |= VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT;
+ 
++   if (chain->wsi->use_rgba8)
++      info->create.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++
++
+    info->color_space = pCreateInfo->imageColorSpace;
+ 
+    if (handle_types != 0) {
+@@ -1498,6 +1508,13 @@ wsi_CreateSwapchainKHR(VkDevice _device,
+ 
+    VkSwapchainCreateInfoKHR info = *pCreateInfo;
+ 
++   if (wsi_device->use_rgba8) {
++      if (info.imageFormat == VK_FORMAT_B8G8R8A8_UNORM)
++         info.imageFormat = VK_FORMAT_R8G8B8A8_UNORM;
++      else if (info.imageFormat == VK_FORMAT_B8G8R8A8_SRGB)
++         info.imageFormat = VK_FORMAT_R8G8B8A8_SRGB;
++   }
++
+    if (wsi_device->force_swapchain_to_currentExtent) {
+       VkSurfaceCapabilities2KHR caps2 = {
+          .sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR,
+diff --git a/src/vulkan/wsi/wsi_common.h b/src/vulkan/wsi/wsi_common.h
+index 254093f..889d89f 100644
+--- a/src/vulkan/wsi/wsi_common.h
++++ b/src/vulkan/wsi/wsi_common.h
+@@ -171,6 +171,9 @@ struct wsi_device {
+ 
+    bool wants_ahardware_buffer;
+ 
++   /* Physical RGBA8 swapchain image with virtual BGRA8 image view (Mali). */
++   bool use_rgba8;
++
+    /* Set to true if the implementation is ok with linear WSI images. */
+    bool wants_linear;
+ 
+diff --git a/src/vulkan/wsi/wsi_common_ahardware_buffer.c b/src/vulkan/wsi/wsi_common_ahardware_buffer.c
+index 30af39d..ab4ffb9 100644
+--- a/src/vulkan/wsi/wsi_common_ahardware_buffer.c
++++ b/src/vulkan/wsi/wsi_common_ahardware_buffer.c
+@@ -11,7 +11,8 @@
+ #include <android/hardware_buffer.h>
+ #include <assert.h>
+ 
+-/* The android_stub header predates the BGRA8 AHB format. */
++/* The android_stub header predates these AHB formats. */
++#define AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM 1
+ #define AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM 5
+ 
+ /* wsi_create_image() calls wsi_destroy_image() when create_mem fails, so clear
+@@ -48,11 +49,13 @@ wsi_get_ahardware_buffer_blit_type(const struct wsi_device *wsi,
+       return WSI_SWAPCHAIN_IMAGE_BLIT;
+    }
+ 
++   uint32_t probe_format = wsi->use_rgba8 ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
++                                          : AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM;
+    if (AHardwareBuffer_allocate(&(AHardwareBuffer_Desc){
+           .width = 500,
+           .height = 500,
+           .layers = 1,
+-          .format = AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM,
++          .format = probe_format,
+           .usage = AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER |
+                    AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                    AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN |
+diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
+index 9de3f4f..7e99cc7 100644
+--- a/src/vulkan/wsi/wsi_common_x11.c
++++ b/src/vulkan/wsi/wsi_common_x11.c
+@@ -538,6 +538,8 @@ static const VkFormat formats[] = {
+    VK_FORMAT_R5G6B5_UNORM_PACK16,
+    VK_FORMAT_B8G8R8A8_SRGB,
+    VK_FORMAT_B8G8R8A8_UNORM,
++   VK_FORMAT_R8G8B8A8_SRGB,
++   VK_FORMAT_R8G8B8A8_UNORM,
+    VK_FORMAT_A2R10G10B10_UNORM_PACK32,
+ };
+ 
+@@ -1070,11 +1072,19 @@ get_sorted_vk_formats(VkIcdSurfaceBase *surface, struct wsi_device *wsi_device,
+    /* use the root window's visual to set the default */
+    *count = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(formats); i++) {
++      if (!wsi_device->use_rgba8 &&
++          (formats[i] == VK_FORMAT_R8G8B8A8_UNORM ||
++           formats[i] == VK_FORMAT_R8G8B8A8_SRGB))
++         continue;
+       if (rgb_component_bits_are_equal(formats[i], rootvis))
+          sorted_formats[(*count)++] = formats[i];
+    }
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(formats); i++) {
++      if (!wsi_device->use_rgba8 &&
++          (formats[i] == VK_FORMAT_R8G8B8A8_UNORM ||
++           formats[i] == VK_FORMAT_R8G8B8A8_SRGB))
++         continue;
+       for (unsigned j = 0; j < *count; j++)
+          if (formats[i] == sorted_formats[j])
+             goto next_format;
+@@ -1110,10 +1120,21 @@ x11_surface_get_formats(VkIcdSurfaceBase *surface,
+    if (!get_sorted_vk_formats(surface, wsi_device, sorted_formats, &count))
+       return VK_ERROR_SURFACE_LOST_KHR;
+ 
+-   for (unsigned i = 0; i < count; i++) {
++   if (wsi_device->use_rgba8) {
++      vk_outarray_append_typed(VkSurfaceFormatKHR, &out, f) {
++         f->format = VK_FORMAT_B8G8R8A8_UNORM;
++         f->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++      };
+       vk_outarray_append_typed(VkSurfaceFormatKHR, &out, f) {
+-         f->format = sorted_formats[i];
++         f->format = VK_FORMAT_B8G8R8A8_SRGB;
+          f->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++      };
++   } else {
++      for (unsigned i = 0; i < count; i++) {
++         vk_outarray_append_typed(VkSurfaceFormatKHR, &out, f) {
++            f->format = sorted_formats[i];
++            f->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++         }
+       }
+    }
+ 
+@@ -1135,11 +1156,24 @@ x11_surface_get_formats2(VkIcdSurfaceBase *surface,
+    if (!get_sorted_vk_formats(surface, wsi_device, sorted_formats, &count))
+       return VK_ERROR_SURFACE_LOST_KHR;
+ 
+-   for (unsigned i = 0; i < count; i++) {
++   if (wsi_device->use_rgba8) {
+       vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, f) {
+          assert(f->sType == VK_STRUCTURE_TYPE_SURFACE_FORMAT_2_KHR);
+-         f->surfaceFormat.format = sorted_formats[i];
++         f->surfaceFormat.format = VK_FORMAT_B8G8R8A8_UNORM;
+          f->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++      };
++      vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, f) {
++         assert(f->sType == VK_STRUCTURE_TYPE_SURFACE_FORMAT_2_KHR);
++         f->surfaceFormat.format = VK_FORMAT_B8G8R8A8_SRGB;
++         f->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++      };
++   } else {
++      for (unsigned i = 0; i < count; i++) {
++         vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, f) {
++            assert(f->sType == VK_STRUCTURE_TYPE_SURFACE_FORMAT_2_KHR);
++            f->surfaceFormat.format = sorted_formats[i];
++            f->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++         }
+       }
+    }
+ 
+diff --git a/tests/dxvm/test_rgba8_wsi.py b/tests/dxvm/test_rgba8_wsi.py
+new file mode 100644
+index 0000000..c6e92f9
+--- /dev/null
++++ b/tests/dxvm/test_rgba8_wsi.py
+@@ -0,0 +1,21 @@
++#!/usr/bin/env python3
++"""DXVM_USE_RGBA8=1 enables physical RGBA8 AHB + virtual BGRA8 swapchain."""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++
++h = (MESA_ROOT / "src/vulkan/wsi/wsi_common.h").read_text(errors="replace")
++assert "bool use_rgba8;" in h
++
++common = (MESA_ROOT / "src/vulkan/wsi/wsi_common.c").read_text(errors="replace")
++assert 'os_get_option("DXVM_USE_RGBA8")' in common
++assert "info.imageFormat = VK_FORMAT_R8G8B8A8_UNORM" in common
++assert "info->create.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT" in common
++
++x11 = (MESA_ROOT / "src/vulkan/wsi/wsi_common_x11.c").read_text(errors="replace")
++assert "VK_FORMAT_R8G8B8A8_UNORM," in x11
++assert "wsi_device->use_rgba8" in x11
++
++ahb = (MESA_ROOT / "src/vulkan/wsi/wsi_common_ahardware_buffer.c").read_text(errors="replace")
++assert "probe_format = wsi->use_rgba8" in ahb
++print("PASS: RGBA8/BGRA8 virtual swapchain switch present")

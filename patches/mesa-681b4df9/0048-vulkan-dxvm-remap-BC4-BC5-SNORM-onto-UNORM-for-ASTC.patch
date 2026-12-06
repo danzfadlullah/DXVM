@@ -1,0 +1,403 @@
+From 47d6f4e96f0c932cdaa36d115432f98de3fdcdf7 Mon Sep 17 00:00:00 2001
+From: DXVM Bot <dxvm-bot@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 12:06:15 +0000
+Subject: [PATCH 48/63] vulkan/dxvm: remap BC4/BC5 SNORM onto UNORM for ASTC
+
+Signed normalized texels were written into the intermediate RGBA8 buffer as
+two's complement bytes, so -1.0 decoded to 0x81 (~0.51) and +1.0 to 0x7F
+(~0.50): negative values came out bright and the whole [-1,1] range collapsed
+around mid-grey.
+
+Map SNORM [-1,1] onto UNORM [0,1] with rounding, so a shader recomputing
+2*u-1 recovers the signed value within one UNORM step.  The BC4/BC5 block
+decode moved to dxvm_bcn_snorm.h so it can run on the host;
+tests/dxvm/test_bcn_snorm_host.py checks the mapping, channel placement,
+the unsigned path and the round-trip error.
+
+Generated-by: LLM
+---
+ docs/dxvm/README.md               |   2 +-
+ docs/dxvm/gap-matrix.md           |   2 +-
+ src/vulkan/dxvm/dxvm_astc.cpp     |  37 ++----
+ src/vulkan/dxvm/dxvm_bcn_snorm.h  |  53 ++++++++
+ src/vulkan/dxvm/dxvm_private.h    |   2 +-
+ tests/dxvm/test_bcn_snorm_host.py | 203 ++++++++++++++++++++++++++++++
+ 6 files changed, 268 insertions(+), 31 deletions(-)
+ create mode 100644 src/vulkan/dxvm/dxvm_bcn_snorm.h
+ create mode 100644 tests/dxvm/test_bcn_snorm_host.py
+
+diff --git a/docs/dxvm/README.md b/docs/dxvm/README.md
+index a494b46..15fe546 100644
+--- a/docs/dxvm/README.md
++++ b/docs/dxvm/README.md
+@@ -50,7 +50,7 @@ target format and transcoded on the copy path.
+ | `BC2_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
+ | `BC3_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
+ | `BC4_UNORM_BLOCK` / `BC5_UNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | |
+-| `BC4_SNORM_BLOCK` / `BC5_SNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | **BC4/BC5 SNORM** → **ASTC UNORM**; accepted delta: SNORM `[-1,1]` → UNORM `[0,1]` remap is lossy but accepted; log emits `delta=accepted` |
++| `BC4_SNORM_BLOCK` / `BC5_SNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | **BC4/BC5 SNORM** → **ASTC UNORM**; SNORM `[-1,1]` is remapped onto UNORM `[0,1]` so shaders recomputing `2*u-1` recover the signed value; log emits `snorm=remapped` |
+ | `BC6H_UFLOAT_BLOCK` / `BC6H_SFLOAT_BLOCK` | `ASTC_4x4_SFLOAT_BLOCK` | **No silent RGBA16F fallback** — BC6H maps directly to ASTC SFLOAT |
+ | `BC7_UNORM_BLOCK` | `ASTC_4x4_UNORM_BLOCK` | |
+ | `BC7_SRGB_BLOCK` | `ASTC_4x4_SRGB_BLOCK` | |
+diff --git a/docs/dxvm/gap-matrix.md b/docs/dxvm/gap-matrix.md
+index ba288d5..c1b89fb 100644
+--- a/docs/dxvm/gap-matrix.md
++++ b/docs/dxvm/gap-matrix.md
+@@ -32,7 +32,7 @@ transcoding occurs on the copy path (`vkCmdCopyBufferToImage`, `vkCmdCopyImageTo
+ |---|---|---|
+ | BC1–BC3 (UNORM/SRGB) | `ASTC_4x4_UNORM_BLOCK` / `ASTC_4x4_SRGB_BLOCK` | |
+ | BC4/BC5 UNORM | `ASTC_4x4_UNORM_BLOCK` | |
+-| BC4/BC5 SNORM | `ASTC_4x4_UNORM_BLOCK` | SNORM `[-1,1]` → UNORM `[0,1]` remap; accepted delta |
++| BC4/BC5 SNORM | `ASTC_4x4_UNORM_BLOCK` | SNORM `[-1,1]` → UNORM `[0,1]` remap; `2*u-1` recovers the signed value |
+ | BC6H UFLOAT/SFLOAT | `ASTC_4x4_SFLOAT_BLOCK` | No silent RGBA16F fallback |
+ | BC7 UNORM/SRGB | `ASTC_4x4_UNORM_BLOCK` / `ASTC_4x4_SRGB_BLOCK` | |
+ 
+diff --git a/src/vulkan/dxvm/dxvm_astc.cpp b/src/vulkan/dxvm/dxvm_astc.cpp
+index 6ac63bd..7be176a 100644
+--- a/src/vulkan/dxvm/dxvm_astc.cpp
++++ b/src/vulkan/dxvm/dxvm_astc.cpp
+@@ -4,8 +4,7 @@
+ #include "dxvm_astc.h"
+ #include "dxvm_private.h"
+ #include "dxvm_log.h"
+-#define BCDEC_STATIC
+-#include "bcdec.h"
++#include "dxvm_bcn_snorm.h"
+ #include "artifacts.h"
+ 
+ #include <mutex>
+@@ -120,33 +119,15 @@ static void decode_bc_to_rgba8(VkFormat format, const void *src_block, uint8_t *
+             bcdec_bc3(src_block, dst_pixels, dummy_stride);
+             break;
+         case VK_FORMAT_BC4_UNORM_BLOCK:
+-        case VK_FORMAT_BC4_SNORM_BLOCK: {
+-            bcdec__bc4_block(src_block, dst_pixels, dummy_stride, 4, format == VK_FORMAT_BC4_SNORM_BLOCK);
+-            // Fill G, B, A channels
+-            for (int i = 0; i < 4; i++) {
+-                for (int j = 0; j < 4; j++) {
+-                    uint8_t *p = dst_pixels + i * dummy_stride + j * 4;
+-                    p[1] = p[0]; // G = R
+-                    p[2] = p[0]; // B = R
+-                    p[3] = 255; // A = opaque
+-                }
+-            }
++        case VK_FORMAT_BC4_SNORM_BLOCK:
++            dxvm_decode_bc_block(src_block, dst_pixels, 0,
++                                 format == VK_FORMAT_BC4_SNORM_BLOCK);
+             break;
+-        }
+         case VK_FORMAT_BC5_UNORM_BLOCK:
+-        case VK_FORMAT_BC5_SNORM_BLOCK: {
+-            bcdec__bc4_block(src_block, dst_pixels, dummy_stride, 4, format == VK_FORMAT_BC5_SNORM_BLOCK);
+-            bcdec__bc4_block((const char*)src_block + 8, (char*)dst_pixels + 1, dummy_stride, 4, format == VK_FORMAT_BC5_SNORM_BLOCK);
+-            // Fill B, A channels
+-            for (int i = 0; i < 4; i++) {
+-                for (int j = 0; j < 4; j++) {
+-                    uint8_t *p = dst_pixels + i * dummy_stride + j * 4;
+-                    p[2] = 0; // B = 0
+-                    p[3] = 255; // A = opaque
+-                }
+-            }
++        case VK_FORMAT_BC5_SNORM_BLOCK:
++            dxvm_decode_bc_block(src_block, dst_pixels, 1,
++                                 format == VK_FORMAT_BC5_SNORM_BLOCK);
+             break;
+-        }
+         default:
+             // Should not reach here
+             memset(dst_pixels, 0, 64);
+@@ -317,9 +298,9 @@ static bool transcode_block(VkFormat format, const void *src_block, void *dst_bl
+ 
+         case VK_FORMAT_BC4_SNORM_BLOCK:
+         case VK_FORMAT_BC5_SNORM_BLOCK: {
+-            // Decode to RGBA8 (SNORM mapped to UNORM [0,1] with accepted delta)
++            // Decode to RGBA8 (SNORM remapped onto UNORM [0,1])
+             if (is_diag_enabled()) {
+-                WLOGD("[BCN-ASTC] BC4/BC5 SNORM -> ASTC UNORM: accepted delta, SNORM [-1,1] mapped to UNORM [0,1]");
++                WLOGD("[BCN-ASTC] BC4/BC5 SNORM -> ASTC UNORM: snorm=remapped, [-1,1] onto [0,1], 2*u-1 recovers signed value");
+             }
+             uint8_t rgba8_pixels[64];
+             decode_bc_to_rgba8(format, src_block, rgba8_pixels);
+diff --git a/src/vulkan/dxvm/dxvm_bcn_snorm.h b/src/vulkan/dxvm/dxvm_bcn_snorm.h
+new file mode 100644
+index 0000000..1d1d486
+--- /dev/null
++++ b/src/vulkan/dxvm/dxvm_bcn_snorm.h
+@@ -0,0 +1,53 @@
++// Copyright (c) 2024 Mesa contributors
++// SPDX-License-Identifier: MIT
++#ifndef DXVM_BCN_SNORM_H
++#define DXVM_BCN_SNORM_H
++
++#include <stdint.h>
++
++#ifndef BCDEC_STATIC
++#define BCDEC_STATIC
++#endif
++#include "bcdec.h"
++
++/* Map an 8-bit signed normalized value onto UNORM [0,1], rounding to nearest,
++ * so that a shader reconstructing 2*u-1 sees v/127 within one UNORM step.
++ * bcdec clamps -128 to -127, so v is always in [-127,127]. */
++static inline uint8_t
++dxvm_snorm8_to_unorm8(int v)
++{
++   return (uint8_t)(((v + 127) * 255 + 127) / 254);
++}
++
++/* Decode a BC4 (one channel) or BC5 (two channel) block into 4x4 RGBA8.
++ * ASTC has no signed normalized formats, so signed texels are mapped onto
++ * UNORM [0,1] instead of being reinterpreted as two's complement bytes. */
++static inline void
++dxvm_decode_bc_block(const void *src_block, uint8_t *dst_pixels,
++                     int two_channel, int is_signed)
++{
++   bcdec__bc4_block(src_block, dst_pixels, 16, 4, is_signed);
++
++   if (two_channel)
++      bcdec__bc4_block((const char *)src_block + 8, (char *)dst_pixels + 1, 16, 4, is_signed);
++
++   for (int i = 0; i < 4; i++) {
++      for (int j = 0; j < 4; j++) {
++         uint8_t *p = dst_pixels + i * 16 + j * 4;
++         if (is_signed) {
++            p[0] = dxvm_snorm8_to_unorm8((int8_t)p[0]);
++            if (two_channel)
++               p[1] = dxvm_snorm8_to_unorm8((int8_t)p[1]);
++         }
++         if (two_channel) {
++            p[2] = 0;
++         } else {
++            p[1] = p[0];
++            p[2] = p[0];
++         }
++         p[3] = 255;
++      }
++   }
++}
++
++#endif /* DXVM_BCN_SNORM_H */
+\ No newline at end of file
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index cc9bf4c..d0c20b2 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -280,7 +280,7 @@ static inline VkFormat dxvm_bcn_to_astc_format(VkFormat format) {
+     case VK_FORMAT_BC4_UNORM_BLOCK:
+     case VK_FORMAT_BC5_UNORM_BLOCK:
+         return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+-    /* BC4/BC5 SNORM -> ASTC 4x4 UNORM (accepted delta, logged at runtime) */
++    /* BC4/BC5 SNORM -> ASTC 4x4 UNORM ([-1,1] remapped onto [0,1]) */
+     case VK_FORMAT_BC4_SNORM_BLOCK:
+     case VK_FORMAT_BC5_SNORM_BLOCK:
+         return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+diff --git a/tests/dxvm/test_bcn_snorm_host.py b/tests/dxvm/test_bcn_snorm_host.py
+new file mode 100644
+index 0000000..5facbc9
+--- /dev/null
++++ b/tests/dxvm/test_bcn_snorm_host.py
+@@ -0,0 +1,203 @@
++#!/usr/bin/env python3
++"""Host test for BC4/BC5 SNORM block decoding in DXVM.
++
++Compiles dxvm_bcn_snorm.h on the host and checks that signed normalized
++texels are mapped onto UNORM [0,1] the way a normal-map shader expects:
++sampled value u satisfies 2*u - 1 ~= original SNORM value.
++
++Usage:
++    python3 tests/dxvm/test_bcn_snorm_host.py
++"""
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++DXVM_DIR = MESA_ROOT / "src" / "vulkan" / "dxvm"
++ASTC_CPP = DXVM_DIR / "dxvm_astc.cpp"
++
++HOST_SOURCE = r"""
++#include <math.h>
++#include <stdio.h>
++#include <string.h>
++
++#include "dxvm_bcn_snorm.h"
++
++static int failures;
++
++static void check(const char *what, int got, int want)
++{
++   if (got != want) {
++      printf("  FAIL %s: got %d, want %d\n", what, got, want);
++      failures++;
++   }
++}
++
++/* Endpoints only; every index in the block is 0, so all 16 texels use e0. */
++static void bc4_block(unsigned char b[8], int e0, int e1)
++{
++   memset(b, 0, 8);
++   b[0] = (unsigned char)(signed char)e0;
++   b[1] = (unsigned char)(signed char)e1;
++}
++
++static void test_bc4_extremes(void)
++{
++   unsigned char blk[8];
++   unsigned char px[64];
++
++   bc4_block(blk, -127, 127);
++   dxvm_decode_bc_block(blk, px, 0, 1);
++   check("BC4 -127 R", px[0], 0);
++   check("BC4 -127 G", px[1], 0);
++   check("BC4 -127 B", px[2], 0);
++   check("BC4 -127 A", px[3], 255);
++
++   bc4_block(blk, 127, -127);
++   dxvm_decode_bc_block(blk, px, 0, 1);
++   check("BC4 +127 R", px[0], 255);
++
++   bc4_block(blk, 0, 0);
++   dxvm_decode_bc_block(blk, px, 0, 1);
++   check("BC4 0 R", px[0], 128);
++}
++
++static void test_bc4_unorm_unchanged(void)
++{
++   unsigned char blk[8];
++   unsigned char px[64];
++
++   /* Unsigned blocks must keep their texel values untouched. */
++   bc4_block(blk, 200, 50);
++   dxvm_decode_bc_block(blk, px, 0, 0);
++   check("BC4 UNORM R", px[0], 200);
++   check("BC4 UNORM G", px[1], 200);
++   check("BC4 UNORM B", px[2], 200);
++   check("BC4 UNORM A", px[3], 255);
++}
++
++static void test_bc5_channels(void)
++{
++   unsigned char blk[16];
++   unsigned char px[64];
++
++   /* Red plane: all texels -127. Green plane: all texels +127. */
++   bc4_block(blk, -127, 127);
++   bc4_block(blk + 8, 127, -127);
++
++   dxvm_decode_bc_block(blk, px, 1, 1);
++   check("BC5 R", px[0], 0);
++   check("BC5 G", px[1], 255);
++   check("BC5 B", px[2], 0);
++   check("BC5 A", px[3], 255);
++}
++
++static void test_roundtrip(void)
++{
++   unsigned char blk[8];
++   unsigned char px[64];
++   double worst = 0.0;
++   int v;
++
++   for (v = -127; v <= 127; v++) {
++      double reconstructed, delta;
++
++      bc4_block(blk, v, v);
++      dxvm_decode_bc_block(blk, px, 0, 1);
++
++      reconstructed = 2.0 * (px[0] / 255.0) - 1.0;
++      delta = fabs(reconstructed - v / 127.0);
++      if (delta > worst)
++         worst = delta;
++   }
++
++   /* One UNORM step is 2/255 ~= 0.0078; allow that single quantization step. */
++   if (worst > 2.0 / 255.0 + 1e-9) {
++      printf("  FAIL roundtrip: worst delta %.6f exceeds one UNORM step\n", worst);
++      failures++;
++   } else {
++      printf("  roundtrip worst delta: %.6f (limit %.6f)\n", worst, 2.0 / 255.0);
++   }
++}
++
++int main(void)
++{
++   test_bc4_extremes();
++   test_bc4_unorm_unchanged();
++   test_bc5_channels();
++   test_roundtrip();
++
++   if (failures) {
++      printf("FAILED: %d check(s)\n", failures);
++      return 1;
++   }
++   printf("PASS: SNORM block decode maps [-1,1] onto [0,1]\n");
++   return 0;
++}
++"""
++
++
++def test_snorm_block_decode() -> int:
++    """Compile and run the BC4/BC5 SNORM decode checks on the host."""
++    header = DXVM_DIR / "dxvm_bcn_snorm.h"
++    if not header.is_file():
++        print("FAIL: dxvm_bcn_snorm.h not found", file=sys.stderr)
++        return 1
++
++    with tempfile.TemporaryDirectory() as tmp:
++        src = Path(tmp) / "snorm_test.c"
++        exe = Path(tmp) / "snorm_test"
++        src.write_text(HOST_SOURCE)
++
++        compile_cmd = [
++            "cc", "-std=c99", "-O1", "-Wall", "-Wno-unused-function",
++            "-Werror=implicit-function-declaration",
++            f"-I{DXVM_DIR}", str(src), "-o", str(exe), "-lm",
++        ]
++        proc = subprocess.run(compile_cmd, capture_output=True, text=True)
++        if proc.returncode != 0:
++            print("FAIL: host harness did not compile", file=sys.stderr)
++            print(proc.stderr, file=sys.stderr)
++            return 1
++
++        proc = subprocess.run([str(exe)], capture_output=True, text=True)
++        sys.stdout.write(proc.stdout)
++        if proc.returncode != 0:
++            print("FAIL: SNORM decode checks failed", file=sys.stderr)
++            return 1
++
++    return 0
++
++
++def test_astc_uses_snorm_helper() -> int:
++    """The SNORM transcode path must go through the tested helper."""
++    text = ASTC_CPP.read_text(errors="replace")
++
++    for marker in ("BC4_SNORM_BLOCK", "BC5_SNORM_BLOCK"):
++        idx = text.find(f"case VK_FORMAT_{marker}:")
++        if idx < 0:
++            print(f"FAIL: {marker} case missing from dxvm_astc.cpp", file=sys.stderr)
++            return 1
++
++    if "dxvm_decode_bc_block" not in text:
++        print("FAIL: dxvm_astc.cpp does not use dxvm_decode_bc_block",
++              file=sys.stderr)
++        return 1
++
++    if 'p[1] = p[0]; // G = R' in text:
++        print("FAIL: BC4 SNORM still decoded inline instead of via the helper",
++              file=sys.stderr)
++        return 1
++
++    print("PASS: SNORM transcode path uses the tested block decoder")
++    return 0
++
++
++def main() -> int:
++    return (test_snorm_block_decode() | test_astc_uses_snorm_helper())
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+\ No newline at end of file

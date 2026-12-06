@@ -1,0 +1,61 @@
+From 2bec8bc79a098ef3fb5778c36963a21777f365d5 Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 18:53:54 +0000
+Subject: [PATCH 11/63] fix(dxvm): stop advertising VK_KHR_map_memory2
+
+WineVulkan 32-bit thunk auto-enables it; Mesa rejects it under ANDROID_STRICT at API 33, breaking D3D9 games like NFS Most Wanted.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_device.c      |  6 +++++-
+ tests/dxvm/test_map_memory2_fix.py | 24 ++++++++++++++++++++++++
+ 2 files changed, 29 insertions(+), 1 deletion(-)
+ create mode 100644 tests/dxvm/test_map_memory2_fix.py
+
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index e421646..bab1564 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -66,7 +66,11 @@ const struct vk_device_extension_table dxvm_device_extensions =
+    .KHR_incremental_present = true,
+    .EXT_map_memory_placed = true,
+    .KHR_maintenance4 = true,
+-   .KHR_map_memory2 = true,
++   /* Do not advertise VK_KHR_map_memory2. WineVulkan's 32-bit thunk path adds
++    * this extension to the host device create info whenever an ICD lists it,
++    * but Mesa rejects it under ANDROID_STRICT with ANDROID_API_LEVEL < 35
++    * (VK_ERROR_EXTENSION_NOT_PRESENT). Internal MapMemory2() calls use the
++    * Vulkan 1.3 core entrypoint, which needs no extension advertisement. */
+ 
+    /* DXVK 3.x device gating, emulated by DXVM and therefore never forwarded
+     * to the underlying driver. */
+diff --git a/tests/dxvm/test_map_memory2_fix.py b/tests/dxvm/test_map_memory2_fix.py
+new file mode 100644
+index 0000000..280a639
+--- /dev/null
++++ b/tests/dxvm/test_map_memory2_fix.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Regression test: DXVM must not advertise VK_KHR_map_memory2.
++
++WineVulkan's 32-bit thunk auto-enables KHR_map_memory2 on the host device when
++the ICD advertises it. Mesa rejects it under ANDROID_STRICT with
++ANDROID_API_LEVEL < 35, causing DXVK device creation to fail (NFS Most Wanted
++Black Edition). Core vkMapMemory2 needs no extension advertisement.
++"""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++dev = (MESA_ROOT / "src/vulkan/dxvm/dxvm_device.c").read_text(errors="replace")
++
++start = dev.index("const struct vk_device_extension_table dxvm_device_extensions")
++end = dev.index("const struct vk_device_extension_table dxvm_filter_extensions")
++table = dev[start:end]
++
++assert "KHR_map_memory2" not in table.replace(
++    "Do not advertise VK_KHR_map_memory2", ""
++).replace("this extension to the host device create info", ""), (
++    "dxvm_device_extensions must not advertise KHR_map_memory2"
++)
++
++print("PASS: KHR_map_memory2 not advertised")

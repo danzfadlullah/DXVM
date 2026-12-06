@@ -19,15 +19,14 @@ modul, test, script, dan patch Meson kecil untuk build yang diuji.
 ## Siapkan Mesa
 
 ```sh
-cp -a src/vulkan/dxvm /path/to/mesa/src/vulkan/dxvm
 cd /path/to/mesa
-git apply /path/to/DXVM/patches/meson.build.patch
-git apply /path/to/DXVM/patches/meson.options.patch
-git apply /path/to/DXVM/patches/src-vulkan-meson.build.patch
+git checkout 681b4df9a55dd94315f87011ea9a6ec27d3a96bb
+git am /path/to/DXVM/patches/mesa-681b4df9/*.patch
 ```
 
-Patch menambahkan opsi Vulkan `dxvm` dan menghubungkan modul ke build. Terapkan
-pada revisi Mesa yang tercatat di `patches/mesa-revision.txt`.
+Deret patch menambahkan modul ICD Vulkan `dxvm`, integrasi Meson, dan dukungan
+WSI AHardwareBuffer. Terapkan pada revisi Mesa yang tercatat di
+`patches/mesa-revision.txt`.
 
 ## Smoke build host
 

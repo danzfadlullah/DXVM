@@ -1,0 +1,43 @@
+From 077506348482e2c68da1cc64c765d3e1cebe2ebb Mon Sep 17 00:00:00 2001
+From: DXVM <dxvm@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:34:23 +0000
+Subject: [PATCH 17/63] diag(dxvm): add DXVM_ORIGINAL_BRAND switch
+
+Reports Wrapper(<GPU>) like the original ICD so we can test whether device-name-based DXVK quirks cause the no-image issue.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_physical_device.c | 3 ++-
+ tests/dxvm/test_brand_diag.py          | 9 +++++++++
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+ create mode 100644 tests/dxvm/test_brand_diag.py
+
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index 6bd246d..8dec4a5 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -549,7 +549,8 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
+    /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
+     * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
+    char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+-   snprintf(dxvm_name, sizeof(dxvm_name), "DXVM(%s)",
++   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
++   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s)", prefix,
+             pProperties->properties.deviceName);
+    memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
+ 
+diff --git a/tests/dxvm/test_brand_diag.py b/tests/dxvm/test_brand_diag.py
+new file mode 100644
+index 0000000..2e53824
+--- /dev/null
++++ b/tests/dxvm/test_brand_diag.py
+@@ -0,0 +1,9 @@
++#!/usr/bin/env python3
++"""Diagnostic switch: DXVM_ORIGINAL_BRAND=1 reports Wrapper(<GPU>)."""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_physical_device.c").read_text(errors="replace")
++assert 'CHECK_FLAG("DXVM_ORIGINAL_BRAND")' in src
++assert '"Wrapper" : "DXVM"' in src
++print("PASS: original-brand diagnostic switch present")
