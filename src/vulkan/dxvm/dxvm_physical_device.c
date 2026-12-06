@@ -87,11 +87,37 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
    exts->EXT_transform_feedback = true;
    exts->EXT_host_query_reset = true;
    exts->EXT_custom_border_color = true;
-   if (!dxvm_is_dxvk_1_10_3(pdevice))
+   if (!dxvm_is_dxvk_1_10_3(pdevice) && !CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE"))
       exts->EXT_depth_clip_enable = true;
    exts->EXT_robustness2 = true;
    exts->KHR_maintenance5 = true;
    exts->KHR_maintenance6 = true;
+   if (CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
+      exts->EXT_depth_clip_enable = false;
+      WLOG("DXVM_NO_DEPTH_CLIP_ENABLE: hiding VK_EXT_depth_clip_enable");
+   }
+   if (CHECK_FLAG("DXVM_NO_MAINTENANCE5")) {
+      exts->KHR_maintenance5 = false;
+      exts->KHR_maintenance6 = false;
+      WLOG("DXVM_NO_MAINTENANCE5: hiding VK_KHR_maintenance5/6");
+   }
+   /* VK_KHR_maintenance6 is faked. DXVK 3.1.1 hard-requires it (it refuses the
+    * device otherwise: "Device does not support required feature
+    * 'maintenance6'"), so keep it advertised and emulate its commands in
+    * vkGetDeviceProcAddr. DXVM_NO_MAINTENANCE6=1 hides it for diagnostics. */
+   if (CHECK_FLAG("DXVM_NO_MAINTENANCE6")) {
+      exts->KHR_maintenance6 = false;
+      WLOG("DXVM_NO_MAINTENANCE6: hiding VK_KHR_maintenance6");
+   }
+   if (CHECK_FLAG("DXVM_NO_INCREMENTAL_PRESENT")) {
+      exts->KHR_incremental_present = false;
+      WLOG("DXVM_NO_INCREMENTAL_PRESENT: hiding VK_KHR_incremental_present");
+   }
+   if (CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1")) {
+      exts->EXT_swapchain_maintenance1 = false;
+      exts->KHR_present_id = false;
+      WLOG("DXVM_NO_SWAPCHAIN_MAINTENANCE1: hiding swapchain maintenance1 and present_id");
+   }
    // DEBUG: Disable VK_KHR_external_memory_fd to avoid dxvk assuming it has VK_KHR_external_memory_win32
    // exts->KHR_external_memory_fd = false;
 
@@ -227,7 +253,7 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       const bool old_dxvk = dxvm_is_dxvk_1_10_3(pdevice);
 
       supported_features->geometryShader = true;
-      supported_features->presentId = true;
+      supported_features->presentId = !CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1");
       supported_features->multiViewport = true;
       supported_features->depthClamp = true;
       supported_features->depthBiasClamp = true;
@@ -238,7 +264,7 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       supported_features->shaderClipDistance = true;
       supported_features->shaderCullDistance = true;
       supported_features->presentWait = supported_features->timelineSemaphore;
-      supported_features->swapchainMaintenance1 = true;
+      supported_features->swapchainMaintenance1 = !CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1");
       supported_features->imageCompressionControlSwapchain = false;
 
       // dxvk extension features support
@@ -501,7 +527,7 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
          }
          case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT:
          {
-            if (!old_dxvk) {
+            if (!old_dxvk && !CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
                VkPhysicalDeviceDepthClipEnableFeaturesEXT *features =
                   (VkPhysicalDeviceDepthClipEnableFeaturesEXT *) pnext;
                features->depthClipEnable = VK_TRUE;
@@ -523,14 +549,15 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
          {
             VkPhysicalDeviceMaintenance5FeaturesKHR *features =
                (VkPhysicalDeviceMaintenance5FeaturesKHR *) pnext;
-            features->maintenance5 = VK_TRUE;
+            features->maintenance5 = !CHECK_FLAG("DXVM_NO_MAINTENANCE5");
             break;
          }
          case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES_KHR:
          {
             VkPhysicalDeviceMaintenance6FeaturesKHR *features =
                (VkPhysicalDeviceMaintenance6FeaturesKHR *) pnext;
-            features->maintenance6 = VK_TRUE;
+            features->maintenance6 = !CHECK_FLAG("DXVM_NO_MAINTENANCE5") &&
+                                     !CHECK_FLAG("DXVM_NO_MAINTENANCE6");
             break;
          }
          default:
