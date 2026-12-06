@@ -901,3 +901,34 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
    }
 }
 
+/* DXVK 2.x/3.x query format support through vkGetPhysicalDeviceFormatProperties2
+ * (with a VkFormatProperties3 chained in pNext), not the v1 entrypoint.  The v2
+ * entrypoint used to fall straight through to the driver, so DXVK saw the raw
+ * Mali answer: every BCn format looked unsupported and apps (e.g. BCnBench)
+ * skipped their BC paths, and BCn shader resource views failed to create, even
+ * though the BCn -> ASTC emulation was live.  Reuse the v1 translation and
+ * mirror the result into the chained VkFormatProperties3 that DXVK 3.x reads. */
+DXVM_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
+                                        VkFormat format,
+                                        VkFormatProperties2* pFormatProperties)
+{
+   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+   struct vk_features *supported_features = &pdevice->base_supported_features;
+
+   if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
+      __dxvm_GetPhysicalDeviceFormatProperties(physicalDevice, format,
+                                               &pFormatProperties->formatProperties);
+      VkFormatProperties3 *fp3 =
+         __vk_find_struct((void *) pFormatProperties->pNext,
+                          VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3);
+      if (fp3) {
+         fp3->linearTilingFeatures  = pFormatProperties->formatProperties.linearTilingFeatures;
+         fp3->optimalTilingFeatures = pFormatProperties->formatProperties.optimalTilingFeatures;
+         fp3->bufferFeatures        = pFormatProperties->formatProperties.bufferFeatures;
+      }
+      return;
+   }
+
+   PCHECKV(GetPhysicalDeviceFormatProperties2(physicalDevice, format, pFormatProperties));
+}
+
