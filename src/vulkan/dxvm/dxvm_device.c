@@ -2161,6 +2161,48 @@ if (!CHECK_FLAG("DXVM_BCN_LEGACY")) {
    }
 }
 
+/* DXVK 2.x/3.x record every buffer-to-image upload through
+ * vkCmdCopyBufferToImage2, so the BCn -> ASTC transcode in the legacy
+ * entrypoint above would never run and the ASTC image would receive raw BCn
+ * blocks (same 16 byte block size, so the copy succeeds silently and only the
+ * picture is wrong).  Flatten the v2 regions and reuse the legacy path. */
+DXVM_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+                           const VkCopyBufferToImageInfo2* pCopyBufferToImageInfo)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+   if (!wcb) {
+      WLOGE("dxvm_CmdCopyBufferToImage2: null commandBuffer");
+      return;
+   }
+
+   const uint32_t regionCount = pCopyBufferToImageInfo->regionCount;
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+
+   VkBufferImageCopy* regions = NULL;
+   if (regionCount > 0) {
+      regions = TEMP_ALLOC(wcb->device, &temp, VkBufferImageCopy,
+                           sizeof(VkBufferImageCopy) * regionCount);
+      for (uint32_t i = 0; i < regionCount; i++) {
+         const VkBufferImageCopy2* src = &pCopyBufferToImageInfo->pRegions[i];
+         regions[i].bufferOffset = src->bufferOffset;
+         regions[i].bufferRowLength = src->bufferRowLength;
+         regions[i].bufferImageHeight = src->bufferImageHeight;
+         regions[i].imageSubresource = src->imageSubresource;
+         regions[i].imageOffset = src->imageOffset;
+         regions[i].imageExtent = src->imageExtent;
+      }
+   }
+
+   __dxvm_CmdCopyBufferToImage(commandBuffer,
+                               pCopyBufferToImageInfo->srcBuffer,
+                               pCopyBufferToImageInfo->dstImage,
+                               pCopyBufferToImageInfo->dstImageLayout,
+                               regionCount, regions);
+
+   free_temp_objects(&temp);
+}
+
 DXVM_CreateShaderModule(VkDevice device,
     const VkShaderModuleCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
