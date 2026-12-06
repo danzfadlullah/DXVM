@@ -50,7 +50,7 @@ meson setup build-dxvm-android \
   -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
   -Dgles1=false -Dgles2=false -Dvulkan-layers= -Dtools= \
   -Dplatforms=android,x11 -Dandroid-stub=true \
-  -Dandroid-libbacktrace=disabled -Dplatform-sdk-version=33 \
+  -Dandroid-libbacktrace=disabled -Dplatform-sdk-version=35 \
   -Dllvm=false -Dpanfrost-rust=false -Dgallium-rusticl=false \
   -Dshader-cache=false -Db_lundef=false
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
@@ -76,6 +76,11 @@ Cross-file: `scripts/meson-android-aarch64.txt`, with the X11/XCB headers in
   export no symbols.
 - **`-Degl=disabled`** is required together with `-Dplatforms=android,x11`,
   otherwise `src/egl/meson.build` errors out.
+- **`-Dplatform-sdk-version=35`**, not 33: `ANDROID_STRICT` checks Mesa's
+  `ALLOWED_ANDROID_VERSION`, which only permits `VK_KHR_load_store_op_none`
+  (advertised by DXVM and requested by DXVK 2.x/3.x) from API 35. With 33,
+  `vkCreateDevice` fails with `VK_ERROR_EXTENSION_NOT_PRESENT` and D3D9 games
+  do not start at all.
 - XCB/X11/libdrm/zlib come from pkg-config stub `.pc` files that point at the
   directories above; keep `pkg_config_libdir` in the cross-file listing them.
 
