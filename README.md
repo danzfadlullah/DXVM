@@ -119,6 +119,8 @@ git clone https://github.com/danzfadlullah/DXVM
 cd mesa
 git checkout 681b4df9a55dd94315f87011ea9a6ec27d3a96bb
 git am ../DXVM/patches/mesa-681b4df9/*.patch
+# then place the patched SPIRV-Tools static libs in src/vulkan/dxvm/lib/
+# (see docs/build.md prerequisites)
 
 meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch64.txt \
   -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
