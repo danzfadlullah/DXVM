@@ -61,6 +61,42 @@ python3 tests/dxvm/test_dxvm_dispatch_duplicates.py \
 The cross-file expects an NDK r27c sysroot at `/tmp/opencode/android-sysroot`
 and Clang 18. Edit the paths if your environment differs.
 
+### Verified local recipe (v0.4.9)
+
+Cross-file: `scripts/meson-android-aarch64.txt`, with the X11/XCB headers in
+`/tmp/opencode/x11-deps/usr/include` and stub libraries in
+`/tmp/opencode/x11-stubs`. Three details are easy to get wrong:
+
+- **Drop `-Wl,--unresolved-symbols=ignore-all` while Meson configures.** With
+  it, Meson's `cc.has_function()` link tests pass for symbols Android does not
+  have, so `HAVE_QSORT_S`/`HAVE_SECURE_GETENV` end up defined and
+  `src/util/os_misc.c` and `u_qsort.h` fail to compile. Add the flag back for
+  the final link only (after configuration, e.g. append it to the failing link
+  command), because the XCB/DRM stubs exist only to record `DT_NEEDED` and
+  export no symbols.
+- **`-Degl=disabled`** is required together with `-Dplatforms=android,x11`,
+  otherwise `src/egl/meson.build` errors out.
+- XCB/X11/libdrm/zlib come from pkg-config stub `.pc` files that point at the
+  directories above; keep `pkg_config_libdir` in the cross-file listing them.
+
+The Mali SPIR-V passes (`RemoveClipCullDist`, `FixMaliSpecConstantComposite`,
+`MaliOptimizationBarrier`) exist only in the patched SPIRV-Tools, so the four
+static libraries in `src/vulkan/dxvm/lib/` must be built from it:
+
+| Source | Revision |
+|---|---|
+| `leegao/SPIRV-Tools` branch `main` | `20a5b4305f22d94f78281d7fd9a185ae89590d4f` |
+| `KhronosGroup/SPIRV-Headers` | `97e96f9e9defeb4bba3cfbd034dec516671dd7a3` |
+
+Build `libSPIRV-Tools{,-opt,-link,-diff}.a` for `aarch64-linux-android33` with
+the same Clang/libc++ (`__ndk1` ABI) as the wrapper, then copy them into
+`src/vulkan/dxvm/lib/`. `tests/dxvm/test_spirv_lowering_enabled.py` verifies the
+passes are actually linked in.
+
+If a source repo disappears, use the archived forks under `danzfadlullah`:
+`SPIRV-Tools`, `bionic-vulkan-wrapper`, `SPIRV-Headers`, `libadrenotools`,
+`bcdec`, `vulkan_wrapper_termux-packages`, `compat_layer`, `bcn_layer`, `mesa`.
+
 ## Package and release
 
 `scripts/package_dxvm.py` and `scripts/release_dxvm_gh.py` use these defaults,
