@@ -12,26 +12,42 @@ melihat DXVM sebagai ICD, lalu DXVM meneruskan kerja ke driver asli.
 
 ## Status
 
-`v0.2.45` adalah rilis hotfix tervalidasi untuk jalur 0.2.x. Rilis ini
-menggantikan `v0.2.30`, yang sudah dihapus.
+`v0.4.14` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
 
-- Perbaikan utama: `shaderClipDistance` / `shaderCullDistance` tetap diiklankan
-  (wajib untuk DXVK 1.10.3 di FL 9.1) dan sekarang diturunkan memakai
-  SPIRV-Tools patch, bukan dilewatkan mentah ke Mali sebagai `BuiltIn` SPIR-V.
-- Menyembunyikan fitur itu membuat semua feature level D3D11 ditolak;
-  melewatkannya tanpa lowering menghasilkan layar hitam meski present berhasil.
-- Tervalidasi di Mali-G615 MC2 dengan DXVK 1.10.3: **AIO Graphics Test** dan
-  **NFS Most Wanted Black Edition** sekarang menghasilkan gambar.
-- Perangkat: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver
-  `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan.
-- Tes cube D3D11 mencapai **884–1058 FPS** dengan env debug dimatikan, versus
-  sekitar **436 FPS** pada wrapper original di perangkat yang sama.
-- DXVK/HUD melihat device sebagai `DXVM(Mali-G615 MC2)`.
-- DXVK 3.x masih eksperimental; D3D12 membutuhkan vkd3d-proton, bukan DXVK.
+Poin utama sejak v0.3.4:
+
+- **DXVK 3.1.1 kini jalan di Mali**: game D3D11 dan D3D9 terbuka, render, dan
+  present dengan kecepatan penuh. Tervalidasi dengan BCnBench x64 (DX11 dan
+  DX9) dan Need for Speed Most Wanted Black Edition (D3D9).
+- **Dukungan BCn dilaporkan lewat `vkGetPhysicalDeviceFormatProperties2`**,
+  tempat DXVK 2.x/3.x menanyakan dukungan block-compressed. Menerjemahkan hanya
+  query v1 membuat semua format BC tampak tidak didukung oleh DXVK 3.x.
+- **View sRGB BCn dipertahankan**: D3D9 mengaktifkan sRGB lewat sampler state
+  pada resource UNORM, jadi DXVK membuat view sRGB di atas image BCn UNORM.
+  Rewrite ASTC kini menyimpan format ASTC UNORM dan sRGB di daftar view-format
+  image sekaligus menerjemahkan format view yang diminta, sehingga decode sRGB
+  kembali benar.
+- **`VK_KHR_present_wait` dimatikan secara default**: blob Mali fault di
+  `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` untuk mengaktifkan kembali.
+- **Perbaikan aspek stencil `vkCmdPipelineBarrier2`** plus penerusan
+  maintenance5/6 yang lebih luas (bind/index buffer 2, copy-buffer-to-image 2)
+  yang dibutuhkan DXVK 2.x/3.x.
+- Jalur DXVK 1.10.3 yang sudah tervalidasi tetap berjalan.
+- Transcode BCn → ASTC tetap default (BC1–BC7 → ASTC 4×4, BC6H →
+  `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`), mendukung image multi-slice / array / 3D
+  dan pitch buffer berpadding.
+
+Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`),
+driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan, dengan DXVK 3.1.1
+dan DXVK 1.10.3. DXVK/HUD melihat device sebagai `DXVM(Mali-G615 MC2)`.
+
+Batasan yang diketahui: verifikasi BC4/BC5 (ATI1/ATI2) di **D3D9** masih
+melaporkan selisih. Transcode BCn→ASTC-nya sendiri terverifikasi benar; bedanya
+ada di jalur sampling/readback D3D9. D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Pasang
 
-1. Unduh `dxvm-v0.2.45.tzst` dari
+1. Unduh `dxvm-v0.4.14.tzst` dari
    [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Impor lewat Wrapper Manager di aplikasi, atau ekstrak direktori `usr/` ke
    root imagefs container.
@@ -83,7 +99,10 @@ dxvk.enableStateCache = True
 
 | Bagian | Strategi |
 |---|---|
-| BC1–BC7 | Decode memakai compute shader (`s3tc`, `bc6`, `bc7`) |
+| BC1–BC7 | BCn→ASTC transcode (4×4) lewat jalur basisu; compute shader lama opsional (`DXVM_BCN_LEGACY=1`) |
+| Query dukungan BCn | `vkGetPhysicalDeviceFormatProperties2` diterjemahkan BCn→ASTC agar DXVK 2.x/3.x melihat dukungan |
+| View sRGB BCn | View ASTC sRGB di atas image UNORM disimpan sebagai format view yang kompatibel |
+| `VK_KHR_present_wait` | Dimatikan secara default (blob Mali fault di `vkWaitForPresentKHR`) |
 | `dualSrcBlend` | Faktor dual-source ditulis ulang jadi single-source dengan state deep-copy |
 | `fillModeNonSolid` | Mode line/point dipetakan ke fill |
 | `multiViewport` | Jumlah viewport dibatasi saat command |
@@ -123,7 +142,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.2.45.tzst
+  --out dxvm-v0.4.14.tzst
 ```
 
 Build smoke di host dan test entrypoint/dispatch/kontrak ada di `tests/dxvm/`
@@ -131,11 +150,11 @@ dan `scripts/verify_dxvm.sh`.
 
 ## Branch dan rilis
 
-- `main` — source hotfix v0.2.45.
+- `main` — source v0.4.14 jalur DXVK 2.x/3.x.
+- `mesa` — pohon Mesa lengkap dengan patch DXVM (dipakai membangun wrapper).
 - `0.2.x` — jalur v0.2.30 sebelumnya.
 - `v0.1-line` — jalur v0.1 historis.
-- Tag rilis `dxvm-v0.2.45` adalah rilis saat ini; `dxvm-v0.2.30` dan rilis-rilis
-  gagal sebelumnya sudah dihapus.
+- Tag rilis `dxvm-v0.4.14` adalah rilis saat ini.
 
 ## Kredit dan lisensi
 

@@ -12,30 +12,40 @@ the loader sees it as the ICD and DXVM forwards work to the real driver.
 
 ## Status
 
-**v0.3.4** is the current release (BCn→ASTC transcoding line).
+**v0.4.14** is the current release (DXVK 2.x/3.x support line).
 
-Highlights since v0.2.45:
+Highlights since v0.3.4:
 
-- **BCn → ASTC transcoding** (default): BC1–BC7 are transcoded to ASTC 4×4 at
-  runtime (BC6H → `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`). No VVL, no layer env,
-  no silent software fallback. Legacy compute-shader path is opt-in via
-  `DXVM_BCN_LEGACY=1`.
-- **Multi-slice / array / 3D** images and padded buffer pitches are supported.
-- **Crash fixes** in the basisu `fast_pack_astc` fallback paths (no more
-  `assert(0)` aborts).
-- **AArch64 SNORM fix**: `char` is unsigned on AArch64, so BC4/BC5 SNORM
-  decode was wrong (1.4286 delta → 0.0329 / 0.0714). Fixed with
-  `(signed char)`.
-- Validated on Mali-G615 MC2 with DXVK 1.10.3 (BCnBench x64: pass=46,
-  fail=2, skipped=2; remaining are ASTC encode quality, not correctness).
+- **DXVK 3.1.1 now runs on Mali**: D3D11 and D3D9 titles start, render and
+  present at full speed. Validated with BCnBench x64 (DX11 and DX9) and
+  Need for Speed Most Wanted Black Edition (D3D9).
+- **BCn capability is reported through `vkGetPhysicalDeviceFormatProperties2`**,
+  which is where DXVK 2.x/3.x queries block-compressed support. Translating only
+  the v1 query made every BC format look unsupported to DXVK 3.x.
+- **sRGB BCn views are preserved**: D3D9 turns sRGB on with a sampler state on a
+  UNORM resource, so DXVK creates an sRGB view over a UNORM BCn image. The ASTC
+  rewrite now keeps both the UNORM and sRGB ASTC formats in the image view-format
+  list and translates the requested view format, restoring the sRGB decode.
+- **`VK_KHR_present_wait` is disabled by default**: the Mali blob faults in
+  `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` to re-enable it.
+- **`vkCmdPipelineBarrier2` stencil-aspect fixup** plus wider maintenance5/6
+  forwarding (bind/index buffer 2, copy-buffer-to-image 2) needed by DXVK 2.x/3.x.
+- The validated DXVK 1.10.3 path keeps working.
+- BCn → ASTC transcoding stays the default (BC1–BC7 → ASTC 4×4, BC6H →
+  `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`), with multi-slice / array / 3D images and
+  padded pitches supported.
 
 Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`),
-driver `v1.r44p1-01eac0…`, Vulkan 1.3.247 via WineVulkan.
-DXVK/HUDs see the device as `DXVM(Mali-G615 MC2)`.
+driver `v1.r44p1-01eac0…`, Vulkan 1.3.247 via WineVulkan, with DXVK 3.1.1 and
+DXVK 1.10.3. DXVK/HUDs see the device as `DXVM(Mali-G615 MC2)`.
+
+Known limitations: BC4/BC5 (ATI1/ATI2) verification on **D3D9** still reports a
+mismatch. The BCn→ASTC transcode itself is verified correct; the difference is in
+the D3D9 sampling/readback path. D3D12 needs vkd3d-proton, not DXVK.
 
 ## Install
 
-1. Download `dxvm-v0.3.4-bcn-astc.tzst` from
+1. Download `dxvm-v0.4.14.tzst` from
    [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the
    container imagefs root.
@@ -91,6 +101,9 @@ dxvk.enableStateCache = True
 | Area | Strategy |
 |---|---|
 | BC1–BC7 | BCn→ASTC transcode (4×4) via basisu latent path |
+| BCn capability query | `vkGetPhysicalDeviceFormatProperties2` translated BCn→ASTC so DXVK 2.x/3.x sees support |
+| sRGB BCn views | ASTC sRGB view over a UNORM image kept as a compatible view format |
+| `VK_KHR_present_wait` | Disabled by default (the Mali blob faults in `vkWaitForPresentKHR`) |
 | `dualSrcBlend` | Rewritten to single-source factors with deep-copied state |
 | `fillModeNonSolid` | Line/point modes map to fill |
 | `multiViewport` | Clamped at command time |
@@ -130,7 +143,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.3.4.tzst
+  --out dxvm-v0.4.14.tzst
 ```
 
 A host smoke build and the entrypoint/dispatch/contract tests are also
@@ -138,10 +151,11 @@ available; see `tests/dxvm/` and `scripts/verify_dxvm.sh`.
 
 ## Branches and releases
 
-- `main` — v0.3.4 BCn→ASTC source line.
+- `main` — v0.4.14 DXVK 2.x/3.x source line.
+- `mesa` — full Mesa tree with the DXVM patches applied (builds the wrapper).
 - `0.2.x` — previous v0.2.30 line.
 - `v0.1-line` — historical v0.1 line.
-- Release tag `dxvm-v0.3.4` is the current release.
+- Release tag `dxvm-v0.4.14` is the current release.
 
 ## Credits and license
 
