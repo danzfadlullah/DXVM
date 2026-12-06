@@ -1,0 +1,97 @@
+diff --git a/src/vulkan/dxvm/dxvm_instance.c b/src/vulkan/dxvm/dxvm_instance.c
+index 8f0e96a..1dcef75 100644
+--- a/src/vulkan/dxvm/dxvm_instance.c
++++ b/src/vulkan/dxvm/dxvm_instance.c
+@@ -387,7 +387,7 @@ static VkResult dxvm_vulkan_init()
+ 
+    /* Build provenance marker: lets device logs distinguish this patched
+     * wrapper from the stock v0.3.4 package. */
+-   WLOG("DXVM build tag: %s", "v0.4.12-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw");
++   WLOG("DXVM build tag: %s", "v0.4.13-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw+fprop2");
+ 
+    if (!vulkan_library_init())
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index b2b09fc..de911ec 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -901,3 +901,34 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
+    }
+ }
+ 
++/* DXVK 2.x/3.x query format support through vkGetPhysicalDeviceFormatProperties2
++ * (with a VkFormatProperties3 chained in pNext), not the v1 entrypoint.  The v2
++ * entrypoint used to fall straight through to the driver, so DXVK saw the raw
++ * Mali answer: every BCn format looked unsupported and apps (e.g. BCnBench)
++ * skipped their BC paths, and BCn shader resource views failed to create, even
++ * though the BCn -> ASTC emulation was live.  Reuse the v1 translation and
++ * mirror the result into the chained VkFormatProperties3 that DXVK 3.x reads. */
++DXVM_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
++                                        VkFormat format,
++                                        VkFormatProperties2* pFormatProperties)
++{
++   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
++   struct vk_features *supported_features = &pdevice->base_supported_features;
++
++   if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
++      __dxvm_GetPhysicalDeviceFormatProperties(physicalDevice, format,
++                                               &pFormatProperties->formatProperties);
++      VkFormatProperties3 *fp3 =
++         __vk_find_struct((void *) pFormatProperties->pNext,
++                          VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3);
++      if (fp3) {
++         fp3->linearTilingFeatures  = pFormatProperties->formatProperties.linearTilingFeatures;
++         fp3->optimalTilingFeatures = pFormatProperties->formatProperties.optimalTilingFeatures;
++         fp3->bufferFeatures        = pFormatProperties->formatProperties.bufferFeatures;
++      }
++      return;
++   }
++
++   PCHECKV(GetPhysicalDeviceFormatProperties2(physicalDevice, format, pFormatProperties));
++}
++
+diff --git a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+index 282a5be..dc85f35 100644
+--- a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
++++ b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+@@ -129,7 +129,7 @@ TRY_${e.name}(FUNC(${e.name}), NOOP); \\
+ 
+ # Entrypoints whose exported wrapper is defined by hand in the DXVM sources.
+ SKIP_WRAPPERS = {
+-    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
++    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
+     # WSI is handled by Mesa's wsi_common entrypoints, never forwarded to the
+     # underlying Android driver.
+     'CreateXlibSurfaceKHR', 'DestroySurfaceKHR',
+diff --git a/tests/dxvm/test_format_properties2.py b/tests/dxvm/test_format_properties2.py
+new file mode 100644
+index 0000000..258f9dc
+--- /dev/null
++++ b/tests/dxvm/test_format_properties2.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++"""Regression: BCn support must be visible through vkGetPhysicalDeviceFormatProperties2.
++
++DXVK 2.x/3.x read format support from the v2 query (with VkFormatProperties3 in
++pNext). The v2 entrypoint used to fall straight through to the driver, so the
++BCn -> ASTC emulation was invisible: DXVK reported every BCn format as
++unsupported, apps skipped their BC paths, and BCn SRVs failed to create (seen
++with BCnBench: CAP fmt=BC1_UNORM sup=0x0 while the wrapper still logged
++"Transcoding BCn to ASTC").
++"""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++phys = (MESA_ROOT / "src/vulkan/dxvm/dxvm_physical_device.c").read_text(errors="replace")
++gen = (MESA_ROOT / "src/vulkan/dxvm/vk_dxvm_trampolines_gen.py").read_text(errors="replace")
++
++assert "DXVM_GetPhysicalDeviceFormatProperties2(" in phys, \
++    "dxvm_physical_device.c must hand-implement DXVM_GetPhysicalDeviceFormatProperties2"
++assert "VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3" in phys, \
++    "the v2 query must populate the chained VkFormatProperties3 DXVK 3.x reads"
++assert "__dxvm_GetPhysicalDeviceFormatProperties(physicalDevice, format," in phys, \
++    "the v2 query must reuse the v1 BCn -> ASTC translation"
++assert "'GetPhysicalDeviceFormatProperties2'" in gen, \
++    "GetPhysicalDeviceFormatProperties2 must be listed in SKIP_WRAPPERS"
++
++print("PASS: BCn format support is exported through the v2 query")
