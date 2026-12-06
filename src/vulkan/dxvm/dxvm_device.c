@@ -2726,3 +2726,31 @@ DXVM_CmdPipelineBarrier(
         imageMemoryBarrierCount, pImageMemoryBarriers));
     free_temp_objects(&temp);
 }
+
+/* DXVK 3.x records every barrier through vkCmdPipelineBarrier2, so the same
+ * stencil-aspect fixup the v1 entrypoint above applies must run here too.
+ * Deep-copy only the image barriers and patch our own copies. */
+DXVM_CmdPipelineBarrier2(
+    VkCommandBuffer commandBuffer,
+    const VkDependencyInfo* pDependencyInfo)
+{
+    VK_FROM_HANDLE(dxvm_command_buffer, base, commandBuffer);
+    struct temporary_objects temp;
+    list_inithead(&temp.objects);
+    VkDependencyInfo info = *pDependencyInfo;
+    if (info.imageMemoryBarrierCount > 0) {
+        VkImageMemoryBarrier2* barriers = TEMP_ARRAY(base->device, &temp, VkImageMemoryBarrier2,
+                                                     info.imageMemoryBarrierCount,
+                                                     pDependencyInfo->pImageMemoryBarriers);
+        info.pImageMemoryBarriers = barriers;
+        for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
+            struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
+            // VUID-VkImageMemoryBarrier2-subresourceRange-09601
+            if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+                barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
+            }
+        }
+    }
+    CHECKV(CmdPipelineBarrier2(commandBuffer, &info));
+    free_temp_objects(&temp);
+}
