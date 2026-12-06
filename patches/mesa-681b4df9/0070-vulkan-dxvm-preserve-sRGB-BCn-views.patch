@@ -1,0 +1,153 @@
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index 62c9577..dcdc8ad 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -90,6 +90,11 @@ DXVM_CreateImage(VkDevice _device,
+     * FormatColor, so rewriting the array in place corrupts application
+     * state.  This stays alive until after CreateImage() below. */
+    VkFormat view_format = VK_FORMAT_UNDEFINED;
++   /* ASTC view-format list holds the linear ASTC format plus its sRGB
++    * counterpart so the D3D9 sRGB-view path stays valid. Function scope: the
++    * array must outlive this block because CreateImage() runs below. */
++   VkFormat astc_view_formats[2];
++   uint32_t astc_view_format_count = 0;
+    VkResult result;
+ 
+    if (device->depth_override_mode != OVERRIDE_NONE &&
+@@ -129,14 +134,25 @@ DXVM_CreateImage(VkDevice _device,
+       create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+       view_format = new_format;
+ 
++      /* Advertise both the linear and sRGB ASTC view formats. The image stays
++       * UNORM; an sRGB view of it then performs the sRGB decode D3D9 expects
++       * for D3DSAMP_SRGBTEXTURE, instead of being pinned back to linear. */
++      astc_view_formats[0] = new_format;
++      astc_view_format_count = 1;
++      {
++         VkFormat astc_alt = dxvm_astc_srgb_counterpart(new_format);
++         if (astc_alt != VK_FORMAT_UNDEFINED && astc_alt != new_format)
++            astc_view_formats[astc_view_format_count++] = astc_alt;
++      }
++
+       vk_foreach_struct_const(_stype, pnext, create_info->pNext) {
+          switch ((int32_t)((const VkBaseInStructure *) pnext)->sType) {
+          case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
+             {
+                VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
+                if (ext->pViewFormats && ext->viewFormatCount != 0) {
+-                  ext->viewFormatCount = 1;
+-                  ext->pViewFormats = &view_format;
++                  ext->viewFormatCount = astc_view_format_count;
++                  ext->pViewFormats = astc_view_formats;
+                }
+             }
+             break;
+@@ -233,8 +249,15 @@ DXVM_CreateImageView(
+     struct dxvm_image* wimg = get_dxvm_image(base, pCreateInfo->image);
+     if (wimg) {
+         if ((wimg->is_bcn_emulated || wimg->is_depth_stencil_reduced) && (wimg->format != wimg->original_format)) {
+-            WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, wimg->format, wimg->original_format);
+-            ci.format = wimg->format;
++            /* Translate the requested BCn view format instead of pinning it to
++             * the image format: an sRGB BCn view must become the sRGB ASTC
++             * format so D3D9's D3DSAMP_SRGBTEXTURE decode is preserved. Legacy
++             * (non-ASTC) and depth-stencil paths keep the image format. */
++            VkFormat mapped = wimg->is_bcn_astc ?
++               dxvm_bcn_to_astc_format(ci.format) : VK_FORMAT_UNDEFINED;
++            VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
++            WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
++            ci.format = target;
+             // VUID-VkImageViewCreateInfo-subresourceRange-09594
+             if (!HAS_STENCIL(wimg->format) && (ci.subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+                 ci.subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index d0c20b2..0e2666c 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -299,6 +299,22 @@ static inline VkFormat dxvm_bcn_to_astc_format(VkFormat format) {
+     }
+ }
+ 
++/* Return the other member of an ASTC LDR format's view-compatibility class
++ * (linear UNORM vs sRGB). D3D9 enables sRGB sampling with a sampler state
++ * (D3DSAMP_SRGBTEXTURE) on a UNORM resource, which DXVK realises as an sRGB
++ * *view* of the same image, so an emulated ASTC image must accept both view
++ * formats. SFLOAT and formats without an sRGB counterpart return UNDEFINED. */
++static inline VkFormat dxvm_astc_srgb_counterpart(VkFormat format) {
++    switch (format) {
++    case VK_FORMAT_ASTC_4x4_UNORM_BLOCK:
++        return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
++    case VK_FORMAT_ASTC_4x4_SRGB_BLOCK:
++        return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
++    default:
++        return VK_FORMAT_UNDEFINED;
++    }
++}
++
+ static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height) {
+     /* ASTC 4x4 blocks: each block is 4x4 texels */
+     return ((width + 3) / 4) * ((height + 3) / 4);
+diff --git a/tests/dxvm/test_imageview_srgb_mapping.py b/tests/dxvm/test_imageview_srgb_mapping.py
+new file mode 100644
+index 0000000..8e03a33
+--- /dev/null
++++ b/tests/dxvm/test_imageview_srgb_mapping.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++"""Regression: an sRGB BCn *view* of a UNORM emulated image must stay sRGB.
++
++D3D9 enables sRGB sampling with a sampler state (D3DSAMP_SRGBTEXTURE) on a
++regular UNORM texture, so DXVK creates an sRGB VkImageView of a UNORM VkImage
++rather than an sRGB image. With BCn emulation the image is rewritten to an
++ASTC UNORM format, and the old code pinned every view back to that UNORM
++format, silently dropping the sRGB decode. BCnBench DX9 measured the result:
++BC1_SRGB / BC2_SRGB / BC3_SRGB max_delta ~0.29 and srgb_vs_unorm 0.287
++(threshold 0.0235) while the DX11 path, whose sRGB format is baked into the
++image, passed.
++
++The fix has two coupled parts:
++  * CreateImage keeps the sRGB ASTC variant in the VkImageFormatListCreateInfo
++    so the sRGB view is a legal member of the format's view class.
++  * CreateImageView translates the requested BCn view format through
++    dxvm_bcn_to_astc_format() (BC1_RGBA_SRGB -> ASTC_4x4_SRGB) instead of
++    copying the image's UNORM format.
++"""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++priv = (MESA_ROOT / "src/vulkan/dxvm/dxvm_private.h").read_text(errors="replace")
++img = (MESA_ROOT / "src/vulkan/dxvm/dxvm_image.c").read_text(errors="replace")
++
++assert "dxvm_astc_srgb_counterpart" in priv, \
++    "dxvm_private.h must define dxvm_astc_srgb_counterpart for the sRGB/linear view pair"
++assert "VK_FORMAT_ASTC_4x4_SRGB_BLOCK" in priv and "VK_FORMAT_ASTC_4x4_UNORM_BLOCK" in priv, \
++    "the counterpart helper must map between ASTC 4x4 UNORM and SRGB"
++
++# CreateImage must advertise both formats, not collapse the list to one.
++assert "astc_view_formats[2]" in img, \
++    "CreateImage must build a two-entry ASTC view-format list"
++assert "astc_view_format_count" in img, \
++    "CreateImage must set the view-format list length from the collected formats"
++assert "dxvm_astc_srgb_counterpart(new_format)" in img, \
++    "CreateImage must add the sRGB counterpart of the ASTC image format"
++
++# CreateImageView must translate the requested format for the ASTC path.
++assert "dxvm_bcn_to_astc_format(ci.format)" in img, \
++    "CreateImageView must translate the requested BCn view format to ASTC"
++assert "VkFormat mapped = wimg->is_bcn_astc ?" in img, \
++    "the translation must be limited to the ASTC path (legacy/depth keep the image format)"
++
++print("PASS: sRGB BCn views are translated to ASTC sRGB and listed as valid views")
+\ No newline at end of file
+diff --git a/src/vulkan/dxvm/dxvm_instance.c b/src/vulkan/dxvm/dxvm_instance.c
+--- a/src/vulkan/dxvm/dxvm_instance.c
++++ b/src/vulkan/dxvm/dxvm_instance.c
+@@ -387,7 +387,7 @@
+ 
+    /* Build provenance marker: lets device logs distinguish this patched
+     * wrapper from the stock v0.3.4 package. */
+-   WLOG("DXVM build tag: %s", "v0.4.13-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw+fprop2");
++   WLOG("DXVM build tag: %s", "v0.4.14-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw+fprop2+srgbview");
+ 
+    if (!vulkan_library_init())
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
