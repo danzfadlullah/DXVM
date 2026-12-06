@@ -90,6 +90,11 @@ DXVM_CreateImage(VkDevice _device,
     * FormatColor, so rewriting the array in place corrupts application
     * state.  This stays alive until after CreateImage() below. */
    VkFormat view_format = VK_FORMAT_UNDEFINED;
+   /* ASTC view-format list holds the linear ASTC format plus its sRGB
+    * counterpart so the D3D9 sRGB-view path stays valid. Function scope: the
+    * array must outlive this block because CreateImage() runs below. */
+   VkFormat astc_view_formats[2];
+   uint32_t astc_view_format_count = 0;
    VkResult result;
 
    if (device->depth_override_mode != OVERRIDE_NONE &&
@@ -129,14 +134,25 @@ DXVM_CreateImage(VkDevice _device,
       create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
       view_format = new_format;
 
+      /* Advertise both the linear and sRGB ASTC view formats. The image stays
+       * UNORM; an sRGB view of it then performs the sRGB decode D3D9 expects
+       * for D3DSAMP_SRGBTEXTURE, instead of being pinned back to linear. */
+      astc_view_formats[0] = new_format;
+      astc_view_format_count = 1;
+      {
+         VkFormat astc_alt = dxvm_astc_srgb_counterpart(new_format);
+         if (astc_alt != VK_FORMAT_UNDEFINED && astc_alt != new_format)
+            astc_view_formats[astc_view_format_count++] = astc_alt;
+      }
+
       vk_foreach_struct_const(_stype, pnext, create_info->pNext) {
          switch ((int32_t)((const VkBaseInStructure *) pnext)->sType) {
          case VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO:
             {
                VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
                if (ext->pViewFormats && ext->viewFormatCount != 0) {
-                  ext->viewFormatCount = 1;
-                  ext->pViewFormats = &view_format;
+                  ext->viewFormatCount = astc_view_format_count;
+                  ext->pViewFormats = astc_view_formats;
                }
             }
             break;
@@ -233,8 +249,15 @@ DXVM_CreateImageView(
     struct dxvm_image* wimg = get_dxvm_image(base, pCreateInfo->image);
     if (wimg) {
         if ((wimg->is_bcn_emulated || wimg->is_depth_stencil_reduced) && (wimg->format != wimg->original_format)) {
-            WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, wimg->format, wimg->original_format);
-            ci.format = wimg->format;
+            /* Translate the requested BCn view format instead of pinning it to
+             * the image format: an sRGB BCn view must become the sRGB ASTC
+             * format so D3D9's D3DSAMP_SRGBTEXTURE decode is preserved. Legacy
+             * (non-ASTC) and depth-stencil paths keep the image format. */
+            VkFormat mapped = wimg->is_bcn_astc ?
+               dxvm_bcn_to_astc_format(ci.format) : VK_FORMAT_UNDEFINED;
+            VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
+            WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
+            ci.format = target;
             // VUID-VkImageViewCreateInfo-subresourceRange-09594
             if (!HAS_STENCIL(wimg->format) && (ci.subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
                 ci.subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;

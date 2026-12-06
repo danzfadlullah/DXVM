@@ -299,6 +299,22 @@ static inline VkFormat dxvm_bcn_to_astc_format(VkFormat format) {
     }
 }
 
+/* Return the other member of an ASTC LDR format's view-compatibility class
+ * (linear UNORM vs sRGB). D3D9 enables sRGB sampling with a sampler state
+ * (D3DSAMP_SRGBTEXTURE) on a UNORM resource, which DXVK realises as an sRGB
+ * *view* of the same image, so an emulated ASTC image must accept both view
+ * formats. SFLOAT and formats without an sRGB counterpart return UNDEFINED. */
+static inline VkFormat dxvm_astc_srgb_counterpart(VkFormat format) {
+    switch (format) {
+    case VK_FORMAT_ASTC_4x4_UNORM_BLOCK:
+        return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+    case VK_FORMAT_ASTC_4x4_SRGB_BLOCK:
+        return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    default:
+        return VK_FORMAT_UNDEFINED;
+    }
+}
+
 static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height) {
     /* ASTC 4x4 blocks: each block is 4x4 texels */
     return ((width + 3) / 4) * ((height + 3) / 4);
