@@ -1,0 +1,74 @@
+diff --git a/src/vulkan/dxvm/dxvm_instance.c b/src/vulkan/dxvm/dxvm_instance.c
+index 1f10b9d..8f0e96a 100644
+--- a/src/vulkan/dxvm/dxvm_instance.c
++++ b/src/vulkan/dxvm/dxvm_instance.c
+@@ -387,7 +387,7 @@ static VkResult dxvm_vulkan_init()
+ 
+    /* Build provenance marker: lets device logs distinguish this patched
+     * wrapper from the stock v0.3.4 package. */
+-   WLOG("DXVM build tag: %s", "v0.4.11-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag");
++   WLOG("DXVM build tag: %s", "v0.4.12-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw");
+ 
+    if (!vulkan_library_init())
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index c76140c..b2b09fc 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -75,10 +75,15 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
+    if (dxvm_is_dxvk_1_10_3(pdevice))
+       exts->EXT_depth_clip_enable = false;
+ 
++   /* KHR_present_wait is a known trip hazard on the Mali blob: DXVK 2.x/3.x
++    * call vkWaitForPresentKHR unconditionally once the extension is visible
++    * and that path faults natively, plus some drivers misreport timeline
++    * semaphore support anyway.  Disable it by default; set NO_PRESENT_WAIT=0
++    * to advertise it again. */
+    exts->KHR_present_wait = exts->KHR_timeline_semaphore;
+-   if (CHECK_FLAG("NO_PRESENT_WAIT")) {
++   if (check_flag("NO_PRESENT_WAIT", true)) {
+       if (exts->KHR_present_wait) {
+-         WLOG("Disabling KHR_present_wait, some drivers misreport KHR_timeline_semaphore support (e.g. Adreno 6XX, disable by setting NO_PRESENT_WAIT=0)");
++         WLOG("Disabling KHR_present_wait (default; set NO_PRESENT_WAIT=0 to enable)");
+          exts->KHR_present_wait = false;
+       }
+    }
+@@ -263,7 +268,8 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
+       supported_features->fillModeNonSolid = true;
+       supported_features->shaderClipDistance = true;
+       supported_features->shaderCullDistance = true;
+-      supported_features->presentWait = supported_features->timelineSemaphore;
++      supported_features->presentWait = supported_features->timelineSemaphore &&
++                                        !check_flag("NO_PRESENT_WAIT", true);
+       supported_features->swapchainMaintenance1 = !CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1");
+       supported_features->imageCompressionControlSwapchain = false;
+ 
+diff --git a/tests/dxvm/test_present_wait_default.py b/tests/dxvm/test_present_wait_default.py
+new file mode 100644
+index 0000000..8377c61
+--- /dev/null
++++ b/tests/dxvm/test_present_wait_default.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++"""Regression: KHR_present_wait must be off by default.
++
++DXVK 2.x/3.x call vkWaitForPresentKHR as soon as the extension is advertised,
++and that path faults natively on the Mali blob. NO_PRESENT_WAIT used to be an
++opt-in workaround (NO_PRESENT_WAIT=1); it is now the default, and
++NO_PRESENT_WAIT=0 re-enables the extension.
++"""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++phys = (MESA_ROOT / "src/vulkan/dxvm/dxvm_physical_device.c").read_text(errors="replace")
++
++assert 'check_flag("NO_PRESENT_WAIT", true)' in phys, \
++    "present_wait must be disabled by default (check_flag default true)"
++assert 'CHECK_FLAG("NO_PRESENT_WAIT")' not in phys, \
++    "the old opt-in CHECK_FLAG form must be gone"
++assert "supported_features->presentWait = supported_features->timelineSemaphore &&" in phys, \
++    "the presentWait feature must follow the extension switch"
++assert "set NO_PRESENT_WAIT=0 to enable" in phys, \
++    "the log must document how to re-enable present_wait"
++
++print("PASS: KHR_present_wait is disabled by default")
