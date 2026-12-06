@@ -75,10 +75,15 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
    if (dxvm_is_dxvk_1_10_3(pdevice))
       exts->EXT_depth_clip_enable = false;
 
+   /* KHR_present_wait is a known trip hazard on the Mali blob: DXVK 2.x/3.x
+    * call vkWaitForPresentKHR unconditionally once the extension is visible
+    * and that path faults natively, plus some drivers misreport timeline
+    * semaphore support anyway.  Disable it by default; set NO_PRESENT_WAIT=0
+    * to advertise it again. */
    exts->KHR_present_wait = exts->KHR_timeline_semaphore;
-   if (CHECK_FLAG("NO_PRESENT_WAIT")) {
+   if (check_flag("NO_PRESENT_WAIT", true)) {
       if (exts->KHR_present_wait) {
-         WLOG("Disabling KHR_present_wait, some drivers misreport KHR_timeline_semaphore support (e.g. Adreno 6XX, disable by setting NO_PRESENT_WAIT=0)");
+         WLOG("Disabling KHR_present_wait (default; set NO_PRESENT_WAIT=0 to enable)");
          exts->KHR_present_wait = false;
       }
    }
@@ -263,7 +268,8 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       supported_features->fillModeNonSolid = true;
       supported_features->shaderClipDistance = true;
       supported_features->shaderCullDistance = true;
-      supported_features->presentWait = supported_features->timelineSemaphore;
+      supported_features->presentWait = supported_features->timelineSemaphore &&
+                                        !check_flag("NO_PRESENT_WAIT", true);
       supported_features->swapchainMaintenance1 = !CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1");
       supported_features->imageCompressionControlSwapchain = false;
 
