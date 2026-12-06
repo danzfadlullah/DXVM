@@ -1,0 +1,94 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 0c9ebd6..02bb3be 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2725,4 +2725,32 @@ DXVM_CmdPipelineBarrier(
+         bufferMemoryBarrierCount, pBufferMemoryBarriers,
+         imageMemoryBarrierCount, pImageMemoryBarriers));
+     free_temp_objects(&temp);
++}
++
++/* DXVK 3.x records every barrier through vkCmdPipelineBarrier2, so the same
++ * stencil-aspect fixup the v1 entrypoint above applies must run here too.
++ * Deep-copy only the image barriers and patch our own copies. */
++DXVM_CmdPipelineBarrier2(
++    VkCommandBuffer commandBuffer,
++    const VkDependencyInfo* pDependencyInfo)
++{
++    VK_FROM_HANDLE(dxvm_command_buffer, base, commandBuffer);
++    struct temporary_objects temp;
++    list_inithead(&temp.objects);
++    VkDependencyInfo info = *pDependencyInfo;
++    if (info.imageMemoryBarrierCount > 0) {
++        VkImageMemoryBarrier2* barriers = TEMP_ARRAY(base->device, &temp, VkImageMemoryBarrier2,
++                                                     info.imageMemoryBarrierCount,
++                                                     pDependencyInfo->pImageMemoryBarriers);
++        info.pImageMemoryBarriers = barriers;
++        for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
++            struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
++            // VUID-VkImageMemoryBarrier2-subresourceRange-09601
++            if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
++                barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
++            }
++        }
++    }
++    CHECKV(CmdPipelineBarrier2(commandBuffer, &info));
++    free_temp_objects(&temp);
+ }
+\ No newline at end of file
+diff --git a/src/vulkan/dxvm/dxvm_instance.c b/src/vulkan/dxvm/dxvm_instance.c
+index 4e12751..34812bd 100644
+--- a/src/vulkan/dxvm/dxvm_instance.c
++++ b/src/vulkan/dxvm/dxvm_instance.c
+@@ -387,7 +387,7 @@ static VkResult dxvm_vulkan_init()
+ 
+    /* Build provenance marker: lets device logs distinguish this patched
+     * wrapper from the stock v0.3.4 package. */
+-   WLOG("DXVM build tag: %s", "v0.4.9-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i");
++   WLOG("DXVM build tag: %s", "v0.4.10-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2");
+ 
+    if (!vulkan_library_init())
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+diff --git a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+index c75c814..282a5be 100644
+--- a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
++++ b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+@@ -129,7 +129,7 @@ TRY_${e.name}(FUNC(${e.name}), NOOP); \\
+ 
+ # Entrypoints whose exported wrapper is defined by hand in the DXVM sources.
+ SKIP_WRAPPERS = {
+-    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
++    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
+     # WSI is handled by Mesa's wsi_common entrypoints, never forwarded to the
+     # underlying Android driver.
+     'CreateXlibSurfaceKHR', 'DestroySurfaceKHR',
+diff --git a/tests/dxvm/test_cmd_pipeline_barrier2_fix.py b/tests/dxvm/test_cmd_pipeline_barrier2_fix.py
+new file mode 100644
+index 0000000..5a0c974
+--- /dev/null
++++ b/tests/dxvm/test_cmd_pipeline_barrier2_fix.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Regression: the v2 barrier must apply the same stencil-aspect fix as v1.
++
++DXVK 2.x/3.x record every barrier with vkCmdPipelineBarrier2, so the fixup in
++DXVM_CmdPipelineBarrier (strip VK_IMAGE_ASPECT_STENCIL_BIT when the tracked
++image has no stencil) never ran for a reduced depth image. The v2 entrypoint
++must be hand-implemented and the generic exported wrapper skipped.
++"""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++dev = (MESA_ROOT / "src/vulkan/dxvm/dxvm_device.c").read_text(errors="replace")
++gen = (MESA_ROOT / "src/vulkan/dxvm/vk_dxvm_trampolines_gen.py").read_text(errors="replace")
++
++assert "DXVM_CmdPipelineBarrier2(" in dev, \
++    "dxvm_device.c must hand-implement DXVM_CmdPipelineBarrier2"
++assert "VUID-VkImageMemoryBarrier2-subresourceRange-09601" in dev, \
++    "the v2 barrier must strip the stencil aspect like the v1 one"
++assert "CHECKV(CmdPipelineBarrier2(commandBuffer, &info))" in dev, \
++    "the v2 barrier must forward the patched dependency info"
++assert "'CmdPipelineBarrier2'" in gen, \
++    "CmdPipelineBarrier2 must be listed in SKIP_WRAPPERS"
++
++print("PASS: vkCmdPipelineBarrier2 stencil-aspect fixup is wired in")
