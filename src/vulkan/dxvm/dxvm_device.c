@@ -2350,6 +2350,90 @@ dxvm_log_pipeline_pnext(const char *what, const void *pnext)
       WLOG("%s pNext stype: %d", what, (int) item->sType);
 }
 
+/* Full dump of the graphics pipeline state handed to the driver, printed when
+ * DXVM_LOG_PIPELINE_STATE=1.  The dump of the last pipeline before a native
+ * fault identifies the exact state (pNext chain, rasterization, depth/stencil,
+ * blend, attachment formats, resolved shader modules) that the Mali compiler
+ * chokes on.  The pNext loop is also where the 3.x-only structs DXVM forwards
+ * (VkPipelineCreateFlags2CreateInfo, VkPipelineRenderingCreateInfo) show up. */
+static void
+dxvm_log_graphics_pipeline_state(uint32_t index, const VkGraphicsPipelineCreateInfo *ci)
+{
+   if (!CHECK_FLAG("DXVM_LOG_PIPELINE_STATE"))
+      return;
+
+   WLOGM("pipeline[%u] flags=0x%llx stageCount=%u renderPass=%p subpass=%u",
+         index, (unsigned long long) ci->flags, ci->stageCount,
+         (void *) ci->renderPass, ci->subpass);
+
+   for (const VkBaseInStructure *item = ci->pNext; item; item = item->pNext) {
+      WLOGM("pipeline[%u] pNext sType=%d", index, (int) item->sType);
+      if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) {
+         const VkPipelineCreateFlags2CreateInfo *f =
+            (const VkPipelineCreateFlags2CreateInfo *) item;
+         WLOGM("pipeline[%u] flags2=0x%llx", index, (unsigned long long) f->flags);
+      } else if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) {
+         const VkPipelineRenderingCreateInfo *r =
+            (const VkPipelineRenderingCreateInfo *) item;
+         WLOGM("pipeline[%u] rendering viewMask=0x%x colorAttachments=%u depth=%d stencil=%d",
+               index, r->viewMask, r->colorAttachmentCount,
+               (int) r->depthAttachmentFormat, (int) r->stencilAttachmentFormat);
+      }
+   }
+
+   for (uint32_t j = 0; j < ci->stageCount; j++) {
+      const VkPipelineShaderStageCreateInfo *s = &ci->pStages[j];
+      WLOGM("pipeline[%u] stage[%u] stage=0x%x module=%p entry=%s",
+            index, j, (unsigned) s->stage, (void *) s->module,
+            s->pName ? s->pName : "(null)");
+   }
+
+   if (ci->pInputAssemblyState)
+      WLOGM("pipeline[%u] inputAssembly topology=%d primitiveRestart=%d",
+            index, (int) ci->pInputAssemblyState->topology,
+            ci->pInputAssemblyState->primitiveRestartEnable);
+
+   if (ci->pRasterizationState) {
+      const VkPipelineRasterizationStateCreateInfo *rs = ci->pRasterizationState;
+      WLOGM("pipeline[%u] raster polygonMode=%d cullMode=0x%x frontFace=%d depthClamp=%d discard=%d lineWidth=%.3f",
+            index, (int) rs->polygonMode, (unsigned) rs->cullMode, (int) rs->frontFace,
+            rs->depthClampEnable, rs->rasterizerDiscardEnable, (double) rs->lineWidth);
+   }
+
+   if (ci->pMultisampleState)
+      WLOGM("pipeline[%u] multisample samples=0x%x sampleShading=%d minSampleShading=%.3f",
+            index, (unsigned) ci->pMultisampleState->rasterizationSamples,
+            ci->pMultisampleState->sampleShadingEnable,
+            (double) ci->pMultisampleState->minSampleShading);
+
+   if (ci->pDepthStencilState) {
+      const VkPipelineDepthStencilStateCreateInfo *ds = ci->pDepthStencilState;
+      WLOGM("pipeline[%u] depthStencil depthTest=%d depthWrite=%d depthCompare=%d boundsTest=%d min=%.3f max=%.3f",
+            index, ds->depthTestEnable, ds->depthWriteEnable, (int) ds->depthCompareOp,
+            ds->depthBoundsTestEnable, (double) ds->minDepthBounds, (double) ds->maxDepthBounds);
+   }
+
+   if (ci->pColorBlendState) {
+      const VkPipelineColorBlendStateCreateInfo *cb = ci->pColorBlendState;
+      WLOGM("pipeline[%u] colorBlend logicOp=%d logicOpEnable=%d attachmentCount=%u",
+            index, (int) cb->logicOp, cb->logicOpEnable, cb->attachmentCount);
+      for (uint32_t j = 0; j < cb->attachmentCount; j++) {
+         const VkPipelineColorBlendAttachmentState *a = &cb->pAttachments[j];
+         WLOGM("pipeline[%u] blend[%u] enable=%d srcColor=%d dstColor=%d colorOp=%d srcAlpha=%d dstAlpha=%d alphaOp=%d mask=0x%x",
+               index, j, a->blendEnable, (int) a->srcColorBlendFactor, (int) a->dstColorBlendFactor,
+               (int) a->colorBlendOp, (int) a->srcAlphaBlendFactor, (int) a->dstAlphaBlendFactor,
+               (int) a->alphaBlendOp, (unsigned) a->colorWriteMask);
+      }
+   }
+
+   if (ci->pDynamicState) {
+      WLOGM("pipeline[%u] dynamicState count=%u", index, ci->pDynamicState->dynamicStateCount);
+      for (uint32_t j = 0; j < ci->pDynamicState->dynamicStateCount; j++)
+         WLOGM("pipeline[%u] dynamic[%u]=%d", index, j,
+               (int) ci->pDynamicState->pDynamicStates[j]);
+   }
+}
+
 /* VK_KHR_maintenance5 lets an application chain VkShaderModuleCreateInfo into
  * VkPipelineShaderStageCreateInfo::pNext instead of creating a separate shader
  * module. DXVM advertises maintenance5 for DXVK 3.x, but the Mali blob does not
@@ -2590,8 +2674,11 @@ DXVM_CreateGraphicsPipelines(
       }
    }
 
-   if (result == VK_SUCCESS)
+   if (result == VK_SUCCESS) {
+      for (uint32_t i = 0; i < createInfoCount; i++)
+         dxvm_log_graphics_pipeline_state(i, &create_infos[i]);
       result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+   }
 
    for (uint32_t i = 0; i < chained_module_count; i++)
       CHECKV(DestroyShaderModule(device, chained_modules[i], NULL));
