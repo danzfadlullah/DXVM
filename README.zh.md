@@ -23,10 +23,11 @@ DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真�
 
 **v0.4.45** 是当前版本（DXVK 2.x/3.x 支持线）。
 
-- **DXVK 3.1.1 可在 Mali 上运行。** D3D11 和 D3D9 游戏能够启动、渲染和呈现。已用 BCnBench x64（DX11 和 DX9）以及 Need for Speed Most Wanted Black Edition（D3D9）验证。
+- **DXVK 3.1.1 可在 Mali 上运行。** D3D11 和 D3D9 游戏能够启动、渲染和呈现。已用 [BCnBench](https://github.com/danzfadlullah/BCnBench) x64（DX11 和 DX9）以及 Need for Speed Most Wanted Black Edition（D3D9）验证。
 - **BCn 支持通过 `vkGetPhysicalDeviceFormatProperties2` 上报**，这是 DXVK 2.x/3.x 查询块压缩支持的地方。
 - **保留 sRGB BCn 视图。** D3D9 通过 UNORM 资源上的 sampler state 启用 sRGB。ASTC 重写现在同时保留 UNORM 和 sRGB 视图格式，并转换请求的视图，从而恢复 sRGB 解码。
 - **维护5 布局查询已模拟。** Mali blob 缺少 DXVK 3.x 对 DIRECT 映射纹理无条件调用的 `vkGetDeviceImageSubresourceLayoutKHR`；wrapper 现在通过临时图像回答该查询。这修复了 Naruto Storm 3 (DX11) 的崩溃。发布包同时经过 strip 并以 `-Os` 构建（约 4.9 MB）。
+- **想亲自验证？** 获取 [BCnBench](https://github.com/danzfadlullah/BCnBench)，即上面用于 DX9/DX11 检查的 BCn 纹理基准测试。
 - **默认关闭 `VK_KHR_present_wait`**，因为 Mali blob 在 `vkWaitForPresentKHR` 中会 fault。设置 `NO_PRESENT_WAIT=0` 可重新启用。
 - **`vkCmdPipelineBarrier2` 模板面修复**，以及 DXVK 2.x/3.x 所需的更完整的 maintenance5/6 转发。
 - **BCn 上传读取走应用自身映射**，staging 缓冲区仅在队列排空后销毁。这消除了 DXVK 3.1.1 中间歇性的纹理损坏与闪烁。
@@ -62,7 +63,7 @@ usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 | 3.1.1 | 已验证 | 已验证 | 需要 vkd3d-proton |
 | 1.10.3 | 已验证 | 已验证 | 不支持 |
 
-DXVK 3.1.1 已用 BCnBench x64 和 NFS Most Wanted 验证。DXVK 1.10.3 保持在其已验证的路径上。
+DXVK 3.1.1 已用 [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 和 NFS Most Wanted 验证。DXVK 1.10.3 保持在其已验证的路径上。
 
 ## 覆盖范围
 

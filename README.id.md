@@ -23,10 +23,11 @@ DXVM bukan Vulkan layer. Loader melihatnya sebagai ICD, dan DXVM meneruskan kerj
 
 `v0.4.45` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
 
-- **DXVK 3.1.1 jalan di Mali.** Game D3D11 dan D3D9 terbuka, render, dan present. Tervalidasi dengan BCnBench x64 (DX11 dan DX9) dan Need for Speed Most Wanted Black Edition (D3D9).
+- **DXVK 3.1.1 jalan di Mali.** Game D3D11 dan D3D9 terbuka, render, dan present. Tervalidasi dengan [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 dan DX9) dan Need for Speed Most Wanted Black Edition (D3D9).
 - **Dukungan BCn dilaporkan lewat `vkGetPhysicalDeviceFormatProperties2`**, tempat DXVK 2.x/3.x menanyakan dukungan block-compressed.
 - **View sRGB BCn dipertahankan.** D3D9 mengaktifkan sRGB lewat sampler state pada resource UNORM. Rewrite ASTC kini menyimpan format view UNORM dan sRGB sekaligus menerjemahkan view yang diminta, sehingga decode sRGB kembali benar.
 - **Query layout maintenance5 diemulasi.** Blob Mali tidak memiliki `vkGetDeviceImageSubresourceLayoutKHR`, yang dipanggil DXVK 3.x tanpa cek NULL untuk tekstur DIRECT-map; wrapper kini menjawabnya dari image temporer. Ini memperbaiki crash di Naruto Storm 3 (DX11). Paket rilis juga di-strip dan dibangun dengan `-Os` (~4,9 MB).
+- **Mau validasi sendiri?** Ambil [BCnBench](https://github.com/danzfadlullah/BCnBench), benchmark tekstur BCn yang dipakai untuk pemeriksaan DX9/DX11 di atas.
 - **`VK_KHR_present_wait` dimatikan secara default** karena blob Mali fault di `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` untuk mengaktifkan kembali.
 - **Perbaikan aspek stencil `vkCmdPipelineBarrier2`**, plus penerusan maintenance5/6 yang lebih luas untuk DXVK 2.x/3.x.
 - **Pembacaan upload BCn melewati mapping aplikasi itu sendiri**, dan buffer staging hanya dihancurkan setelah antrian GPU selesai. Itu menghilangkan kerusakan tekstur sesekali pada DXVK 3.1.1.
@@ -62,7 +63,7 @@ usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 | 3.1.1 | tervalidasi | tervalidasi | butuh vkd3d-proton |
 | 1.10.3 | tervalidasi | tervalidasi | tidak didukung |
 
-DXVK 3.1.1 tervalidasi dengan BCnBench x64 dan NFS Most Wanted. DXVK 1.10.3 tetap di jalur yang sudah tervalidasi.
+DXVK 3.1.1 tervalidasi dengan [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 dan NFS Most Wanted. DXVK 1.10.3 tetap di jalur yang sudah tervalidasi.
 
 ## Yang ditangani
 

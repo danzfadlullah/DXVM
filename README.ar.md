@@ -23,10 +23,11 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 
 `v0.4.45` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
 
-- **DXVK 3.1.1 يعمل على Mali.** ألعاب D3D11 وD3D9 تبدأ وتعرض وتُقدَّم. تم التحقق بواسطة BCnBench x64 (DX11 وDX9) وNeed for Speed Most Wanted Black Edition (D3D9).
+- **DXVK 3.1.1 يعمل على Mali.** ألعاب D3D11 وD3D9 تبدأ وتعرض وتُقدَّم. تم التحقق بواسطة [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 وDX9) وNeed for Speed Most Wanted Black Edition (D3D9).
 - **دعم BCn يُبلَّغ عبر `vkGetPhysicalDeviceFormatProperties2`**، وهو المكان الذي يسأل فيه DXVK 2.x/3.x عن دعم الضغط بالكتل.
 - **يتم الحفاظ على views sRGB لـ BCn.** يفعّل D3D9 وضع sRGB عبر sampler state على resource من نوع UNORM. أصبحت إعادة كتابة ASTC تحتفظ بصيغتي view من نوع UNORM وsRGB وتترجم الـ view المطلوب، فتعود عملية فك ترميز sRGB صحيحة.
 - **يتم محاكاة استعلامات تخطيط maintenance5.** يفتقر Mali blob إلى `vkGetDeviceImageSubresourceLayoutKHR` الذي يستدعيه DXVK 3.x دون فحص NULL لخرائط DIRECT؛ أصبح الـ wrapper يجيب الآن من صورة مؤقتة. أصلح هذا تعطل لعبة Naruto Storm 3 (DX11). كما يتم تجريد حزمة الإصدار وبناؤها بـ `-Os` (نحو 4.9 MB).
+- **هل تريد التحقق بنفسك؟** احصل على [BCnBench](https://github.com/danzfadlullah/BCnBench)، وهو اختبار قياس نسيج BCn المستخدم لفحوص DX9/DX11 أعلاه.
 - **`VK_KHR_present_wait` معطّل افتراضيًا** لأن blob الخاص بـ Mali يفشل في `vkWaitForPresentKHR`. اضبط `NO_PRESENT_WAIT=0` لإعادة تفعيله.
 - **إصلاح جانب stencil في `vkCmdPipelineBarrier2`**، مع تمرير أوسع لـ maintenance5/6 الذي يحتاجه DXVK 2.x/3.x.
 - **تتم قراءة تحميلات BCn عبر خريطة التطبيق نفسه**، ولا تُدمَّر مخازن staging إلا بعد تصريف قائمة الانتظار. أزال ذلك تلف النسيج المتقطع تحت DXVK 3.1.1.
@@ -62,7 +63,7 @@ usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 | 3.1.1 | تم التحقق | تم التحقق | يحتاج vkd3d-proton |
 | 1.10.3 | تم التحقق | تم التحقق | غير مدعوم |
 
-تم التحقق من DXVK 3.1.1 بواسطة BCnBench x64 وNFS Most Wanted. يبقى DXVK 1.10.3 على مساره الذي تم التحقق منه.
+تم التحقق من DXVK 3.1.1 بواسطة [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 وNFS Most Wanted. يبقى DXVK 1.10.3 على مساره الذي تم التحقق منه.
 
 ## ما يغطيه
 

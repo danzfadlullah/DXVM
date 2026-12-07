@@ -23,10 +23,11 @@ DXVM не является Vulkan layer. Loader видит его как ICD, а
 
 **v0.4.45**: текущий релиз (линия поддержки DXVK 2.x/3.x).
 
-- **DXVK 3.1.1 работает на Mali.** Игры D3D11 и D3D9 запускаются, рисуются и выводятся на экран. Проверено с BCnBench x64 (DX11 и DX9) и Need for Speed Most Wanted Black Edition (D3D9).
+- **DXVK 3.1.1 работает на Mali.** Игры D3D11 и D3D9 запускаются, рисуются и выводятся на экран. Проверено с [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 и DX9) и Need for Speed Most Wanted Black Edition (D3D9).
 - **Поддержка BCn сообщается через `vkGetPhysicalDeviceFormatProperties2`**, где DXVK 2.x/3.x спрашивает поддержку блочно-сжатых форматов.
 - **sRGB-views для BCn сохраняются.** D3D9 включает sRGB через sampler state на ресурсе UNORM. Перезапись ASTC теперь хранит форматы view UNORM и sRGB и переводит запрошенный view, поэтому декодирование sRGB снова работает.
 - **Запросы раскладки maintenance5 эмулируются.** В блобе Mali отсутствует `vkGetDeviceImageSubresourceLayoutKHR`, который DXVK 3.x вызывает без проверки на NULL для DIRECT-текстур; теперь wrapper отвечает на него через временное изображение. Это исправило крэш в Naruto Storm 3 (DX11). Релизный пакет также проходит strip и собирается с `-Os` (около 4.9 MB).
+- **Хотите проверить сами?** Возьмите [BCnBench](https://github.com/danzfadlullah/BCnBench) — бенчмарк BCn-текстур, использованный для проверок DX9/DX11 выше.
 - **`VK_KHR_present_wait` отключён по умолчанию**, потому что blob Mali падает в `vkWaitForPresentKHR`. Задайте `NO_PRESENT_WAIT=0`, чтобы включить его снова.
 - **Исправление аспекта stencil в `vkCmdPipelineBarrier2`**, а также более широкое перенаправление maintenance5/6, нужное DXVK 2.x/3.x.
 - **Чтение загрузок BCn идёт через собственную карту приложения**, а staging-буферы уничтожаются только после опустошения очереди. Это убрало периодическое повреждение текстур под DXVK 3.1.1.
@@ -62,7 +63,7 @@ usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 | 3.1.1 | проверено | проверено | нужен vkd3d-proton |
 | 1.10.3 | проверено | проверено | не поддерживается |
 
-DXVK 3.1.1 проверен с BCnBench x64 и NFS Most Wanted. DXVK 1.10.3 остаётся на своём проверенном пути.
+DXVK 3.1.1 проверен с [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 и NFS Most Wanted. DXVK 1.10.3 остаётся на своём проверенном пути.
 
 ## Что покрывается
 

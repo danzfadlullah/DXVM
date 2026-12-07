@@ -23,10 +23,11 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 
 **v0.4.45** is the current release (DXVK 2.x/3.x support line).
 
-- **DXVK 3.1.1 runs on Mali.** D3D11 and D3D9 titles start, render, and present. Validated with BCnBench x64 (DX11 and DX9) and Need for Speed Most Wanted Black Edition (D3D9).
+- **DXVK 3.1.1 runs on Mali.** D3D11 and D3D9 titles start, render, and present. Validated with [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 and DX9) and Need for Speed Most Wanted Black Edition (D3D9).
 - **BCn capability is reported through `vkGetPhysicalDeviceFormatProperties2`**, which is where DXVK 2.x/3.x queries block-compressed support.
 - **sRGB BCn views are preserved.** D3D9 enables sRGB with a sampler state on a UNORM resource. The ASTC rewrite now keeps the UNORM and sRGB view formats and translates the requested view, restoring the sRGB decode.
 - **Maintenance5 layout queries are emulated.** The Mali blob lacks `vkGetDeviceImageSubresourceLayoutKHR`, which DXVK 3.x calls unchecked for DIRECT-map textures; the wrapper now answers it from a temporary image. This fixed a crash in Naruto Storm 3 (DX11). The release package is also stripped and built with `-Os` (~4.9 MB).
+- **Want to validate it yourself?** Grab [BCnBench](https://github.com/danzfadlullah/BCnBench), the BCn texture benchmark used for the DX9/DX11 checks above.
 - **`VK_KHR_present_wait` is off by default** because the Mali blob faults in `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` to re-enable it.
 - **`vkCmdPipelineBarrier2` stencil-aspect fixup**, plus wider maintenance5/6 forwarding needed by DXVK 2.x/3.x.
 - **BCn upload reads go through the app's own mapping**, and staging buffers are destroyed only after the queue drains. That removed intermittent texture corruption and flicker under DXVK 3.1.1.
@@ -62,7 +63,7 @@ usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 | 3.1.1 | validated | validated | needs vkd3d-proton |
 | 1.10.3 | validated | validated | not supported |
 
-DXVK 3.1.1 is validated with BCnBench x64 and NFS Most Wanted. DXVK 1.10.3 stays on its validated path.
+DXVK 3.1.1 is validated with [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 and NFS Most Wanted. DXVK 1.10.3 stays on its validated path.
 
 ## What it covers
 
