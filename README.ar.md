@@ -13,35 +13,29 @@
 
 ## ما هو
 
-يقع DXVM بين DXVK وبرنامج تشغيل Mali الحقيقي. يغطي ميزات Vulkan التي لا يوفرها Mali، مثل القوام المضغوط بالكتل (block-compressed textures)، وclip وcull distance، وdual-source blend، وmulti-viewport، ثم يمرر الباقي إلى برنامج التشغيل. يعرض عبر WSI من Mesa (X11/AHardwareBuffer)، لذا تعمل D3D8 حتى D3D11 بالسرعة الأصلية دون fallback برمجي.
+يقع DXVM بين DXVK وبرنامج تشغيل Mali الحقيقي. يغطي ميزات Vulkan التي لا يوفرها Mali، مثل القوام المضغوط بالكتل (block-compressed textures)، وclip وcull distance، وdual-source blend، وmulti-viewport، ثم يمرر الباقي إلى برنامج التشغيل. يعرض عبر Mesa X11 WSI (برمجي افتراضيًا؛ وAHardwareBuffer الأصلي اختياري عبر `DXVM_WSI_AHB=1`).
 
 DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM العمل إلى برنامج التشغيل الحقيقي.
 
-```mermaid
-flowchart LR
-    Game["لعبة Windows<br/>D3D8 / 9 / 10 / 11"] --> DXVK["DXVK 3.x"]
-    DXVK -->|استدعاءات Vulkan| DXVM["DXVM ICD"]
-    DXVM -->|تغطية الثغرات وتمرير الباقي| Mali["برنامج تشغيل Mali<br/>libvulkan.mali.so"]
-    DXVM --> WSI["Mesa WSI<br/>X11 / AHardwareBuffer"]
-    WSI --> Surface["سطح Bannerlator / Winlator"]
-```
+![موضع DXVM بين اللعبة وبرنامج Mali](docs/how-it-works.svg)
 
 ## الحالة
 
-`v0.4.14` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
+`v0.4.31` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
 
 - **DXVK 3.1.1 يعمل على Mali.** ألعاب D3D11 وD3D9 تبدأ وتعرض وتُقدَّم. تم التحقق بواسطة BCnBench x64 (DX11 وDX9) وNeed for Speed Most Wanted Black Edition (D3D9).
 - **دعم BCn يُبلَّغ عبر `vkGetPhysicalDeviceFormatProperties2`**، وهو المكان الذي يسأل فيه DXVK 2.x/3.x عن دعم الضغط بالكتل.
 - **يتم الحفاظ على views sRGB لـ BCn.** يفعّل D3D9 وضع sRGB عبر sampler state على resource من نوع UNORM. أصبحت إعادة كتابة ASTC تحتفظ بصيغتي view من نوع UNORM وsRGB وتترجم الـ view المطلوب، فتعود عملية فك ترميز sRGB صحيحة.
 - **`VK_KHR_present_wait` معطّل افتراضيًا** لأن blob الخاص بـ Mali يفشل في `vkWaitForPresentKHR`. اضبط `NO_PRESENT_WAIT=0` لإعادة تفعيله.
 - **إصلاح جانب stencil في `vkCmdPipelineBarrier2`**، مع تمرير أوسع لـ maintenance5/6 الذي يحتاجه DXVK 2.x/3.x.
+- **تتم قراءة تحميلات BCn عبر خريطة التطبيق نفسه**، ولا تُدمَّر مخازن staging إلا بعد تصريف قائمة الانتظار. أزال ذلك تلف النسيج المتقطع تحت DXVK 3.1.1.
 - مسار DXVK 1.10.3 الذي تم التحقق منه ما زال يعمل.
 
 الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2)`.
 
 ## البدء السريع
 
-1. نزّل `dxvm-v0.4.14.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. نزّل `dxvm-v0.4.31.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. استورده عبر Wrapper Manager داخل التطبيق، أو فك ضغط `usr/` إلى جذر imagefs للحاوية.
 3. اختر **DXVM** كـ Vulkan wrapper للحاوية أو اللعبة.
 
@@ -84,7 +78,7 @@ usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 | `VK_KHR_load_store_op_none` | تُترجم `NONE` إلى `DONT_CARE` |
 | `VK_KHR_maintenance5/6` | تُمرَّر إلى المكافئات الأساسية |
 | `VK_KHR_present_wait` | معطّل افتراضيًا؛ blob الخاص بـ Mali يفشل في `vkWaitForPresentKHR` |
-| AHB swapchain | XSync fence، ومعرّفات fence بمساحة أسماء لكل PID، دون fd إضافي من SCM_RIGHTS |
+| العرض | Mesa WSI البرمجي افتراضيًا؛ AHB WSI الأصلي اختياري عبر `DXVM_WSI_AHB=1` (قد يتجمد NFS MW تحت DXVK 3.1.1) |
 | Depth clip | يُحاكى لـ DXVK 3.x فقط؛ ويُخفى عن DXVK 1.10.3 ليطابق wrapper الأصلي |
 
 لا تُخفِ أبدًا ميزات clip/cull عن DXVK 1.10.3: فهو يرفض FL 11_0 و10_1 و10_0 عندما تكون false. الحل هو التخفيض، لا إزالة الميزة.
@@ -94,11 +88,11 @@ usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 <details>
 <summary>متغيرات البيئة</summary>
 
-WSI الأصلي AHardwareBuffer مفعّل افتراضيًا؛ لا حاجة إلى `DXVM_WSI_AHB`.
+WSI البرمجي من Mesa مفعّل افتراضيًا؛ لا حاجة إلى `DXVM_WSI_AHB`. عيّن `DXVM_WSI_AHB=1` فقط لمسار عرض AHB الأصلي.
 
 | المتغير | المعنى |
 |---|---|
-| `DXVM_WSI_AHB` | `1` (افتراضي) يفرض AHB WSI الأصلي؛ `0` يستخدم WSI برمجي من Mesa |
+| `DXVM_WSI_AHB` | `1` يفرض AHB WSI الأصلي (اختياري)؛ `0` (افتراضي) يستخدم WSI برمجي من Mesa |
 | `DXVM_BCN_LEGACY` | `1` يستخدم مسار BCn compute shader القديم بدل تحويل ASTC |
 | `DXVM_BCN_ASTC_DIAG` | `1` يطبع علامات تحويل `[BCN-ASTC]` |
 | `DXVM_BCN_ARTIFACTS` | `1` يُخرج artifact التحويل |
@@ -146,7 +140,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.4.14.tzst
+  --out dxvm-v0.4.31.tzst
 ```
 
 توجد اختبارات smoke على المضيف واختبارات entrypoint وdispatch وcontract في `tests/dxvm/` و`scripts/verify_dxvm.sh`.
@@ -156,15 +150,16 @@ python3 ../DXVM/scripts/package_dxvm.py \
 ## القيود المعروفة
 
 - ما زال التحقق من BC4 وBC5 (ATI1/ATI2) على D3D9 يُبلغ عن اختلاف. تحويل BCn إلى ASTC نفسه تم التحقق من صحته؛ والفرق في مسار sampling وإعادة القراءة على D3D9.
+- قد يتجمد عرض AHB الأصلي (`DXVM_WSI_AHB=1`) في Need for Speed Most Wanted تحت DXVK 3.1.1. اترك WSI البرمجي الافتراضي لتلك اللعبة.
 - D3D12 يحتاج vkd3d-proton، لا DXVK.
 
 ## الفروع والإصدارات
 
-- `main`: v0.4.14، خط مصدر DXVK 2.x/3.x.
+- `main`: v0.4.31، خط مصدر DXVK 2.x/3.x.
 - `mesa`: شجرة Mesa كاملة مع patches DXVM؛ تُستخدم لبناء wrapper.
 - `0.2.x`: خط v0.2.30 السابق.
 - `v0.1-line`: خط v0.1 التاريخي.
-- وسم الإصدار `dxvm-v0.4.14` هو الإصدار الحالي.
+- وسم الإصدار `dxvm-v0.4.31` هو الإصدار الحالي.
 
 ## الشكر والترخيص
 

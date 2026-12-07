@@ -13,35 +13,29 @@
 
 ## 这是什么
 
-DXVM 位于 DXVK 和真正的 Mali 驱动之间。它补齐 Mali 未开放的 Vulkan 功能，例如块压缩纹理、clip 与 cull distance、dual-source blend 和 multi-viewport，然后将其余工作转发给驱动。它通过 Mesa 的 X11/AHardwareBuffer WSI 呈现，因此 D3D8 到 D3D11 以原生速度运行，无需软件回退。
+DXVM 位于 DXVK 和真正的 Mali 驱动之间。它补齐 Mali 未开放的 Vulkan 功能，例如块压缩纹理、clip 与 cull distance、dual-source blend 和 multi-viewport，然后将其余工作转发给驱动。它通过 Mesa X11 WSI 呈现画面（默认软件路径；原生 AHardwareBuffer WSI 可通过 `DXVM_WSI_AHB=1` 选择启用）。
 
 DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真正的驱动。
 
-```mermaid
-flowchart LR
-    Game["Windows 游戏<br/>D3D8 / 9 / 10 / 11"] --> DXVK["DXVK 3.x"]
-    DXVK -->|Vulkan 调用| DXVM["DXVM ICD"]
-    DXVM -->|补齐缺口，转发其余| Mali["Mali 驱动<br/>libvulkan.mali.so"]
-    DXVM --> WSI["Mesa WSI<br/>X11 / AHardwareBuffer"]
-    WSI --> Surface["Bannerlator / Winlator 表面"]
-```
+![DXVM 在游戏与 Mali 驱动之间的位置](docs/how-it-works.svg)
 
 ## 状态
 
-**v0.4.14** 是当前版本（DXVK 2.x/3.x 支持线）。
+**v0.4.31** 是当前版本（DXVK 2.x/3.x 支持线）。
 
 - **DXVK 3.1.1 可在 Mali 上运行。** D3D11 和 D3D9 游戏能够启动、渲染和呈现。已用 BCnBench x64（DX11 和 DX9）以及 Need for Speed Most Wanted Black Edition（D3D9）验证。
 - **BCn 支持通过 `vkGetPhysicalDeviceFormatProperties2` 上报**，这是 DXVK 2.x/3.x 查询块压缩支持的地方。
 - **保留 sRGB BCn 视图。** D3D9 通过 UNORM 资源上的 sampler state 启用 sRGB。ASTC 重写现在同时保留 UNORM 和 sRGB 视图格式，并转换请求的视图，从而恢复 sRGB 解码。
 - **默认关闭 `VK_KHR_present_wait`**，因为 Mali blob 在 `vkWaitForPresentKHR` 中会 fault。设置 `NO_PRESENT_WAIT=0` 可重新启用。
 - **`vkCmdPipelineBarrier2` 模板面修复**，以及 DXVK 2.x/3.x 所需的更完整的 maintenance5/6 转发。
+- **BCn 上传读取走应用自身映射**，staging 缓冲区仅在队列排空后销毁。这消除了 DXVK 3.1.1 中间歇性的纹理损坏与闪烁。
 - 已验证的 DXVK 1.10.3 路径仍然可用。
 
 已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2)`。
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.4.14.tzst`。
+1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.4.31.tzst`。
 2. 通过应用内的 Wrapper Manager 导入，或将 `usr/` 解压到容器的 imagefs 根目录。
 3. 为容器或游戏选择 **DXVM** 作为 Vulkan wrapper。
 
@@ -84,7 +78,7 @@ DXVK 3.1.1 已用 BCnBench x64 和 NFS Most Wanted 验证。DXVK 1.10.3 保持�
 | `VK_KHR_load_store_op_none` | `NONE` 转换为 `DONT_CARE` |
 | `VK_KHR_maintenance5/6` | 转发到核心等价项 |
 | `VK_KHR_present_wait` | 默认关闭；Mali blob 在 `vkWaitForPresentKHR` 中 fault |
-| AHB swapchain | XSync fence，按 PID 命名空间的 fence ID，无额外 SCM_RIGHTS fd |
+| 呈现 | 默认 Mesa 软件 WSI；原生 AHB WSI 通过 `DXVM_WSI_AHB=1` 选择启用（可能在 DXVK 3.1.1 下冻结 NFS MW）|
 | Depth clip | 仅对 DXVK 3.x 模拟；对 DXVK 1.10.3 隐藏，以匹配原始 wrapper |
 
 绝不要向 DXVK 1.10.3 隐藏 clip/cull 功能：当它们为 false 时，DXVK 1.10.3 会拒绝 FL 11_0、10_1 和 10_0。解决办法是降级，而不是移除功能。
@@ -94,11 +88,11 @@ DXVK 3.1.1 已用 BCnBench x64 和 NFS Most Wanted 验证。DXVK 1.10.3 保持�
 <details>
 <summary>环境变量</summary>
 
-原生 AHardwareBuffer WSI 默认开启；无需 `DXVM_WSI_AHB`。
+Mesa 软件 WSI 默认开启；无需 `DXVM_WSI_AHB`。仅在需要原生 AHB 呈现路径时设置 `DXVM_WSI_AHB=1`。
 
 | 变量 | 含义 |
 |---|---|
-| `DXVM_WSI_AHB` | `1`（默认）强制原生 AHB WSI；`0` 使用 Mesa 软件 WSI |
+| `DXVM_WSI_AHB` | `1` 强制原生 AHB WSI（可选启用）；`0`（默认）使用 Mesa 软件 WSI |
 | `DXVM_BCN_LEGACY` | `1` 使用旧的 BCn compute shader 路径，而非 ASTC 转码 |
 | `DXVM_BCN_ASTC_DIAG` | `1` 打印 `[BCN-ASTC]` 转码标记 |
 | `DXVM_BCN_ARTIFACTS` | `1` 导出转码 artifact |
@@ -146,7 +140,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.4.14.tzst
+  --out dxvm-v0.4.31.tzst
 ```
 
 主机 smoke 构建以及 entrypoint、dispatch、contract 测试位于 `tests/dxvm/` 和 `scripts/verify_dxvm.sh`。
@@ -156,15 +150,16 @@ python3 ../DXVM/scripts/package_dxvm.py \
 ## 已知限制
 
 - D3D9 上 BC4 和 BC5（ATI1/ATI2）的验证仍会报告不一致。BCn 到 ASTC 的转码本身已验证正确；差异在 D3D9 的采样和回读路径。
+- 原生 AHB 呈现（`DXVM_WSI_AHB=1`）可能在 DXVK 3.1.1 下冻结 Need for Speed Most Wanted。该游戏请使用默认软件 WSI。
 - D3D12 需要 vkd3d-proton，而非 DXVK。
 
 ## 分支和发布
 
-- `main`：v0.4.14，DXVK 2.x/3.x 源码线。
+- `main`：v0.4.31，DXVK 2.x/3.x 源码线。
 - `mesa`：应用了 DXVM 补丁的完整 Mesa 树；用于构建 wrapper。
 - `0.2.x`：之前的 v0.2.30 线。
 - `v0.1-line`：历史 v0.1 线。
-- 发布标签 `dxvm-v0.4.14` 是当前版本。
+- 发布标签 `dxvm-v0.4.31` 是当前版本。
 
 ## 致谢和许可
 

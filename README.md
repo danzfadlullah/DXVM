@@ -13,35 +13,29 @@
 
 ## What it is
 
-DXVM sits between DXVK and the real Mali driver. It covers the Vulkan features Mali does not expose, such as block-compressed textures, clip and cull distance, dual-source blend, and multi-viewport, then forwards the rest to the driver. It presents through Mesa's X11/AHardwareBuffer WSI, so D3D8 to D3D11 render at native speed without a software fallback.
+DXVM sits between DXVK and the real Mali driver. It covers the Vulkan features Mali does not expose, such as block-compressed textures, clip and cull distance, dual-source blend, and multi-viewport, then forwards the rest to the driver. It presents through Mesa's X11 WSI (software by default; native AHardwareBuffer WSI is opt-in with `DXVM_WSI_AHB=1`).
 
 DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards work to the real driver.
 
-```mermaid
-flowchart LR
-    Game["Windows game<br/>D3D8 / 9 / 10 / 11"] --> DXVK["DXVK 3.x"]
-    DXVK -->|Vulkan calls| DXVM["DXVM ICD"]
-    DXVM -->|emulate gaps, forward the rest| Mali["Mali driver<br/>libvulkan.mali.so"]
-    DXVM --> WSI["Mesa WSI<br/>X11 / AHardwareBuffer"]
-    WSI --> Surface["Bannerlator / Winlator surface"]
-```
+![How DXVM fits between a game and the Mali driver](docs/how-it-works.svg)
 
 ## Status
 
-**v0.4.14** is the current release (DXVK 2.x/3.x support line).
+**v0.4.31** is the current release (DXVK 2.x/3.x support line).
 
 - **DXVK 3.1.1 runs on Mali.** D3D11 and D3D9 titles start, render, and present. Validated with BCnBench x64 (DX11 and DX9) and Need for Speed Most Wanted Black Edition (D3D9).
 - **BCn capability is reported through `vkGetPhysicalDeviceFormatProperties2`**, which is where DXVK 2.x/3.x queries block-compressed support.
 - **sRGB BCn views are preserved.** D3D9 enables sRGB with a sampler state on a UNORM resource. The ASTC rewrite now keeps the UNORM and sRGB view formats and translates the requested view, restoring the sRGB decode.
 - **`VK_KHR_present_wait` is off by default** because the Mali blob faults in `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` to re-enable it.
 - **`vkCmdPipelineBarrier2` stencil-aspect fixup**, plus wider maintenance5/6 forwarding needed by DXVK 2.x/3.x.
+- **BCn upload reads go through the app's own mapping**, and staging buffers are destroyed only after the queue drains. That removed intermittent texture corruption and flicker under DXVK 3.1.1.
 - The validated DXVK 1.10.3 path still works.
 
 Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2)`.
 
 ## Quick start
 
-1. Download `dxvm-v0.4.14.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Download `dxvm-v0.4.31.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the container imagefs root.
 3. Select **DXVM** as the Vulkan wrapper for the container or game.
 
@@ -84,7 +78,7 @@ DXVK 3.1.1 is validated with BCnBench x64 and NFS Most Wanted. DXVK 1.10.3 stays
 | `VK_KHR_load_store_op_none` | `NONE` translated to `DONT_CARE` |
 | `VK_KHR_maintenance5/6` | Forwarded to core equivalents |
 | `VK_KHR_present_wait` | Disabled by default; the Mali blob faults in `vkWaitForPresentKHR` |
-| AHB swapchain | XSync fences, PID-namespaced fence IDs, no extra SCM_RIGHTS fd |
+| Presentation | Mesa software WSI by default; native AHB WSI opt-in with `DXVM_WSI_AHB=1` (can freeze NFS MW on DXVK 3.1.1) |
 | Depth clip | Emulated for DXVK 3.x only; hidden from DXVK 1.10.3 to match the original wrapper |
 
 Never hide clip/cull features from DXVK 1.10.3: it rejects FL 11_0, 10_1, and 10_0 when they are false. Lowering, not removal, is the fix for Mali.
@@ -94,11 +88,11 @@ See the [gap matrix](docs/gap-matrix.md) and the [device probe](docs/device-prob
 <details>
 <summary>Environment variables</summary>
 
-Native AHardwareBuffer WSI is on by default; no `DXVM_WSI_AHB` entry is required.
+Mesa software WSI is on by default; no `DXVM_WSI_AHB` entry is required. Set `DXVM_WSI_AHB=1` only for the native AHB present path.
 
 | Variable | Meaning |
 |---|---|
-| `DXVM_WSI_AHB` | `1` (default) forces native AHB WSI; `0` uses Mesa software WSI |
+| `DXVM_WSI_AHB` | `1` forces native AHB WSI (opt-in); `0` (default) uses Mesa software WSI |
 | `DXVM_BCN_LEGACY` | `1` uses the legacy compute-shader BCn path instead of the ASTC transcode |
 | `DXVM_BCN_ASTC_DIAG` | `1` prints `[BCN-ASTC]` transcode markers |
 | `DXVM_BCN_ARTIFACTS` | `1` dumps transcode artifacts |
@@ -146,7 +140,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.4.14.tzst
+  --out dxvm-v0.4.31.tzst
 ```
 
 Host smoke builds and the entrypoint, dispatch, and contract tests live in `tests/dxvm/` and `scripts/verify_dxvm.sh`.
@@ -156,15 +150,16 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 ## Known limitations
 
 - BC4 and BC5 (ATI1/ATI2) verification on D3D9 still reports a mismatch. The BCn to ASTC transcode itself is verified correct; the difference is in the D3D9 sampling and readback path.
+- Native AHB present (`DXVM_WSI_AHB=1`) can freeze Need for Speed Most Wanted under DXVK 3.1.1. Leave the default software WSI for that title.
 - D3D12 needs vkd3d-proton, not DXVK.
 
 ## Branches and releases
 
-- `main`: v0.4.14, the DXVK 2.x/3.x source line.
+- `main`: v0.4.31, the DXVK 2.x/3.x source line.
 - `mesa`: full Mesa tree with the DXVM patches applied; this builds the wrapper.
 - `0.2.x`: previous v0.2.30 line.
 - `v0.1-line`: historical v0.1 line.
-- Release tag `dxvm-v0.4.14` is the current release.
+- Release tag `dxvm-v0.4.31` is the current release.
 
 ## Credits and license
 
