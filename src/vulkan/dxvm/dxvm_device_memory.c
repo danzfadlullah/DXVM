@@ -302,7 +302,7 @@ dxvm_device_memory_destroy(struct dxvm_device_memory *mem) {
    vk_free2(&mem->device->vk.alloc, mem->alloc, mem);
 }
 
-static struct dxvm_device_memory *
+struct dxvm_device_memory *
 dxvm_device_memory_from_handle(struct dxvm_device *device,
                                   VkDeviceMemory handle) {
    struct dxvm_device_memory *mem = NULL;

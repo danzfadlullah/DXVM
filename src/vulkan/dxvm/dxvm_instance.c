@@ -387,7 +387,7 @@ static VkResult dxvm_vulkan_init()
 
    /* Build provenance marker: lets device logs distinguish this patched
     * wrapper from the stock v0.3.4 package. */
-   WLOG("DXVM build tag: %s", "v0.4.14-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw+fprop2+srgbview");
+   WLOGM("DXVM build tag: %s", "v0.4.31-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw+fprop2+srgbview+logn+pdiag2+nosrgb+imgdiag+nobcn2+props+envlog+srchash+calias+swdef");
 
    if (!vulkan_library_init())
       return VK_ERROR_INCOMPATIBLE_DRIVER;
@@ -542,13 +542,17 @@ static void dxvm_register_internal_log_callback(struct dxvm_instance *instance)
     instance->internal_debug_messenger = messenger;
 }
 
-/* Decide the WSI path once per instance.  Native AHardwareBuffer WSI is the
- * default; DXVM_WSI_AHB=0 is the explicit opt-out to Mesa software WSI. */
+/* Decide the WSI path once per instance.  Mesa software WSI is the default:
+ * the native AHardwareBuffer/DRI3 present path intermittently freezes the
+ * display on the loading frame under DXVK 3.1.1 (frames keep being drawn
+ * and presented successfully, but the screen never updates; DXVM_WSI_AHB=0
+ * gave 5/5 normal sessions on device).  DXVM_WSI_AHB=1 opts back into the
+ * faster native AHB path. */
 static void
 dxvm_apply_wsi_env(struct dxvm_instance *instance)
 {
    const char *ahb = getenv("DXVM_WSI_AHB");
-   if (!ahb || strcmp(ahb, "1") == 0) {
+   if (ahb && strcmp(ahb, "1") == 0) {
       /* wsi->sw is checked before wants_ahardware_buffer, so a leftover
        * MESA_VK_WSI_DEBUG=sw would silently override the forced AHB path. */
       const char *wsi_debug = getenv("MESA_VK_WSI_DEBUG");
@@ -557,19 +561,18 @@ dxvm_apply_wsi_env(struct dxvm_instance *instance)
          unsetenv("MESA_VK_WSI_DEBUG");
       }
       instance->force_ahb = true;
-      if (!ahb) {
-         WLOG("DXVM_WSI_AHB unset: defaulting to native AHardwareBuffer WSI");
-      } else {
-         WLOG("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
-      }
+      WLOGM("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
       return;
    }
 
-   if (strcmp(ahb, "0") == 0) {
+   if (!ahb || strcmp(ahb, "0") == 0) {
       /* Manual SW selection retained from v0.1. */
       const int overwrite = 0; /* never clobber an operator's own setting */
       setenv("MESA_VK_WSI_DEBUG", "sw", overwrite);
-      WLOG("DXVM_WSI_AHB=0: using Mesa software WSI");
+      if (!ahb)
+         WLOGM("DXVM_WSI_AHB unset: defaulting to Mesa software WSI (AHB present path can freeze; DXVM_WSI_AHB=1 opts into native AHB)");
+      else
+         WLOGM("DXVM_WSI_AHB=0: using Mesa software WSI");
       return;
    }
 

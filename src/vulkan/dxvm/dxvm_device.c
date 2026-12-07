@@ -22,6 +22,16 @@
 #include "dxvm_bcn_copy.h"
 #include "dxvm_checks.h"
 
+#include <time.h>
+
+static double
+dxvm_now_ms(void)
+{
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return (double) ts.tv_sec * 1000.0 + (double) ts.tv_nsec / 1000000.0;
+}
+
 static const uint32_t s3tc_spv[] = {
 #include "s3tc.spv.h"
 };
@@ -795,6 +805,9 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
       vk_queue_finish(queue);
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
+
+   dxvm_drain_staging_graveyard(device);
+
    if (device->dispatch_handle != VK_NULL_HANDLE) {
       device->dispatch_table.DestroyDevice(device->
          dispatch_handle, pAllocator);
@@ -1746,6 +1759,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
 
    // --- ASTC Transcode Path (BCn -> ASTC) ---
    if (wimg->is_bcn_astc) {
+      const double dxvm_astc_t0 = dxvm_now_ms();
       // DXVM_BCN_ASTC_DIAG diagnostic marker
       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
          const char *format_str = "UNKNOWN";
@@ -1800,6 +1814,17 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                           region->imageSubresource.baseArrayLayer;
          }
 
+         if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG"))
+            WLOGM("ASTC-COPY fmt=%d bufOff=%llu rowLen=%u imgH=%u off=(%d,%d,%d) ext=(%u,%u,%u) mip=%u layer=%u layers=%u",
+                  wimg->original_format,
+                  (unsigned long long) region->bufferOffset,
+                  region->bufferRowLength, region->bufferImageHeight,
+                  region->imageOffset.x, region->imageOffset.y, region->imageOffset.z,
+                  region->imageExtent.width, region->imageExtent.height, region->imageExtent.depth,
+                  region->imageSubresource.mipLevel,
+                  region->imageSubresource.baseArrayLayer,
+                  region->imageSubresource.layerCount);
+
          struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
             region->imageExtent,
             layer_count,
@@ -1818,7 +1843,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             _device,
             staging_size,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             &stagingBuffer, &stagingBufferMemory);
       if (result != VK_SUCCESS) {
          WLOGE("CreateStagingBuffer failed with %d", result);
@@ -1830,18 +1855,56 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       TRACK_STAGING(_device, BUFFER, stagingBuffer, wimg);
       TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
 
-      // Map source buffer (only the region we need)
-      VkMemoryMapInfoKHR mapInfoSrc = {
-         .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
-         .memory = astc_wbuf->memory,
-         .offset = astc_wbuf->memoryOffset + region->bufferOffset,
-         .size = VK_WHOLE_SIZE,
-      };
+      /* Read the source through the wrapper-cached (placed) mapping when one
+       * exists: that is the alias DXVK wrote the BC data through.  A second,
+       * driver-created alias can be cache-incoherent with the writer alias
+       * on this driver and read back stale zeros (verified by ASTC-SRC
+       * fingerprints: most spans read back all-zero while the app had just
+       * written block-compressed data).  Fall back to MapMemory2 otherwise. */
       void* srcData;
-      result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
-      if (result != VK_SUCCESS) {
-         WLOGE("Failed to map srcBuffer memory: %d", result);
-         return;
+      struct dxvm_device_memory *src_mem =
+         dxvm_device_memory_from_handle(_device, astc_wbuf->memory);
+      const bool src_cached = src_mem && src_mem->map_address != NULL;
+      if (src_cached) {
+         srcData = (char *) src_mem->map_address +
+                   astc_wbuf->memoryOffset + region->bufferOffset;
+      } else {
+         VkMemoryMapInfoKHR mapInfoSrc = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+            .memory = astc_wbuf->memory,
+            .offset = astc_wbuf->memoryOffset + region->bufferOffset,
+            .size = VK_WHOLE_SIZE,
+         };
+         result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
+         if (result != VK_SUCCESS) {
+            WLOGE("Failed to map srcBuffer memory: %d", result);
+            return;
+         }
+      }
+
+      if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG")) {
+         /* Fingerprint of the exact source bytes the transcode will read, so
+          * runs under different DXVK versions can be compared byte-for-byte
+          * offline (same texture => same hash if reads land correctly). */
+         uint64_t span = (uint64_t) layout.blocks_x * layout.block_size;
+         if (layout.image_height_blocks > 1)
+            span += (uint64_t) (layout.image_height_blocks - 1) *
+                    layout.row_stride_blocks * layout.block_size;
+         if (span > 4096)
+            span = 4096;
+         uint64_t hash = 1469598103934665603ULL;
+         for (uint64_t i = 0; i < span; i++) {
+            hash ^= ((const uint8_t *) srcData)[i];
+            hash *= 1099511628211ULL;
+         }
+         const uint8_t *b8 = (const uint8_t *) srcData;
+         WLOGM("ASTC-SRC fmt=%d decode=%d via=%c memOff=%llu bufOff=%llu span=%llu hash=%016llx b0=%02x%02x%02x%02x%02x%02x%02x%02x",
+               wimg->original_format, decode_id, src_cached ? 'C' : 'D',
+               (unsigned long long) astc_wbuf->memoryOffset,
+               (unsigned long long) region->bufferOffset,
+               (unsigned long long) span,
+               (unsigned long long) hash,
+               b8[0], b8[1], b8[2], b8[3], b8[4], b8[5], b8[6], b8[7]);
       }
 
       // Map staging buffer for writing ASTC blocks
@@ -1923,6 +1986,28 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          return;
       }
 
+      if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG")) {
+         uint64_t h = 1469598103934665603ULL;
+         const uint64_t n = staging_size > 65536 ? 65536 : staging_size;
+         for (uint64_t i = 0; i < n; i++) {
+            h ^= ((const uint8_t *) dstData)[i];
+            h *= 1099511628211ULL;
+         }
+         WLOGM("ASTC-DST fmt=%d decode=%d bytes=%llu hash=%016llx",
+               wimg->original_format, decode_id,
+               (unsigned long long) staging_size,
+               (unsigned long long) h);
+      }
+
+      // Flush CPU writes before unmapping so the transfer copy sees the
+      // transcoded blocks even on non-coherent memory types.
+      WCHECKV(FlushMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
+         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+         .memory = stagingBufferMemory,
+         .offset = 0,
+         .size = VK_WHOLE_SIZE,
+      }));
+
       // Unmap the DXVM-owned staging buffer.  The source buffer and its memory
       // belong to the application (DXVK keeps its own persistent mapping), so
       // it must not be unmapped here or the application's pointer goes stale.
@@ -1967,6 +2052,11 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       if (dump_artifacts) {
          RecordBCnArtifacts(_device, wimg, region, srcBuffer, stagingBuffer, decode_id, false);
       }
+
+      const double dxvm_astc_dt = dxvm_now_ms() - dxvm_astc_t0;
+      if (dxvm_astc_dt >= 10.0)
+         WLOGM("SLOW ASTC transcode: %.1f ms fmt=%d regions=%u decode_id=%d",
+              dxvm_astc_dt, wimg->original_format, regionCount, decode_id);
    }
    return;
 }
@@ -2262,7 +2352,11 @@ DXVM_CreateShaderModule(VkDevice device,
       }
    }
 
+   const double dxvm_t0 = dxvm_now_ms();
    const VkResult result = CHECK(CreateShaderModule(device, &ci, pAllocator, pShaderModule));
+   const double dxvm_dt = dxvm_now_ms() - dxvm_t0;
+   if (dxvm_dt >= 20.0)
+      WLOGM("SLOW CreateShaderModule: %.1f ms codeSize=%zu", dxvm_dt, pCreateInfo->codeSize);
 
    if (spirv1) free(spirv1);
    if (spirv2) free(spirv2);
@@ -2677,7 +2771,11 @@ DXVM_CreateGraphicsPipelines(
    if (result == VK_SUCCESS) {
       for (uint32_t i = 0; i < createInfoCount; i++)
          dxvm_log_graphics_pipeline_state(i, &create_infos[i]);
+      const double dxvm_t0 = dxvm_now_ms();
       result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+      const double dxvm_dt = dxvm_now_ms() - dxvm_t0;
+      if (dxvm_dt >= 100.0)
+         WLOGM("SLOW CreateGraphicsPipelines: %.1f ms count=%u", dxvm_dt, createInfoCount);
    }
 
    for (uint32_t i = 0; i < chained_module_count; i++)
