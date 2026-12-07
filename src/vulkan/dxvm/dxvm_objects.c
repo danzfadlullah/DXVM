@@ -94,12 +94,85 @@ void add_staging_resource_to(
    list_addtail(&obj->link_in_parent, staging_resources);
 }
 
+static void
+destroy_staging_entry(struct dxvm_device *device,
+                      struct dxvm_staging_resources *resource)
+{
+   #define FREE_STAGING_RESOURCE_(t1, t2, free) \
+   case VK_OBJECT_TYPE_##t1: \
+      CHECKV(free((VkDevice) device, (Vk##t2) resource->handle, NULL)); \
+      break;
+   #define FREE_STAGING_RESOURCE(t1, t2) FREE_STAGING_RESOURCE_(t1, t2, Destroy##t2)
+
+   switch (resource->type) {
+   FREE_STAGING_RESOURCE(IMAGE_VIEW, ImageView)
+   FREE_STAGING_RESOURCE(BUFFER, Buffer)
+   FREE_STAGING_RESOURCE_(DEVICE_MEMORY, DeviceMemory, FreeMemory)
+   default:
+      WLOGE("Staging resource of type %d is not handled");
+      break;
+   }
+
+   #undef FREE_STAGING_RESOURCE
+   #undef FREE_STAGING_RESOURCE_
+
+   resource->handle = VK_NULL_HANDLE;
+   resource->parent = NULL;
+   vk_free(&device->vk.alloc, resource);
+}
+
+/* Staging buffers are read by the GPU from copies recorded at upload time.
+ * Destroying them the moment the parent image dies races those copies
+ * whenever the GPU lags behind the CPU: the freed memory is recycled for
+ * the next staging allocation while a copy is still in flight, corrupting
+ * textures intermittently under load (verified: leaking staging buffers
+ * raised the DXVK 3.1.1 free-roam success rate to 3/5 sessions).
+ * Retire entries into a bounded graveyard instead; when the cap is hit,
+ * wait for the queue to drain (all pending copies finished) and destroy
+ * everything.  vkQueueWaitIdle is the correctness anchor: it is the only
+ * point where we know no copy can still reference graveyard memory. */
+#define DXVM_STAGING_GRAVEYARD_MAX 2048
+
+static struct list_head *
+dxvm_staging_graveyard(struct dxvm_device *device)
+{
+   if (!device->staging_graveyard_ready) {
+      list_inithead(&device->staging_graveyard);
+      device->staging_graveyard_count = 0;
+      device->staging_graveyard_ready = true;
+   }
+   return &device->staging_graveyard;
+}
+
+void
+dxvm_drain_staging_graveyard(struct dxvm_device *device)
+{
+   struct list_head *grave = dxvm_staging_graveyard(device);
+   while (!list_is_empty(grave)) {
+      struct dxvm_staging_resources *resource =
+         list_first_entry(grave, struct dxvm_staging_resources, link_in_parent);
+      list_del(&resource->link_in_parent);
+      device->staging_graveyard_count--;
+      destroy_staging_entry(device, resource);
+   }
+}
+
+static void
+dxvm_trim_staging_graveyard(struct dxvm_device *device)
+{
+   if (device->staging_graveyard_count <= DXVM_STAGING_GRAVEYARD_MAX)
+      return;
+   if (device->graphics_queue) {
+      CHECKV(QueueWaitIdle(device->graphics_queue->dispatch_handle));
+   }
+   dxvm_drain_staging_graveyard(device);
+}
+
 void free_staging_resources_if_ready(
-    struct dxvm_device *device, 
-    void* handle, 
+    struct dxvm_device *device,
+    void* handle,
     struct list_head* list,
     bool cleanup_everything) {
-    // // Clean up temporary objects associated with this object, does not destroy the list nor objects that are not ready to be cleaned up
     int cleaned_up = 0;
     if (!list_is_empty(list)) {
         list_for_each_entry_safe(struct dxvm_staging_resources, resource, list, link_in_parent) {
@@ -114,32 +187,23 @@ void free_staging_resources_if_ready(
                 if (WDEVICE.GetFenceStatus((VkDevice) device, resource->ready) != VK_SUCCESS) {
                 continue;
                 }
+                list_del(&resource->link_in_parent);
+                destroy_staging_entry(device, resource);
+                cleaned_up++;
+                continue;
             }
 
-            #define FREE_STAGING_RESOURCE_(t1, t2, free) \
-            case VK_OBJECT_TYPE_##t1: \
-                CHECKV(free((VkDevice) device, (Vk##t2) resource->handle, NULL)); \
-                cleaned_up++; \
-                break;
-            #define FREE_STAGING_RESOURCE(t1, t2) FREE_STAGING_RESOURCE_(t1, t2, Destroy##t2)
-
-            switch (resource->type) {
-            FREE_STAGING_RESOURCE(IMAGE_VIEW, ImageView)
-            FREE_STAGING_RESOURCE(BUFFER, Buffer)
-            FREE_STAGING_RESOURCE_(DEVICE_MEMORY, DeviceMemory, FreeMemory)
-            default:
-                WLOGE("Staging resource of type %d is not handled");
-                break;
-            }
-
-            #undef FREE_STAGING_RESOURCE
-            #undef FREE_STAGING_RESOURCE_
-
-            resource->handle = VK_NULL_HANDLE;
-            resource->parent = NULL;
+            /* Final cleanup: retire to the graveyard instead of destroying
+             * immediately (see DXVM_STAGING_GRAVEYARD_MAX). */
             list_del(&resource->link_in_parent);
-            vk_free(&device->vk.alloc, resource);
+            resource->parent = NULL;
+            list_addtail(&resource->link_in_parent,
+                         dxvm_staging_graveyard(device));
+            device->staging_graveyard_count++;
+            cleaned_up++;
         }
+        if (cleanup_everything)
+            dxvm_trim_staging_graveyard(device);
     }
 
     if (cleaned_up)

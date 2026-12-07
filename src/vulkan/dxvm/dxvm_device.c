@@ -22,6 +22,16 @@
 #include "dxvm_bcn_copy.h"
 #include "dxvm_checks.h"
 
+#include <time.h>
+
+static double
+dxvm_now_ms(void)
+{
+   struct timespec ts;
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   return (double) ts.tv_sec * 1000.0 + (double) ts.tv_nsec / 1000000.0;
+}
+
 static const uint32_t s3tc_spv[] = {
 #include "s3tc.spv.h"
 };
@@ -441,8 +451,150 @@ DXVM_GetDeviceQueue2(VkDevice _device, const VkDeviceQueueInfo2* pQueueInfo,
    *pQueue = queue ? vk_queue_to_handle(queue) : VK_NULL_HANDLE;
 }
 
+/* Mali blobs do not really implement VK_KHR_maintenance5; forwarding
+ * vkCmdBindIndexBuffer2 produces wrong index lookups (verified: DXVK 2.x
+ * rendering turns into garbage while calling it ~1000x). Bind the legacy way
+ * instead: from the given offset to the end of the buffer. Draws still limit
+ * how many indices are read, and robustBufferAccess covers the tail. */
+static VKAPI_ATTR void VKAPI_CALL
+dxvm_emulated_CmdBindIndexBuffer2(VkCommandBuffer commandBuffer,
+                                  VkBuffer buffer,
+                                  VkDeviceSize offset,
+                                  VkDeviceSize size,
+                                  VkIndexType indexType)
+{
+   CHECKV(CmdBindIndexBuffer(commandBuffer, buffer, offset, indexType));
+}
+
+/* VK_KHR_maintenance6 is faked on this driver as well. DXVK 3.x binds every
+ * descriptor set through vkCmdBindDescriptorSets2 and uploads push constants
+ * through vkCmdPushConstants2, and forwarding them to the Mali blob produces a
+ * black window with heavy stalls. Convert both to their legacy commands.
+ * VkBindDescriptorSetsInfo has no pipeline bind point: it is implied by
+ * stageFlags (compute when the compute stage is present, graphics otherwise). */
+static VKAPI_ATTR void VKAPI_CALL
+dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
+                                    const VkBindDescriptorSetsInfoKHR* info)
+{
+   VkPipelineBindPoint bindPoint =
+      (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)
+         ? VK_PIPELINE_BIND_POINT_COMPUTE
+         : VK_PIPELINE_BIND_POINT_GRAPHICS;
+   CHECKV(CmdBindDescriptorSets(commandBuffer, bindPoint, info->layout,
+                                info->firstSet, info->descriptorSetCount,
+                                info->pDescriptorSets, info->dynamicOffsetCount,
+                                info->pDynamicOffsets));
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+dxvm_emulated_CmdPushConstants2(VkCommandBuffer commandBuffer,
+                                const VkPushConstantsInfoKHR* info)
+{
+   CHECKV(CmdPushConstants(commandBuffer, info->layout, info->stageFlags,
+                           info->offset, info->size, info->pValues));
+}
+
 DXVM_GetDeviceProcAddr(VkDevice _device, const char* pName) {
    VK_FROM_HANDLE(dxvm_device, device, _device);
+
+   /* DXVK 3.x resolves optional device entrypoints unconditionally and then
+    * calls them whenever the pointer is non-NULL, ignoring whether the
+    * extension was advertised. When the swapchain-maintenance1 path is turned
+    * off, hide its entrypoints as well so the driver is not asked to do
+    * release-images / present-timing work the Mali blob handles incorrectly. */
+   if (CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1") && pName) {
+      static const char *dxvm_blocked_entrypoints[] = {
+         "vkReleaseSwapchainImagesEXT",
+         "vkReleaseSwapchainImagesKHR",
+         "vkGetPastPresentationTimingEXT",
+         "vkGetPastPresentationTimingGOOGLE",
+         "vkSetSwapchainPresentTimingQueueSizeEXT",
+         "vkGetSwapchainTimingPropertiesEXT",
+         "vkGetSwapchainTimeDomainPropertiesEXT",
+         "vkWaitForPresentKHR",
+         "vkWaitForPresent2KHR",
+      };
+      for (unsigned i = 0; i < sizeof(dxvm_blocked_entrypoints) / sizeof(dxvm_blocked_entrypoints[0]); i++) {
+         if (strcmp(pName, dxvm_blocked_entrypoints[i]) == 0) {
+            WLOG("DXVM_NO_SWAPCHAIN_MAINTENANCE1: hiding %s from vkGetDeviceProcAddr", pName);
+            return NULL;
+         }
+      }
+   }
+
+   /* VK_KHR_maintenance5/6 are faked on this driver. DXVK resolves their
+    * entrypoints unconditionally, so when the app does not really need them
+    * (DXVK < 2.5) hide the pointers and let DXVK take its legacy paths.
+    * vkCmdBindIndexBuffer2 in particular is called thousands of times and
+    * is the main render-path difference against DXVK 1.10.3 on Mali. */
+   if (CHECK_FLAG("DXVM_NO_MAINTENANCE5") && pName) {
+      static const char *dxvm_blocked_m5_entrypoints[] = {
+         "vkCmdBindIndexBuffer2",
+         "vkCmdBindIndexBuffer2KHR",
+         "vkGetRenderingAreaGranularityKHR",
+         "vkGetDeviceImageSubresourceLayoutKHR",
+         "vkCmdBindDescriptorSets2",
+         "vkCmdBindDescriptorSets2KHR",
+         "vkCmdPushConstants2",
+         "vkCmdPushConstants2KHR",
+         "vkCmdPushDescriptorSet2KHR",
+         "vkCmdPushDescriptorSetWithTemplate2KHR",
+      };
+      for (unsigned i = 0; i < sizeof(dxvm_blocked_m5_entrypoints) / sizeof(dxvm_blocked_m5_entrypoints[0]); i++) {
+         if (strcmp(pName, dxvm_blocked_m5_entrypoints[i]) == 0) {
+            WLOG("DXVM_NO_MAINTENANCE5: hiding %s from vkGetDeviceProcAddr", pName);
+            return NULL;
+         }
+      }
+   }
+
+   if (!CHECK_FLAG("DXVM_NO_MAINTENANCE5") &&
+       !CHECK_FLAG("DXVM_NO_EMULATE_BIND_INDEX_BUFFER2") && pName &&
+       (strcmp(pName, "vkCmdBindIndexBuffer2KHR") == 0 ||
+        strcmp(pName, "vkCmdBindIndexBuffer2") == 0)) {
+      WLOG("DXVM: emulating %s with vkCmdBindIndexBuffer", pName);
+      return (PFN_vkVoidFunction) dxvm_emulated_CmdBindIndexBuffer2;
+   }
+
+   /* VK_KHR_maintenance6 is faked. DXVK 3.1.1 hard-requires it and routes every
+    * descriptor-set bind through vkCmdBindDescriptorSets2 and every push
+    * constant through vkCmdPushConstants2; forwarding those to the Mali blob
+    * yields a black window plus stalls. Keep m6 advertised (otherwise DXVK
+    * refuses the device) and emulate the two commands with their legacy
+    * equivalents. DXVM_NO_MAINTENANCE6=1 hides m6 for diagnostics. */
+   if (pName && CHECK_FLAG("DXVM_NO_MAINTENANCE6")) {
+      static const char *dxvm_blocked_m6_entrypoints[] = {
+         "vkCmdBindDescriptorSets2",
+         "vkCmdBindDescriptorSets2KHR",
+         "vkCmdPushConstants2",
+         "vkCmdPushConstants2KHR",
+         "vkCmdPushDescriptorSet2KHR",
+         "vkCmdPushDescriptorSetWithTemplate2KHR",
+         "vkCmdSetRenderingAttachmentLocationsKHR",
+         "vkCmdSetRenderingInputAttachmentIndicesKHR",
+      };
+      for (unsigned i = 0; i < sizeof(dxvm_blocked_m6_entrypoints) / sizeof(dxvm_blocked_m6_entrypoints[0]); i++) {
+         if (strcmp(pName, dxvm_blocked_m6_entrypoints[i]) == 0) {
+            WLOG("DXVM_NO_MAINTENANCE6: hiding %s from vkGetDeviceProcAddr", pName);
+            return NULL;
+         }
+      }
+   }
+
+   if (pName && !CHECK_FLAG("DXVM_NO_MAINTENANCE6") &&
+       (strcmp(pName, "vkCmdBindDescriptorSets2") == 0 ||
+        strcmp(pName, "vkCmdBindDescriptorSets2KHR") == 0)) {
+      WLOG("DXVM: emulating %s with vkCmdBindDescriptorSets", pName);
+      return (PFN_vkVoidFunction) dxvm_emulated_CmdBindDescriptorSets2;
+   }
+
+   if (pName && !CHECK_FLAG("DXVM_NO_MAINTENANCE6") &&
+       (strcmp(pName, "vkCmdPushConstants2") == 0 ||
+        strcmp(pName, "vkCmdPushConstants2KHR") == 0)) {
+      WLOG("DXVM: emulating %s with vkCmdPushConstants", pName);
+      return (PFN_vkVoidFunction) dxvm_emulated_CmdPushConstants2;
+   }
+
    return vk_device_get_proc_addr(&device->vk, pName);
 }
 
@@ -653,6 +805,9 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
       vk_queue_finish(queue);
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
+
+   dxvm_drain_staging_graveyard(device);
+
    if (device->dispatch_handle != VK_NULL_HANDLE) {
       device->dispatch_table.DestroyDevice(device->
          dispatch_handle, pAllocator);
@@ -1604,6 +1759,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
 
    // --- ASTC Transcode Path (BCn -> ASTC) ---
    if (wimg->is_bcn_astc) {
+      const double dxvm_astc_t0 = dxvm_now_ms();
       // DXVM_BCN_ASTC_DIAG diagnostic marker
       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
          const char *format_str = "UNKNOWN";
@@ -1658,6 +1814,17 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                           region->imageSubresource.baseArrayLayer;
          }
 
+         if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG"))
+            WLOGM("ASTC-COPY fmt=%d bufOff=%llu rowLen=%u imgH=%u off=(%d,%d,%d) ext=(%u,%u,%u) mip=%u layer=%u layers=%u",
+                  wimg->original_format,
+                  (unsigned long long) region->bufferOffset,
+                  region->bufferRowLength, region->bufferImageHeight,
+                  region->imageOffset.x, region->imageOffset.y, region->imageOffset.z,
+                  region->imageExtent.width, region->imageExtent.height, region->imageExtent.depth,
+                  region->imageSubresource.mipLevel,
+                  region->imageSubresource.baseArrayLayer,
+                  region->imageSubresource.layerCount);
+
          struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
             region->imageExtent,
             layer_count,
@@ -1676,7 +1843,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             _device,
             staging_size,
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             &stagingBuffer, &stagingBufferMemory);
       if (result != VK_SUCCESS) {
          WLOGE("CreateStagingBuffer failed with %d", result);
@@ -1688,18 +1855,56 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       TRACK_STAGING(_device, BUFFER, stagingBuffer, wimg);
       TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
 
-      // Map source buffer (only the region we need)
-      VkMemoryMapInfoKHR mapInfoSrc = {
-         .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
-         .memory = astc_wbuf->memory,
-         .offset = astc_wbuf->memoryOffset + region->bufferOffset,
-         .size = VK_WHOLE_SIZE,
-      };
+      /* Read the source through the wrapper-cached (placed) mapping when one
+       * exists: that is the alias DXVK wrote the BC data through.  A second,
+       * driver-created alias can be cache-incoherent with the writer alias
+       * on this driver and read back stale zeros (verified by ASTC-SRC
+       * fingerprints: most spans read back all-zero while the app had just
+       * written block-compressed data).  Fall back to MapMemory2 otherwise. */
       void* srcData;
-      result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
-      if (result != VK_SUCCESS) {
-         WLOGE("Failed to map srcBuffer memory: %d", result);
-         return;
+      struct dxvm_device_memory *src_mem =
+         dxvm_device_memory_from_handle(_device, astc_wbuf->memory);
+      const bool src_cached = src_mem && src_mem->map_address != NULL;
+      if (src_cached) {
+         srcData = (char *) src_mem->map_address +
+                   astc_wbuf->memoryOffset + region->bufferOffset;
+      } else {
+         VkMemoryMapInfoKHR mapInfoSrc = {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+            .memory = astc_wbuf->memory,
+            .offset = astc_wbuf->memoryOffset + region->bufferOffset,
+            .size = VK_WHOLE_SIZE,
+         };
+         result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
+         if (result != VK_SUCCESS) {
+            WLOGE("Failed to map srcBuffer memory: %d", result);
+            return;
+         }
+      }
+
+      if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG")) {
+         /* Fingerprint of the exact source bytes the transcode will read, so
+          * runs under different DXVK versions can be compared byte-for-byte
+          * offline (same texture => same hash if reads land correctly). */
+         uint64_t span = (uint64_t) layout.blocks_x * layout.block_size;
+         if (layout.image_height_blocks > 1)
+            span += (uint64_t) (layout.image_height_blocks - 1) *
+                    layout.row_stride_blocks * layout.block_size;
+         if (span > 4096)
+            span = 4096;
+         uint64_t hash = 1469598103934665603ULL;
+         for (uint64_t i = 0; i < span; i++) {
+            hash ^= ((const uint8_t *) srcData)[i];
+            hash *= 1099511628211ULL;
+         }
+         const uint8_t *b8 = (const uint8_t *) srcData;
+         WLOGM("ASTC-SRC fmt=%d decode=%d via=%c memOff=%llu bufOff=%llu span=%llu hash=%016llx b0=%02x%02x%02x%02x%02x%02x%02x%02x",
+               wimg->original_format, decode_id, src_cached ? 'C' : 'D',
+               (unsigned long long) astc_wbuf->memoryOffset,
+               (unsigned long long) region->bufferOffset,
+               (unsigned long long) span,
+               (unsigned long long) hash,
+               b8[0], b8[1], b8[2], b8[3], b8[4], b8[5], b8[6], b8[7]);
       }
 
       // Map staging buffer for writing ASTC blocks
@@ -1781,6 +1986,28 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          return;
       }
 
+      if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG")) {
+         uint64_t h = 1469598103934665603ULL;
+         const uint64_t n = staging_size > 65536 ? 65536 : staging_size;
+         for (uint64_t i = 0; i < n; i++) {
+            h ^= ((const uint8_t *) dstData)[i];
+            h *= 1099511628211ULL;
+         }
+         WLOGM("ASTC-DST fmt=%d decode=%d bytes=%llu hash=%016llx",
+               wimg->original_format, decode_id,
+               (unsigned long long) staging_size,
+               (unsigned long long) h);
+      }
+
+      // Flush CPU writes before unmapping so the transfer copy sees the
+      // transcoded blocks even on non-coherent memory types.
+      WCHECKV(FlushMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
+         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+         .memory = stagingBufferMemory,
+         .offset = 0,
+         .size = VK_WHOLE_SIZE,
+      }));
+
       // Unmap the DXVM-owned staging buffer.  The source buffer and its memory
       // belong to the application (DXVK keeps its own persistent mapping), so
       // it must not be unmapped here or the application's pointer goes stale.
@@ -1825,6 +2052,11 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       if (dump_artifacts) {
          RecordBCnArtifacts(_device, wimg, region, srcBuffer, stagingBuffer, decode_id, false);
       }
+
+      const double dxvm_astc_dt = dxvm_now_ms() - dxvm_astc_t0;
+      if (dxvm_astc_dt >= 10.0)
+         WLOGM("SLOW ASTC transcode: %.1f ms fmt=%d regions=%u decode_id=%d",
+              dxvm_astc_dt, wimg->original_format, regionCount, decode_id);
    }
    return;
 }
@@ -2019,6 +2251,48 @@ if (!CHECK_FLAG("DXVM_BCN_LEGACY")) {
    }
 }
 
+/* DXVK 2.x/3.x record every buffer-to-image upload through
+ * vkCmdCopyBufferToImage2, so the BCn -> ASTC transcode in the legacy
+ * entrypoint above would never run and the ASTC image would receive raw BCn
+ * blocks (same 16 byte block size, so the copy succeeds silently and only the
+ * picture is wrong).  Flatten the v2 regions and reuse the legacy path. */
+DXVM_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+                           const VkCopyBufferToImageInfo2* pCopyBufferToImageInfo)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+   if (!wcb) {
+      WLOGE("dxvm_CmdCopyBufferToImage2: null commandBuffer");
+      return;
+   }
+
+   const uint32_t regionCount = pCopyBufferToImageInfo->regionCount;
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+
+   VkBufferImageCopy* regions = NULL;
+   if (regionCount > 0) {
+      regions = TEMP_ALLOC(wcb->device, &temp, VkBufferImageCopy,
+                           sizeof(VkBufferImageCopy) * regionCount);
+      for (uint32_t i = 0; i < regionCount; i++) {
+         const VkBufferImageCopy2* src = &pCopyBufferToImageInfo->pRegions[i];
+         regions[i].bufferOffset = src->bufferOffset;
+         regions[i].bufferRowLength = src->bufferRowLength;
+         regions[i].bufferImageHeight = src->bufferImageHeight;
+         regions[i].imageSubresource = src->imageSubresource;
+         regions[i].imageOffset = src->imageOffset;
+         regions[i].imageExtent = src->imageExtent;
+      }
+   }
+
+   __dxvm_CmdCopyBufferToImage(commandBuffer,
+                               pCopyBufferToImageInfo->srcBuffer,
+                               pCopyBufferToImageInfo->dstImage,
+                               pCopyBufferToImageInfo->dstImageLayout,
+                               regionCount, regions);
+
+   free_temp_objects(&temp);
+}
+
 DXVM_CreateShaderModule(VkDevice device,
     const VkShaderModuleCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
@@ -2078,7 +2352,11 @@ DXVM_CreateShaderModule(VkDevice device,
       }
    }
 
+   const double dxvm_t0 = dxvm_now_ms();
    const VkResult result = CHECK(CreateShaderModule(device, &ci, pAllocator, pShaderModule));
+   const double dxvm_dt = dxvm_now_ms() - dxvm_t0;
+   if (dxvm_dt >= 20.0)
+      WLOGM("SLOW CreateShaderModule: %.1f ms codeSize=%zu", dxvm_dt, pCreateInfo->codeSize);
 
    if (spirv1) free(spirv1);
    if (spirv2) free(spirv2);
@@ -2110,6 +2388,208 @@ dxvm_patch_load_store_none(VkAttachmentDescription2 *attachments, uint32_t count
       attachments[i].storeOp = dxvm_store_op(attachments[i].storeOp);
       attachments[i].stencilStoreOp = dxvm_store_op(attachments[i].stencilStoreOp);
    }
+}
+
+/* DXVK 3.x chains maintenance5's VkPipelineCreateFlags2CreateInfo into the
+ * pipeline create info. The Mali blob has no maintenance5, so hand it a copy of
+ * the chain without that struct. Flags2 is only logged: the bits DXVK sets here
+ * (library/descriptor-heap) have no legacy equivalent and are not used on this
+ * path. */
+static void
+dxvm_strip_pipeline_flags2(struct dxvm_device *wdev,
+                           struct temporary_objects *temp,
+                           VkBaseInStructure **head_ptr)
+{
+   VkBaseInStructure *head = NULL;
+   VkBaseInStructure *tail = NULL;
+   bool removed = false;
+
+   for (const VkBaseInStructure *item = *head_ptr; item; item = item->pNext) {
+      if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) {
+         const VkPipelineCreateFlags2CreateInfo *flags2 =
+            (const VkPipelineCreateFlags2CreateInfo *) item;
+         WLOG("Stripping VkPipelineCreateFlags2CreateInfo (flags=0x%llx)",
+              (unsigned long long) flags2->flags);
+         removed = true;
+         continue;
+      }
+      size_t item_size = vk_structure_type_size(item->sType);
+      if (item_size == 0) {
+         if (CHECK_FLAG("DXVM_LOG_PIPELINE_PNEXT"))
+            WLOG("Pipeline pNext struct %d has no known size; dropping", (int) item->sType);
+         continue;
+      }
+      VkBaseInStructure *copy = TEMP_ALLOC(wdev, temp, VkBaseInStructure, item_size);
+      if (!copy)
+         return;
+      memcpy(copy, item, item_size);
+      copy->pNext = NULL;
+      if (!head)
+         head = copy;
+      else
+         tail->pNext = copy;
+      tail = copy;
+   }
+
+   if (removed)
+      *head_ptr = head;
+}
+
+static void
+dxvm_log_pipeline_pnext(const char *what, const void *pnext)
+{
+   if (!CHECK_FLAG("DXVM_LOG_PIPELINE_PNEXT"))
+      return;
+   for (const VkBaseInStructure *item = pnext; item; item = item->pNext)
+      WLOG("%s pNext stype: %d", what, (int) item->sType);
+}
+
+/* Full dump of the graphics pipeline state handed to the driver, printed when
+ * DXVM_LOG_PIPELINE_STATE=1.  The dump of the last pipeline before a native
+ * fault identifies the exact state (pNext chain, rasterization, depth/stencil,
+ * blend, attachment formats, resolved shader modules) that the Mali compiler
+ * chokes on.  The pNext loop is also where the 3.x-only structs DXVM forwards
+ * (VkPipelineCreateFlags2CreateInfo, VkPipelineRenderingCreateInfo) show up. */
+static void
+dxvm_log_graphics_pipeline_state(uint32_t index, const VkGraphicsPipelineCreateInfo *ci)
+{
+   if (!CHECK_FLAG("DXVM_LOG_PIPELINE_STATE"))
+      return;
+
+   WLOGM("pipeline[%u] flags=0x%llx stageCount=%u renderPass=%p subpass=%u",
+         index, (unsigned long long) ci->flags, ci->stageCount,
+         (void *) ci->renderPass, ci->subpass);
+
+   for (const VkBaseInStructure *item = ci->pNext; item; item = item->pNext) {
+      WLOGM("pipeline[%u] pNext sType=%d", index, (int) item->sType);
+      if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) {
+         const VkPipelineCreateFlags2CreateInfo *f =
+            (const VkPipelineCreateFlags2CreateInfo *) item;
+         WLOGM("pipeline[%u] flags2=0x%llx", index, (unsigned long long) f->flags);
+      } else if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) {
+         const VkPipelineRenderingCreateInfo *r =
+            (const VkPipelineRenderingCreateInfo *) item;
+         WLOGM("pipeline[%u] rendering viewMask=0x%x colorAttachments=%u depth=%d stencil=%d",
+               index, r->viewMask, r->colorAttachmentCount,
+               (int) r->depthAttachmentFormat, (int) r->stencilAttachmentFormat);
+      }
+   }
+
+   for (uint32_t j = 0; j < ci->stageCount; j++) {
+      const VkPipelineShaderStageCreateInfo *s = &ci->pStages[j];
+      WLOGM("pipeline[%u] stage[%u] stage=0x%x module=%p entry=%s",
+            index, j, (unsigned) s->stage, (void *) s->module,
+            s->pName ? s->pName : "(null)");
+   }
+
+   if (ci->pInputAssemblyState)
+      WLOGM("pipeline[%u] inputAssembly topology=%d primitiveRestart=%d",
+            index, (int) ci->pInputAssemblyState->topology,
+            ci->pInputAssemblyState->primitiveRestartEnable);
+
+   if (ci->pRasterizationState) {
+      const VkPipelineRasterizationStateCreateInfo *rs = ci->pRasterizationState;
+      WLOGM("pipeline[%u] raster polygonMode=%d cullMode=0x%x frontFace=%d depthClamp=%d discard=%d lineWidth=%.3f",
+            index, (int) rs->polygonMode, (unsigned) rs->cullMode, (int) rs->frontFace,
+            rs->depthClampEnable, rs->rasterizerDiscardEnable, (double) rs->lineWidth);
+   }
+
+   if (ci->pMultisampleState)
+      WLOGM("pipeline[%u] multisample samples=0x%x sampleShading=%d minSampleShading=%.3f",
+            index, (unsigned) ci->pMultisampleState->rasterizationSamples,
+            ci->pMultisampleState->sampleShadingEnable,
+            (double) ci->pMultisampleState->minSampleShading);
+
+   if (ci->pDepthStencilState) {
+      const VkPipelineDepthStencilStateCreateInfo *ds = ci->pDepthStencilState;
+      WLOGM("pipeline[%u] depthStencil depthTest=%d depthWrite=%d depthCompare=%d boundsTest=%d min=%.3f max=%.3f",
+            index, ds->depthTestEnable, ds->depthWriteEnable, (int) ds->depthCompareOp,
+            ds->depthBoundsTestEnable, (double) ds->minDepthBounds, (double) ds->maxDepthBounds);
+   }
+
+   if (ci->pColorBlendState) {
+      const VkPipelineColorBlendStateCreateInfo *cb = ci->pColorBlendState;
+      WLOGM("pipeline[%u] colorBlend logicOp=%d logicOpEnable=%d attachmentCount=%u",
+            index, (int) cb->logicOp, cb->logicOpEnable, cb->attachmentCount);
+      for (uint32_t j = 0; j < cb->attachmentCount; j++) {
+         const VkPipelineColorBlendAttachmentState *a = &cb->pAttachments[j];
+         WLOGM("pipeline[%u] blend[%u] enable=%d srcColor=%d dstColor=%d colorOp=%d srcAlpha=%d dstAlpha=%d alphaOp=%d mask=0x%x",
+               index, j, a->blendEnable, (int) a->srcColorBlendFactor, (int) a->dstColorBlendFactor,
+               (int) a->colorBlendOp, (int) a->srcAlphaBlendFactor, (int) a->dstAlphaBlendFactor,
+               (int) a->alphaBlendOp, (unsigned) a->colorWriteMask);
+      }
+   }
+
+   if (ci->pDynamicState) {
+      WLOGM("pipeline[%u] dynamicState count=%u", index, ci->pDynamicState->dynamicStateCount);
+      for (uint32_t j = 0; j < ci->pDynamicState->dynamicStateCount; j++)
+         WLOGM("pipeline[%u] dynamic[%u]=%d", index, j,
+               (int) ci->pDynamicState->pDynamicStates[j]);
+   }
+}
+
+/* VK_KHR_maintenance5 lets an application chain VkShaderModuleCreateInfo into
+ * VkPipelineShaderStageCreateInfo::pNext instead of creating a separate shader
+ * module. DXVM advertises maintenance5 for DXVK 3.x, but the Mali blob does not
+ * implement it, so resolve the chained module here: create an explicit module
+ * through DXVM's normal shader module path (which also applies the Mali SPIR-V
+ * rewrites), then drop the chained struct from the copied chain before the
+ * driver call. The caller destroys the module once pipeline creation finished. */
+static VkResult
+dxvm_resolve_chained_shader_module(struct dxvm_device *wdev,
+                                   struct temporary_objects *temp,
+                                   VkPipelineShaderStageCreateInfo *stage,
+                                   VkShaderModule *module_out)
+{
+   *module_out = VK_NULL_HANDLE;
+   if (stage->module != VK_NULL_HANDLE || !stage->pNext)
+      return VK_SUCCESS;
+
+   const VkShaderModuleCreateInfo *module_ci = NULL;
+   for (const VkBaseInStructure *item = stage->pNext; item; item = item->pNext) {
+      if (item->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) {
+         module_ci = (const VkShaderModuleCreateInfo *) item;
+         break;
+      }
+   }
+   if (!module_ci)
+      return VK_SUCCESS;
+
+   VkBaseInStructure *head = NULL;
+   VkBaseInStructure *tail = NULL;
+   for (const VkBaseInStructure *item = stage->pNext; item; item = item->pNext) {
+      if (item->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO)
+         continue;
+      size_t item_size = vk_structure_type_size(item->sType);
+      if (item_size == 0) {
+         WLOGE("Dropping unknown pNext struct %d while emulating maintenance5",
+               (int) item->sType);
+         continue;
+      }
+      VkBaseInStructure *copy =
+         TEMP_ALLOC(wdev, temp, VkBaseInStructure, item_size);
+      if (!copy)
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      memcpy(copy, item, item_size);
+      copy->pNext = NULL;
+      if (!head)
+         head = copy;
+      else
+         tail->pNext = copy;
+      tail = copy;
+   }
+
+   VkShaderModule module = VK_NULL_HANDLE;
+   VkResult result = dxvm_CreateShaderModule((VkDevice) wdev, module_ci, NULL, &module);
+   if (result != VK_SUCCESS) {
+      WLOGE("Failed to materialize chained shader module: %d", result);
+      return result;
+   }
+
+   stage->pNext = head;
+   stage->module = module;
+   *module_out = module;
+   return VK_SUCCESS;
 }
 
 static void
@@ -2214,8 +2694,39 @@ DXVM_CreateGraphicsPipelines(
    list_inithead(&temp.objects);
    VkGraphicsPipelineCreateInfo* create_infos = TEMP_ARRAY(wdev, &temp, VkGraphicsPipelineCreateInfo, createInfoCount, pCreateInfos);
 
-   for (uint32_t i = 0; i < createInfoCount; i++)
+   for (uint32_t i = 0; i < createInfoCount; i++) {
       dxvm_patch_pipeline_dxvk3(wdev, &temp, &create_infos[i]);
+      dxvm_log_pipeline_pnext("graphics", create_infos[i].pNext);
+      if (CHECK_FLAG("DXVM_STRIP_M5_PIPELINE_STRUCTS"))
+         dxvm_strip_pipeline_flags2(wdev, &temp, (VkBaseInStructure **) &create_infos[i].pNext);
+   }
+
+   VkShaderModule* chained_modules = TEMP_ALLOC(
+      wdev, &temp, VkShaderModule,
+      sizeof(VkShaderModule) * (createInfoCount * 5 + 1));
+   uint32_t chained_module_count = 0;
+   VkResult result = chained_modules ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   for (uint32_t i = 0; i < createInfoCount && result == VK_SUCCESS; i++) {
+      VkGraphicsPipelineCreateInfo* ci = &create_infos[i];
+      VkPipelineShaderStageCreateInfo* stages = TEMP_ARRAY(
+         wdev, &temp, VkPipelineShaderStageCreateInfo,
+         ci->stageCount, ci->pStages);
+      if (!stages) {
+         result = VK_ERROR_OUT_OF_HOST_MEMORY;
+         break;
+      }
+      ci->pStages = stages;
+      for (uint32_t j = 0; j < ci->stageCount; j++) {
+         VkShaderModule module = VK_NULL_HANDLE;
+         result = dxvm_resolve_chained_shader_module(
+            wdev, &temp, &stages[j], &module);
+         if (result != VK_SUCCESS)
+            break;
+         if (module != VK_NULL_HANDLE)
+            chained_modules[chained_module_count++] = module;
+      }
+   }
 
    // Check for fillModeNonSolid support
    if (!wdev->physical->base_supported_features.fillModeNonSolid) {
@@ -2257,7 +2768,60 @@ DXVM_CreateGraphicsPipelines(
       }
    }
 
-   VkResult result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+   if (result == VK_SUCCESS) {
+      for (uint32_t i = 0; i < createInfoCount; i++)
+         dxvm_log_graphics_pipeline_state(i, &create_infos[i]);
+      const double dxvm_t0 = dxvm_now_ms();
+      result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+      const double dxvm_dt = dxvm_now_ms() - dxvm_t0;
+      if (dxvm_dt >= 100.0)
+         WLOGM("SLOW CreateGraphicsPipelines: %.1f ms count=%u", dxvm_dt, createInfoCount);
+   }
+
+   for (uint32_t i = 0; i < chained_module_count; i++)
+      CHECKV(DestroyShaderModule(device, chained_modules[i], NULL));
+
+   free_temp_objects(&temp);
+   return result;
+}
+
+DXVM_CreateComputePipelines(
+    VkDevice device,
+    VkPipelineCache pipelineCache,
+    uint32_t createInfoCount,
+    const VkComputePipelineCreateInfo* pCreateInfos,
+    const VkAllocationCallbacks* pAllocator,
+    VkPipeline* pPipelines) {
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+   VkComputePipelineCreateInfo* create_infos = TEMP_ARRAY(
+      wdev, &temp, VkComputePipelineCreateInfo, createInfoCount, pCreateInfos);
+   VkShaderModule* chained_modules = TEMP_ALLOC(
+      wdev, &temp, VkShaderModule, sizeof(VkShaderModule) * (createInfoCount + 1));
+   uint32_t chained_module_count = 0;
+   VkResult result = (create_infos && chained_modules)
+      ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   for (uint32_t i = 0; i < createInfoCount && result == VK_SUCCESS; i++) {
+      VkShaderModule module = VK_NULL_HANDLE;
+      dxvm_log_pipeline_pnext("compute", create_infos[i].pNext);
+      if (CHECK_FLAG("DXVM_STRIP_M5_PIPELINE_STRUCTS"))
+         dxvm_strip_pipeline_flags2(wdev, &temp, (VkBaseInStructure **) &create_infos[i].pNext);
+      result = dxvm_resolve_chained_shader_module(
+         wdev, &temp, &create_infos[i].stage, &module);
+      if (result != VK_SUCCESS)
+         break;
+      if (module != VK_NULL_HANDLE)
+         chained_modules[chained_module_count++] = module;
+   }
+
+   if (result == VK_SUCCESS)
+      result = CHECK(CreateComputePipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+
+   for (uint32_t i = 0; i < chained_module_count; i++)
+      CHECKV(DestroyShaderModule(device, chained_modules[i], NULL));
+
    free_temp_objects(&temp);
    return result;
 }
@@ -2345,5 +2909,33 @@ DXVM_CmdPipelineBarrier(
         memoryBarrierCount, pMemoryBarriers,
         bufferMemoryBarrierCount, pBufferMemoryBarriers,
         imageMemoryBarrierCount, pImageMemoryBarriers));
+    free_temp_objects(&temp);
+}
+
+/* DXVK 3.x records every barrier through vkCmdPipelineBarrier2, so the same
+ * stencil-aspect fixup the v1 entrypoint above applies must run here too.
+ * Deep-copy only the image barriers and patch our own copies. */
+DXVM_CmdPipelineBarrier2(
+    VkCommandBuffer commandBuffer,
+    const VkDependencyInfo* pDependencyInfo)
+{
+    VK_FROM_HANDLE(dxvm_command_buffer, base, commandBuffer);
+    struct temporary_objects temp;
+    list_inithead(&temp.objects);
+    VkDependencyInfo info = *pDependencyInfo;
+    if (info.imageMemoryBarrierCount > 0) {
+        VkImageMemoryBarrier2* barriers = TEMP_ARRAY(base->device, &temp, VkImageMemoryBarrier2,
+                                                     info.imageMemoryBarrierCount,
+                                                     pDependencyInfo->pImageMemoryBarriers);
+        info.pImageMemoryBarriers = barriers;
+        for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
+            struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
+            // VUID-VkImageMemoryBarrier2-subresourceRange-09601
+            if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+                barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
+            }
+        }
+    }
+    CHECKV(CmdPipelineBarrier2(commandBuffer, &info));
     free_temp_objects(&temp);
 }

@@ -368,7 +368,7 @@ def _generate_trampoline(command, dispatch_table="device->dispatch_table"):
         handle_wrap_logic.append(f"#endif")
     
     # Print if result failed
-    SPAMMY_COMMANDS = set(['AllocateDescriptorSets', 'GetPhysicalDeviceImageFormatProperties', 'GetEventStatus', 'GetQueryPoolResults'])
+    SPAMMY_COMMANDS = set(['AllocateDescriptorSets', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetEventStatus', 'GetQueryPoolResults'])
     if command.return_type == 'VkResult' and command.name not in SPAMMY_COMMANDS:
         logger = "WLOGE" if command.name not in ("AllocateDescriptorSets", "GetPhysicalDeviceImageFormatProperties") else "WLOG"
         handle_wrap_logic.append(f"    if (result != VK_SUCCESS) {{")

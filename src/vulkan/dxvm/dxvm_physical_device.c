@@ -75,10 +75,15 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
    if (dxvm_is_dxvk_1_10_3(pdevice))
       exts->EXT_depth_clip_enable = false;
 
+   /* KHR_present_wait is a known trip hazard on the Mali blob: DXVK 2.x/3.x
+    * call vkWaitForPresentKHR unconditionally once the extension is visible
+    * and that path faults natively, plus some drivers misreport timeline
+    * semaphore support anyway.  Disable it by default; set NO_PRESENT_WAIT=0
+    * to advertise it again. */
    exts->KHR_present_wait = exts->KHR_timeline_semaphore;
-   if (CHECK_FLAG("NO_PRESENT_WAIT")) {
+   if (check_flag("NO_PRESENT_WAIT", true)) {
       if (exts->KHR_present_wait) {
-         WLOG("Disabling KHR_present_wait, some drivers misreport KHR_timeline_semaphore support (e.g. Adreno 6XX, disable by setting NO_PRESENT_WAIT=0)");
+         WLOG("Disabling KHR_present_wait (default; set NO_PRESENT_WAIT=0 to enable)");
          exts->KHR_present_wait = false;
       }
    }
@@ -87,11 +92,37 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
    exts->EXT_transform_feedback = true;
    exts->EXT_host_query_reset = true;
    exts->EXT_custom_border_color = true;
-   if (!dxvm_is_dxvk_1_10_3(pdevice))
+   if (!dxvm_is_dxvk_1_10_3(pdevice) && !CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE"))
       exts->EXT_depth_clip_enable = true;
    exts->EXT_robustness2 = true;
    exts->KHR_maintenance5 = true;
    exts->KHR_maintenance6 = true;
+   if (CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
+      exts->EXT_depth_clip_enable = false;
+      WLOG("DXVM_NO_DEPTH_CLIP_ENABLE: hiding VK_EXT_depth_clip_enable");
+   }
+   if (CHECK_FLAG("DXVM_NO_MAINTENANCE5")) {
+      exts->KHR_maintenance5 = false;
+      exts->KHR_maintenance6 = false;
+      WLOG("DXVM_NO_MAINTENANCE5: hiding VK_KHR_maintenance5/6");
+   }
+   /* VK_KHR_maintenance6 is faked. DXVK 3.1.1 hard-requires it (it refuses the
+    * device otherwise: "Device does not support required feature
+    * 'maintenance6'"), so keep it advertised and emulate its commands in
+    * vkGetDeviceProcAddr. DXVM_NO_MAINTENANCE6=1 hides it for diagnostics. */
+   if (CHECK_FLAG("DXVM_NO_MAINTENANCE6")) {
+      exts->KHR_maintenance6 = false;
+      WLOG("DXVM_NO_MAINTENANCE6: hiding VK_KHR_maintenance6");
+   }
+   if (CHECK_FLAG("DXVM_NO_INCREMENTAL_PRESENT")) {
+      exts->KHR_incremental_present = false;
+      WLOG("DXVM_NO_INCREMENTAL_PRESENT: hiding VK_KHR_incremental_present");
+   }
+   if (CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1")) {
+      exts->EXT_swapchain_maintenance1 = false;
+      exts->KHR_present_id = false;
+      WLOG("DXVM_NO_SWAPCHAIN_MAINTENANCE1: hiding swapchain maintenance1 and present_id");
+   }
    // DEBUG: Disable VK_KHR_external_memory_fd to avoid dxvk assuming it has VK_KHR_external_memory_win32
    // exts->KHR_external_memory_fd = false;
 
@@ -227,7 +258,7 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       const bool old_dxvk = dxvm_is_dxvk_1_10_3(pdevice);
 
       supported_features->geometryShader = true;
-      supported_features->presentId = true;
+      supported_features->presentId = !CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1");
       supported_features->multiViewport = true;
       supported_features->depthClamp = true;
       supported_features->depthBiasClamp = true;
@@ -237,8 +268,9 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       supported_features->fillModeNonSolid = true;
       supported_features->shaderClipDistance = true;
       supported_features->shaderCullDistance = true;
-      supported_features->presentWait = supported_features->timelineSemaphore;
-      supported_features->swapchainMaintenance1 = true;
+      supported_features->presentWait = supported_features->timelineSemaphore &&
+                                        !check_flag("NO_PRESENT_WAIT", true);
+      supported_features->swapchainMaintenance1 = !CHECK_FLAG("DXVM_NO_SWAPCHAIN_MAINTENANCE1");
       supported_features->imageCompressionControlSwapchain = false;
 
       // dxvk extension features support
@@ -384,6 +416,29 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
          pdevice->needs_bc4_emulation = false;
       }
 
+      /* DXVM_FORCE_NO_BCN makes the wrapper behave as if the device had no BCn
+       * support at all (format properties are passed through raw too), so
+       * DXVK falls back to its own decompression path.  Diagnostic switch. */
+      if (CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
+         WLOGM("DXVM_FORCE_NO_BCN: hiding BCn support from the app");
+         pdevice->needs_bc1_emulation = false;
+         pdevice->needs_bc4_emulation = false;
+         /* Also clear the advertised feature: dxvm_spoof_core_features only
+          * ever sets textureCompressionBC=true, so without this DXVK still
+          * sees BC support and picks BCn images while emulation is off. */
+         pdevice->vk.supported_features.textureCompressionBC = false;
+         pdevice->base_supported_features.textureCompressionBC = false;
+      }
+
+      WLOGM("DXVM-MODE needs_bc1=%d needs_bc4=%d bcFeature=%d forceNoBcn=%d bcnLegacy=%d allowBlit=%d propsLegacy=%d",
+            pdevice->needs_bc1_emulation ? 1 : 0,
+            pdevice->needs_bc4_emulation ? 1 : 0,
+            pdevice->vk.supported_features.textureCompressionBC ? 1 : 0,
+            CHECK_FLAG("DXVM_FORCE_NO_BCN") ? 1 : 0,
+            CHECK_FLAG("DXVM_BCN_LEGACY") ? 1 : 0,
+            CHECK_FLAG("DXVM_ASTC_ALLOW_BLIT") ? 1 : 0,
+            CHECK_FLAG("DXVM_ASTC_PROPS_LEGACY") ? 1 : 0);
+
       if (CHECK_FLAG("NO_BC123_EMULATION")) {
          WLOG("Disabling BC123 emulation (disable by setting NO_BC123_EMULATION=0)");
          pdevice->needs_bc1_emulation = false;
@@ -501,7 +556,7 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
          }
          case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT:
          {
-            if (!old_dxvk) {
+            if (!old_dxvk && !CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
                VkPhysicalDeviceDepthClipEnableFeaturesEXT *features =
                   (VkPhysicalDeviceDepthClipEnableFeaturesEXT *) pnext;
                features->depthClipEnable = VK_TRUE;
@@ -523,14 +578,15 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
          {
             VkPhysicalDeviceMaintenance5FeaturesKHR *features =
                (VkPhysicalDeviceMaintenance5FeaturesKHR *) pnext;
-            features->maintenance5 = VK_TRUE;
+            features->maintenance5 = !CHECK_FLAG("DXVM_NO_MAINTENANCE5");
             break;
          }
          case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES_KHR:
          {
             VkPhysicalDeviceMaintenance6FeaturesKHR *features =
                (VkPhysicalDeviceMaintenance6FeaturesKHR *) pnext;
-            features->maintenance6 = VK_TRUE;
+            features->maintenance6 = !CHECK_FLAG("DXVM_NO_MAINTENANCE5") &&
+                                     !CHECK_FLAG("DXVM_NO_MAINTENANCE6");
             break;
          }
          default:
@@ -735,7 +791,8 @@ DXVM_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
    result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties2(
          physicalDevice, pImageFormatInfo, pImageFormatProperties);
-   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(pImageFormatInfo->format)) {
+   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(pImageFormatInfo->format) &&
+       !CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
       if (dxvm_bcn_astc_enabled()) {
          /* BCn -> ASTC emulation: try querying with ASTC target format */
          VkFormat astc_format = dxvm_bcn_to_astc_format(pImageFormatInfo->format);
@@ -842,13 +899,43 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
    struct vk_features *supported_features = &pdevice->base_supported_features;
 
    VkFormat targetFormat = format;
-   if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
+   if (is_bc_image_format(format) && !supported_features->textureCompressionBC &&
+       !CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
       if (dxvm_bcn_astc_enabled()) {
          /* BCn -> ASTC emulation: query real ASTC format properties */
          targetFormat = dxvm_bcn_to_astc_format(format);
          if (targetFormat != VK_FORMAT_UNDEFINED) {
             PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, targetFormat, pFormatProperties));
             /* Do NOT synthesize STORAGE_IMAGE_BIT, BLIT_SRC, STORAGE_TEXEL_BUFFER_BIT, VERTEX_BUFFER_BIT */
+            /* DXVM_ASTC_NO_BLIT clears the blit bits (diagnostic).  Note:
+             * DXVK 3.1.1 never queries BC format properties through this
+             * branch (verified via ASTC-PROPS-MODE logging), so the default
+             * keeps the driver's real ASTC bits; DXVK 1.10.3 does query v1. */
+            if (CHECK_FLAG("DXVM_ASTC_NO_BLIT")) {
+               pFormatProperties->optimalTilingFeatures &=
+                  ~(VkFormatFeatureFlags)(VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
+               pFormatProperties->linearTilingFeatures &=
+                  ~(VkFormatFeatureFlags)(VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
+            }
+            if (CHECK_FLAG("DXVM_ASTC_PROPS_LEGACY")) {
+               pFormatProperties->optimalTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+               pFormatProperties->linearTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+               pFormatProperties->bufferFeatures |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
+            }
+            {
+               static bool dxvm_props_mode_logged;
+               if (!dxvm_props_mode_logged) {
+                  dxvm_props_mode_logged = true;
+                  WLOGM("ASTC-PROPS-MODE fmt=%d optimal=0x%x linear=0x%x blitOptimal=%d allowBlit=%d propsLegacy=%d",
+                        format,
+                        pFormatProperties->optimalTilingFeatures,
+                        pFormatProperties->linearTilingFeatures,
+                        (pFormatProperties->optimalTilingFeatures &
+                         (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) ? 1 : 0,
+                        CHECK_FLAG("DXVM_ASTC_ALLOW_BLIT") ? 1 : 0,
+                        CHECK_FLAG("DXVM_ASTC_PROPS_LEGACY") ? 1 : 0);
+               }
+            }
             return;
          }
          /* Fallback to legacy if no ASTC mapping */
@@ -866,5 +953,37 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
       PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, format, pFormatProperties));
       return;
    }
+}
+
+/* DXVK 2.x/3.x query format support through vkGetPhysicalDeviceFormatProperties2
+ * (with a VkFormatProperties3 chained in pNext), not the v1 entrypoint.  The v2
+ * entrypoint used to fall straight through to the driver, so DXVK saw the raw
+ * Mali answer: every BCn format looked unsupported and apps (e.g. BCnBench)
+ * skipped their BC paths, and BCn shader resource views failed to create, even
+ * though the BCn -> ASTC emulation was live.  Reuse the v1 translation and
+ * mirror the result into the chained VkFormatProperties3 that DXVK 3.x reads. */
+DXVM_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
+                                        VkFormat format,
+                                        VkFormatProperties2* pFormatProperties)
+{
+   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+   struct vk_features *supported_features = &pdevice->base_supported_features;
+
+   if (is_bc_image_format(format) && !supported_features->textureCompressionBC &&
+       !CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
+      __dxvm_GetPhysicalDeviceFormatProperties(physicalDevice, format,
+                                               &pFormatProperties->formatProperties);
+      VkFormatProperties3 *fp3 =
+         __vk_find_struct((void *) pFormatProperties->pNext,
+                          VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3);
+      if (fp3) {
+         fp3->linearTilingFeatures  = pFormatProperties->formatProperties.linearTilingFeatures;
+         fp3->optimalTilingFeatures = pFormatProperties->formatProperties.optimalTilingFeatures;
+         fp3->bufferFeatures        = pFormatProperties->formatProperties.bufferFeatures;
+      }
+      return;
+   }
+
+   PCHECKV(GetPhysicalDeviceFormatProperties2(physicalDevice, format, pFormatProperties));
 }
 

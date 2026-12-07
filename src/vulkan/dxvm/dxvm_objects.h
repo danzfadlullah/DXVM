@@ -132,6 +132,11 @@ struct dxvm_device {
     VkDeviceMemory null_image_memory;
     VkImageView null_image_view;
     VkSampler null_sampler;
+
+    /* Deferred destruction for staging resources (see dxvm_objects.c). */
+    struct list_head staging_graveyard;
+    uint32_t staging_graveyard_count;
+    bool staging_graveyard_ready;
 };
 
 VK_DEFINE_HANDLE_CASTS(dxvm_device, vk.base, VkDevice,
@@ -165,6 +170,10 @@ struct dxvm_device_memory {
    VkDeviceMemory dispatch_handle;
    const VkAllocationCallbacks *alloc;
 };
+
+struct dxvm_device_memory *
+dxvm_device_memory_from_handle(struct dxvm_device *device,
+                               VkDeviceMemory handle);
 
 VkResult enumerate_physical_device(struct vk_instance *_instance);
 void destroy_physical_device(struct vk_physical_device *pdevice);
@@ -216,11 +225,14 @@ void add_staging_resource_to(
     void* handle,
     void* parent);
 
+void dxvm_drain_staging_graveyard(struct dxvm_device *device);
+
 void free_staging_resources_if_ready(
-    struct dxvm_device *device, 
-    void* handle, 
+    struct dxvm_device *device,
+    void* handle,
     struct list_head* list,
     bool cleanup_everything);
+
 
 static void free_staging_resources_final(struct dxvm_device *device, 
                                          void* handle, 
