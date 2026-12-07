@@ -125,8 +125,6 @@ DXVM_CreateImage(VkDevice _device,
       create_info->format = new_format;
       /* ASTC emulated images support transfer + sampled.  Keep TRANSFER_SRC:
        * callers may still copy from the image (e.g. mip generation). */
-      const VkImageUsageFlags dxvm_req_usage = create_info->usage;
-      const VkImageCreateFlags dxvm_req_flags = create_info->flags;
       create_info->usage = (create_info->usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                                   VK_IMAGE_USAGE_SAMPLED_BIT))
@@ -134,12 +132,6 @@ DXVM_CreateImage(VkDevice _device,
                          | VK_IMAGE_USAGE_SAMPLED_BIT;
       create_info->flags &= 0xffffff7f;
       create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-      if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG"))
-         WLOGM("ASTC-IMG %ux%u fmt=%d->%d req_usage=0x%x kept_usage=0x%x dropped=0x%x req_flags=0x%x",
-              pCreateInfo->extent.width, pCreateInfo->extent.height,
-              original_format, create_info->format, dxvm_req_usage,
-              create_info->usage, dxvm_req_usage & ~create_info->usage,
-              dxvm_req_flags);
       view_format = new_format;
 
       /* Advertise both the linear and sRGB ASTC view formats. The image stays
@@ -147,9 +139,7 @@ DXVM_CreateImage(VkDevice _device,
        * for D3DSAMP_SRGBTEXTURE, instead of being pinned back to linear. */
       astc_view_formats[0] = new_format;
       astc_view_format_count = 1;
-      /* DXVM_ASTC_NO_SRGB_VIEW=1 restores the pre-v0.4.14 behaviour (linear
-       * ASTC views only) for bisecting sRGB-view related corruption. */
-      if (!CHECK_FLAG("DXVM_ASTC_NO_SRGB_VIEW")) {
+      {
          VkFormat astc_alt = dxvm_astc_srgb_counterpart(new_format);
          if (astc_alt != VK_FORMAT_UNDEFINED && astc_alt != new_format)
             astc_view_formats[astc_view_format_count++] = astc_alt;
@@ -263,15 +253,10 @@ DXVM_CreateImageView(
              * the image format: an sRGB BCn view must become the sRGB ASTC
              * format so D3D9's D3DSAMP_SRGBTEXTURE decode is preserved. Legacy
              * (non-ASTC) and depth-stencil paths keep the image format. */
-            VkFormat mapped = (wimg->is_bcn_astc && !CHECK_FLAG("DXVM_ASTC_NO_SRGB_VIEW")) ?
+            VkFormat mapped = wimg->is_bcn_astc ?
                dxvm_bcn_to_astc_format(ci.format) : VK_FORMAT_UNDEFINED;
             VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
             WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
-            if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG"))
-               WLOGM("ASTC-VIEW view_fmt=%d->%d img_fmt=%d orig=%d mip=%u+%u layers=%u+%u",
-                    ci.format, target, wimg->format, wimg->original_format,
-                    ci.subresourceRange.baseMipLevel, ci.subresourceRange.levelCount,
-                    ci.subresourceRange.baseArrayLayer, ci.subresourceRange.layerCount);
             ci.format = target;
             // VUID-VkImageViewCreateInfo-subresourceRange-09594
             if (!HAS_STENCIL(wimg->format) && (ci.subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
