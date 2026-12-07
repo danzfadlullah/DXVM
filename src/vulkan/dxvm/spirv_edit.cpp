@@ -14,6 +14,21 @@ extern "C" {
 #include "spirv-tools/spirv-tools/libspirv.hpp"
 
 
+/* DXVK's D3D9 shaders use VK_KHR_uniform_buffer_standard_layout (and can use
+ * relaxed/scalar block layout) for their constant buffers. SPIRV-Tools'
+ * default validator rejects such modules, which made every Mali shader pass
+ * fail on D3D9 and left the raw shader to trip up the driver (crash in
+ * vkCreateGraphicsPipelines). Skip the block-layout check; the Mali driver
+ * remains the final validator. */
+static spvtools::ValidatorOptions
+dxvm_validator_options()
+{
+    spvtools::ValidatorOptions options;
+    options.SetSkipBlockLayout(true);
+    return options;
+}
+
+
 /* Termux builds link leegao's patched SPIRV-Tools which provides three
  * Mali-specific passes.  Distribution SPIRV-Tools does not, so fall back to
  * passing the module through unchanged and record the limitation. */
@@ -30,7 +45,7 @@ dxvm_copy_spirv(const uint32_t* spirv_binary, size_t spirv_word_count, SpirvCode
 
 extern "C"
 void log_disassembly_to_cmd_log(const uint32_t* spirv_binary, size_t spirv_word_count) {
-    spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_1_SPIRV_1_4);
+    spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_3);
     std::string disassembly;
     tools.Disassemble({spirv_binary, spirv_binary + spirv_word_count}, &disassembly, SPV_BINARY_TO_TEXT_OPTION_FRIENDLY_NAMES);
     VK_CMD_PRINTF("%s", disassembly.c_str());
@@ -63,7 +78,7 @@ void LogDisassembly(const std::string& title, const std::vector<uint32_t>& binar
     if (!CHECK_FLAG("LOG_DISASSEMBLY") && !CAN_LOG(LOG_LEVEL_ALL)) {
         return;
     }
-    spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_1_SPIRV_1_4);
+    spvtools::SpirvTools tools(SPV_ENV_VULKAN_1_3);
     std::string disassembly;
     tools.Disassemble(binary, &disassembly, SPV_BINARY_TO_TEXT_OPTION_FRIENDLY_NAMES);
     WLOG("--- Disassembly: %s --- (id=%d)", title.c_str(), id);
@@ -96,7 +111,7 @@ void OptimizerMessageConsumer(spv_message_level_t level, const char* source,
 
 extern "C"
 int optimize_spirv_for_size(const uint32_t* spirv_binary, size_t spirv_word_count, SpirvCode* out) {
-    spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_1_SPIRV_1_4);
+    spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_3);
 
     optimizer.SetMessageConsumer([&](spv_message_level_t level, const char* source, const spv_position_t& position, const char* message) {
         OptimizerMessageConsumer(level, source, position, message, 0);
@@ -112,7 +127,7 @@ int optimize_spirv_for_size(const uint32_t* spirv_binary, size_t spirv_word_coun
     WLOGD("Original SPIR-V Word Count %d", spirv_word_count);
 
     std::vector<uint32_t> optimized_binary;
-    bool success = optimizer.Run(spirv_binary, spirv_word_count, &optimized_binary);
+    bool success = optimizer.Run(spirv_binary, spirv_word_count, &optimized_binary, dxvm_validator_options(), false);
 
     if (!success) {
         WLOGE("SPIRV editing failed");
@@ -138,7 +153,7 @@ extern "C"
 int lower_eliminate_clip_distance(const uint32_t* spirv_binary, size_t spirv_word_count, SpirvCode* out) {
     static int counter = 0;
     int id = counter++;
-    spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_1_SPIRV_1_4);
+    spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_3);
 
     optimizer.SetMessageConsumer([&](spv_message_level_t level, const char* source, const spv_position_t& position, const char* message) {
         OptimizerMessageConsumer(level, source, position, message, id);
@@ -157,7 +172,7 @@ int lower_eliminate_clip_distance(const uint32_t* spirv_binary, size_t spirv_wor
     }
 
     std::vector<uint32_t> optimized_binary;
-    if (!optimizer.Run(spirv_binary, spirv_word_count, &optimized_binary)) {
+    if (!optimizer.Run(spirv_binary, spirv_word_count, &optimized_binary, dxvm_validator_options(), false)) {
         WLOGE("RemoveClipDistancePass failed");
         return 1;
     }
@@ -184,7 +199,7 @@ extern "C"
 int fix_mali_spec_composite_constants(const uint32_t* spirv_binary, size_t spirv_word_count, SpirvCode* out) {
    static int counter = 0;
    int id = counter++;
-   spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_1_SPIRV_1_4);
+   spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_3);
 
    optimizer.SetMessageConsumer([&](spv_message_level_t level, const char* source, const spv_position_t& position, const char* message) {
        OptimizerMessageConsumer(level, source, position, message, id);
@@ -199,7 +214,7 @@ int fix_mali_spec_composite_constants(const uint32_t* spirv_binary, size_t spirv
 #endif
 
    std::vector<uint32_t> optimized_binary;
-   if (!optimizer.Run(spirv_binary, spirv_word_count, &optimized_binary)) {
+   if (!optimizer.Run(spirv_binary, spirv_word_count, &optimized_binary, dxvm_validator_options(), false)) {
       WLOGE("FixMaliSpecConstantCompositePass failed");
       return 1;
    }
@@ -223,7 +238,7 @@ extern "C"
 int add_optimization_barriers(const uint32_t* spirv_binary, size_t spirv_word_count, SpirvCode* out) {
    static int counter = 0;
    int id = counter++;
-   spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_1_SPIRV_1_4);
+   spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_3);
 
    optimizer.SetMessageConsumer([&](spv_message_level_t level, const char* source, const spv_position_t& position, const char* message) {
        OptimizerMessageConsumer(level, source, position, message, id);
@@ -237,7 +252,7 @@ int add_optimization_barriers(const uint32_t* spirv_binary, size_t spirv_word_co
 #endif
 
    std::vector<uint32_t> optimized_binary;
-   if (!optimizer.Run(spirv_binary, spirv_word_count, &optimized_binary)) {
+   if (!optimizer.Run(spirv_binary, spirv_word_count, &optimized_binary, dxvm_validator_options(), false)) {
       WLOGE("AddOptimizationBarrierPass failed");
       return 1;
    }
