@@ -441,6 +441,49 @@ DXVM_GetDeviceQueue2(VkDevice _device, const VkDeviceQueueInfo2* pQueueInfo,
    *pQueue = queue ? vk_queue_to_handle(queue) : VK_NULL_HANDLE;
 }
 
+/* The Mali blob does not implement vkGetDeviceImageSubresourceLayout
+ * (dispatch entry is NULL). DXVK 3.x calls the KHR entrypoint without a
+ * NULL check for DIRECT-map textures, so forwarding segfaults and hiding
+ * jumps to NULL. Emulate: create a temporary image (BC formats mapped to
+ * their ASTC target, as real wrapper images are) and query the legacy
+ * core layout from it. */
+static VKAPI_ATTR void VKAPI_CALL
+dxvm_emulated_GetDeviceImageSubresourceLayoutKHR(VkDevice _device,
+                                        const VkDeviceImageSubresourceInfo *pInfo,
+                                        VkSubresourceLayout2 *pLayout)
+{
+   VK_FROM_HANDLE(dxvm_device, device, _device);
+   if (!pLayout)
+      return;
+   pLayout->subresourceLayout = (VkSubresourceLayout) { 0 };
+   if (!device || !pInfo || !pInfo->pCreateInfo || !pInfo->pSubresource)
+      return;
+
+   if (device->dispatch_table.GetDeviceImageSubresourceLayoutKHR) {
+      device->dispatch_table.GetDeviceImageSubresourceLayoutKHR(
+         device->dispatch_handle, pInfo, pLayout);
+      return;
+   }
+
+   VkImageCreateInfo ci = *pInfo->pCreateInfo;
+   ci.pNext = NULL;
+   ci.flags &= ~(VkImageCreateFlags) VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT;
+   if (is_bc_image_format(ci.format) && dxvm_bcn_astc_enabled()) {
+      VkFormat astc_format = dxvm_bcn_to_astc_format(ci.format);
+      if (astc_format != VK_FORMAT_UNDEFINED)
+         ci.format = astc_format;
+   }
+
+   VkImage temp_image = VK_NULL_HANDLE;
+   if (device->dispatch_table.CreateImage(device->dispatch_handle, &ci, NULL,
+                                          &temp_image) == VK_SUCCESS && temp_image) {
+      device->dispatch_table.GetImageSubresourceLayout(
+         device->dispatch_handle, temp_image,
+         &pInfo->pSubresource->imageSubresource, &pLayout->subresourceLayout);
+      device->dispatch_table.DestroyImage(device->dispatch_handle, temp_image, NULL);
+   }
+}
+
 /* Mali blobs do not really implement VK_KHR_maintenance5; forwarding
  * vkCmdBindIndexBuffer2 produces wrong index lookups (verified: DXVK 2.x
  * rendering turns into garbage while calling it ~1000x). Bind the legacy way
@@ -510,6 +553,20 @@ DXVM_GetDeviceProcAddr(VkDevice _device, const char* pName) {
             return NULL;
          }
       }
+   }
+
+   if (pName && strcmp(pName, "vkGetDeviceImageSubresourceLayoutKHR") == 0)
+      return (PFN_vkVoidFunction) dxvm_emulated_GetDeviceImageSubresourceLayoutKHR;
+
+   /* The Mali blob implements none of the vkGetImageSubresourceLayout2
+    * family (dispatch entries are NULL). Hide those entrypoints so callers
+    * fall back to the legacy core query. The KHR device-layout query is
+    * emulated above and must stay visible: DXVK calls it unchecked. */
+   if (pName && (strcmp(pName, "vkGetImageSubresourceLayout2") == 0 ||
+                 strcmp(pName, "vkGetImageSubresourceLayout2KHR") == 0 ||
+                 strcmp(pName, "vkGetImageSubresourceLayout2EXT") == 0)) {
+      WLOG("DXVM: hiding %s (not implemented by driver)", pName);
+      return NULL;
    }
 
    /* VK_KHR_maintenance5/6 are faked on this driver. DXVK resolves their
