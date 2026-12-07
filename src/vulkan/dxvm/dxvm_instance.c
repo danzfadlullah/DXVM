@@ -387,7 +387,7 @@ static VkResult dxvm_vulkan_init()
 
    /* Build provenance marker: lets device logs distinguish this patched
     * wrapper from the stock v0.3.4 package. */
-   WLOGM("DXVM build tag: %s", "v0.4.31-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw+fprop2+srgbview+logn+pdiag2+nosrgb+imgdiag+nobcn2+props+envlog+srchash+calias+swdef");
+   WLOGM("DXVM build tag: %s", "v" DXVM_BRAND_VERSION "-os1+clean1");
 
    if (!vulkan_library_init())
       return VK_ERROR_INCOMPATIBLE_DRIVER;

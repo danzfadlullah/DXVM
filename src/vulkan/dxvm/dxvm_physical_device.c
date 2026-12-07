@@ -354,7 +354,6 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
 
 #define DXVK(a, b, c) (a * 0x400000 + b * 0x1000 + c);
       bool is_dxvk_2_plus = is_dxvk && instance->vk.app_info.engine_version >= DXVK(2, 0, 0);
-      bool is_dxvk_1_10_3 = is_dxvk && instance->vk.app_info.engine_version == DXVK(1, 10, 3);
 
       WLOGD("AppInfo: app_name = %s, engine_name = %s, engine_version = %x",
          instance->vk.app_info.app_name ? instance->vk.app_info.app_name : "(unknown)",
@@ -416,28 +415,12 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
          pdevice->needs_bc4_emulation = false;
       }
 
-      /* DXVM_FORCE_NO_BCN makes the wrapper behave as if the device had no BCn
-       * support at all (format properties are passed through raw too), so
-       * DXVK falls back to its own decompression path.  Diagnostic switch. */
-      if (CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
-         WLOGM("DXVM_FORCE_NO_BCN: hiding BCn support from the app");
-         pdevice->needs_bc1_emulation = false;
-         pdevice->needs_bc4_emulation = false;
-         /* Also clear the advertised feature: dxvm_spoof_core_features only
-          * ever sets textureCompressionBC=true, so without this DXVK still
-          * sees BC support and picks BCn images while emulation is off. */
-         pdevice->vk.supported_features.textureCompressionBC = false;
-         pdevice->base_supported_features.textureCompressionBC = false;
-      }
 
-      WLOGM("DXVM-MODE needs_bc1=%d needs_bc4=%d bcFeature=%d forceNoBcn=%d bcnLegacy=%d allowBlit=%d propsLegacy=%d",
+      WLOGM("DXVM-MODE needs_bc1=%d needs_bc4=%d bcFeature=%d bcnLegacy=%d",
             pdevice->needs_bc1_emulation ? 1 : 0,
             pdevice->needs_bc4_emulation ? 1 : 0,
             pdevice->vk.supported_features.textureCompressionBC ? 1 : 0,
-            CHECK_FLAG("DXVM_FORCE_NO_BCN") ? 1 : 0,
-            CHECK_FLAG("DXVM_BCN_LEGACY") ? 1 : 0,
-            CHECK_FLAG("DXVM_ASTC_ALLOW_BLIT") ? 1 : 0,
-            CHECK_FLAG("DXVM_ASTC_PROPS_LEGACY") ? 1 : 0);
+            CHECK_FLAG("DXVM_BCN_LEGACY") ? 1 : 0);
 
       if (CHECK_FLAG("NO_BC123_EMULATION")) {
          WLOG("Disabling BC123 emulation (disable by setting NO_BC123_EMULATION=0)");
@@ -606,8 +589,8 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
     * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
    char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
    const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
-   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s)", prefix,
-            pProperties->properties.deviceName);
+   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
+            pProperties->properties.deviceName, DXVM_BRAND_VERSION);
    memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
 
    /* DXVK 3.x probes these limits. DXVM clamps the viewport count at command
@@ -791,8 +774,7 @@ DXVM_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
    result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties2(
          physicalDevice, pImageFormatInfo, pImageFormatProperties);
-   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(pImageFormatInfo->format) &&
-       !CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
+   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(pImageFormatInfo->format)) {
       if (dxvm_bcn_astc_enabled()) {
          /* BCn -> ASTC emulation: try querying with ASTC target format */
          VkFormat astc_format = dxvm_bcn_to_astc_format(pImageFormatInfo->format);
@@ -899,43 +881,13 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
    struct vk_features *supported_features = &pdevice->base_supported_features;
 
    VkFormat targetFormat = format;
-   if (is_bc_image_format(format) && !supported_features->textureCompressionBC &&
-       !CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
+   if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
       if (dxvm_bcn_astc_enabled()) {
          /* BCn -> ASTC emulation: query real ASTC format properties */
          targetFormat = dxvm_bcn_to_astc_format(format);
          if (targetFormat != VK_FORMAT_UNDEFINED) {
             PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, targetFormat, pFormatProperties));
             /* Do NOT synthesize STORAGE_IMAGE_BIT, BLIT_SRC, STORAGE_TEXEL_BUFFER_BIT, VERTEX_BUFFER_BIT */
-            /* DXVM_ASTC_NO_BLIT clears the blit bits (diagnostic).  Note:
-             * DXVK 3.1.1 never queries BC format properties through this
-             * branch (verified via ASTC-PROPS-MODE logging), so the default
-             * keeps the driver's real ASTC bits; DXVK 1.10.3 does query v1. */
-            if (CHECK_FLAG("DXVM_ASTC_NO_BLIT")) {
-               pFormatProperties->optimalTilingFeatures &=
-                  ~(VkFormatFeatureFlags)(VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
-               pFormatProperties->linearTilingFeatures &=
-                  ~(VkFormatFeatureFlags)(VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
-            }
-            if (CHECK_FLAG("DXVM_ASTC_PROPS_LEGACY")) {
-               pFormatProperties->optimalTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
-               pFormatProperties->linearTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
-               pFormatProperties->bufferFeatures |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
-            }
-            {
-               static bool dxvm_props_mode_logged;
-               if (!dxvm_props_mode_logged) {
-                  dxvm_props_mode_logged = true;
-                  WLOGM("ASTC-PROPS-MODE fmt=%d optimal=0x%x linear=0x%x blitOptimal=%d allowBlit=%d propsLegacy=%d",
-                        format,
-                        pFormatProperties->optimalTilingFeatures,
-                        pFormatProperties->linearTilingFeatures,
-                        (pFormatProperties->optimalTilingFeatures &
-                         (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) ? 1 : 0,
-                        CHECK_FLAG("DXVM_ASTC_ALLOW_BLIT") ? 1 : 0,
-                        CHECK_FLAG("DXVM_ASTC_PROPS_LEGACY") ? 1 : 0);
-               }
-            }
             return;
          }
          /* Fallback to legacy if no ASTC mapping */
@@ -969,8 +921,7 @@ DXVM_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
    struct vk_features *supported_features = &pdevice->base_supported_features;
 
-   if (is_bc_image_format(format) && !supported_features->textureCompressionBC &&
-       !CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
+   if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
       __dxvm_GetPhysicalDeviceFormatProperties(physicalDevice, format,
                                                &pFormatProperties->formatProperties);
       VkFormatProperties3 *fp3 =

@@ -48,6 +48,20 @@ def cp(src, dst, mode=0o660):
     os.chmod(dst, mode)
 
 
+def strip_binary(path):
+    """Strip debug/symbol sections from the staged wrapper (runtime never
+    loads them; keeps the release package small).  Tool search order:
+    $STRIP, llvm-strip, llvm-strip-18, strip."""
+    tool = (os.environ.get("STRIP") or shutil.which("llvm-strip")
+            or shutil.which("llvm-strip-18") or shutil.which("strip"))
+    if not tool:
+        print("warning: no strip tool found, packaging unstripped wrapper")
+        return
+    before = path.stat().st_size
+    subprocess.run([tool, "-s", str(path)], check=True)
+    print(f"stripped {path.name}: {before} -> {path.stat().st_size} bytes ({tool})")
+
+
 def write_json(path, data):
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=4, sort_keys=True, separators=(",", ": "))
@@ -71,6 +85,7 @@ def main():
         mkdir(STAGE / part)
 
     cp(args.so, STAGE / "usr/lib/libvulkan_wrapper.so")
+    strip_binary(STAGE / "usr/lib/libvulkan_wrapper.so")
     cp(args.layer, STAGE / "usr/lib/libdxvm_wsi_layer.so")
 
     for name in HELPERS:
