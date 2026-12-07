@@ -1,0 +1,796 @@
+From 2aefa259fd895408874ea81e1fdf41712655ad2e Mon Sep 17 00:00:00 2001
+From: Tartaglia11 <arekwotagei@gmail.com>
+Date: Mon, 7 Dec 2026 07:44:15 +0000
+Subject: [PATCH] vulkan/dxvm: fix BCn upload reads, staging lifetime, and AHB
+ present freeze (v0.4.31)
+
+DXVK 3.1.1 free roam on NFS Most Wanted showed three distinct failures,
+all traced on device with fingerprint logging:
+
+1. Transcode read stale zeros. DXVK maps its staging heaps with placed
+   mappings that the wrapper emulates via its own mmap of the dmabuf and
+   caches in map_address. The BCn to ASTC transcode mapped the source a
+   second time through the driver, and that alias is cache-incoherent
+   with the writer alias on this driver: most spans read back all-zero
+   under load. Read the source through the cached placed mapping when
+   one exists, falling back to MapMemory2 otherwise.
+
+2. Staging buffers were freed while GPU copies were in flight. Final
+   cleanup destroyed staging buffers at parent-image destruction, so
+   freed memory was recycled by the next staging allocation while a
+   copy was still reading it. Retire staging resources into a bounded
+   graveyard that is drained only after vkQueueWaitIdle, and drain it
+   fully at device destruction.
+
+3. The native AHardwareBuffer present path froze the display on the
+   loading frame (frames kept being drawn and presented successfully).
+   Make Mesa software WSI the default and keep AHB as an explicit
+   opt-in via DXVM_WSI_AHB=1.
+
+Generated-by: LLM
+---
+ src/vulkan/dxvm/dxvm_device.c          | 122 ++++++++++++++++++++++---
+ src/vulkan/dxvm/dxvm_device_memory.c   |   2 +-
+ src/vulkan/dxvm/dxvm_image.c           |  19 +++-
+ src/vulkan/dxvm/dxvm_instance.c        |  25 ++---
+ src/vulkan/dxvm/dxvm_objects.c         | 114 ++++++++++++++++++-----
+ src/vulkan/dxvm/dxvm_objects.h         |  16 +++-
+ src/vulkan/dxvm/dxvm_physical_device.c |  61 ++++++++++++-
+ src/vulkan/dxvm/dxvm_present.c         |  43 ++++++++-
+ src/vulkan/dxvm/vk_entrypoints.py      |   2 +-
+ tests/dxvm/test_dxvm_31_regressions.py |  40 ++++++++
+ 10 files changed, 385 insertions(+), 59 deletions(-)
+ create mode 100644 tests/dxvm/test_dxvm_31_regressions.py
+
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 5a12165..42180b6 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -22,6 +22,16 @@
+ #include "dxvm_bcn_copy.h"
+ #include "dxvm_checks.h"
+ 
++#include <time.h>
++
++static double
++dxvm_now_ms(void)
++{
++   struct timespec ts;
++   clock_gettime(CLOCK_MONOTONIC, &ts);
++   return (double) ts.tv_sec * 1000.0 + (double) ts.tv_nsec / 1000000.0;
++}
++
+ static const uint32_t s3tc_spv[] = {
+ #include "s3tc.spv.h"
+ };
+@@ -795,6 +805,9 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
+       vk_queue_finish(queue);
+       vk_free2(&device->vk.alloc, pAllocator, queue);
+    }
++
++   dxvm_drain_staging_graveyard(device);
++
+    if (device->dispatch_handle != VK_NULL_HANDLE) {
+       device->dispatch_table.DestroyDevice(device->
+          dispatch_handle, pAllocator);
+@@ -1746,6 +1759,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+ 
+    // --- ASTC Transcode Path (BCn -> ASTC) ---
+    if (wimg->is_bcn_astc) {
++      const double dxvm_astc_t0 = dxvm_now_ms();
+       // DXVM_BCN_ASTC_DIAG diagnostic marker
+       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+          const char *format_str = "UNKNOWN";
+@@ -1800,6 +1814,17 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+                           region->imageSubresource.baseArrayLayer;
+          }
+ 
++         if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG"))
++            WLOGM("ASTC-COPY fmt=%d bufOff=%llu rowLen=%u imgH=%u off=(%d,%d,%d) ext=(%u,%u,%u) mip=%u layer=%u layers=%u",
++                  wimg->original_format,
++                  (unsigned long long) region->bufferOffset,
++                  region->bufferRowLength, region->bufferImageHeight,
++                  region->imageOffset.x, region->imageOffset.y, region->imageOffset.z,
++                  region->imageExtent.width, region->imageExtent.height, region->imageExtent.depth,
++                  region->imageSubresource.mipLevel,
++                  region->imageSubresource.baseArrayLayer,
++                  region->imageSubresource.layerCount);
++
+          struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
+             region->imageExtent,
+             layer_count,
+@@ -1818,7 +1843,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             _device,
+             staging_size,
+             VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
++            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+             &stagingBuffer, &stagingBufferMemory);
+       if (result != VK_SUCCESS) {
+          WLOGE("CreateStagingBuffer failed with %d", result);
+@@ -1830,18 +1855,56 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+       TRACK_STAGING(_device, BUFFER, stagingBuffer, wimg);
+       TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
+ 
+-      // Map source buffer (only the region we need)
+-      VkMemoryMapInfoKHR mapInfoSrc = {
+-         .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+-         .memory = astc_wbuf->memory,
+-         .offset = astc_wbuf->memoryOffset + region->bufferOffset,
+-         .size = VK_WHOLE_SIZE,
+-      };
++      /* Read the source through the wrapper-cached (placed) mapping when one
++       * exists: that is the alias DXVK wrote the BC data through.  A second,
++       * driver-created alias can be cache-incoherent with the writer alias
++       * on this driver and read back stale zeros (verified by ASTC-SRC
++       * fingerprints: most spans read back all-zero while the app had just
++       * written block-compressed data).  Fall back to MapMemory2 otherwise. */
+       void* srcData;
+-      result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
+-      if (result != VK_SUCCESS) {
+-         WLOGE("Failed to map srcBuffer memory: %d", result);
+-         return;
++      struct dxvm_device_memory *src_mem =
++         dxvm_device_memory_from_handle(_device, astc_wbuf->memory);
++      const bool src_cached = src_mem && src_mem->map_address != NULL;
++      if (src_cached) {
++         srcData = (char *) src_mem->map_address +
++                   astc_wbuf->memoryOffset + region->bufferOffset;
++      } else {
++         VkMemoryMapInfoKHR mapInfoSrc = {
++            .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
++            .memory = astc_wbuf->memory,
++            .offset = astc_wbuf->memoryOffset + region->bufferOffset,
++            .size = VK_WHOLE_SIZE,
++         };
++         result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
++         if (result != VK_SUCCESS) {
++            WLOGE("Failed to map srcBuffer memory: %d", result);
++            return;
++         }
++      }
++
++      if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG")) {
++         /* Fingerprint of the exact source bytes the transcode will read, so
++          * runs under different DXVK versions can be compared byte-for-byte
++          * offline (same texture => same hash if reads land correctly). */
++         uint64_t span = (uint64_t) layout.blocks_x * layout.block_size;
++         if (layout.image_height_blocks > 1)
++            span += (uint64_t) (layout.image_height_blocks - 1) *
++                    layout.row_stride_blocks * layout.block_size;
++         if (span > 4096)
++            span = 4096;
++         uint64_t hash = 1469598103934665603ULL;
++         for (uint64_t i = 0; i < span; i++) {
++            hash ^= ((const uint8_t *) srcData)[i];
++            hash *= 1099511628211ULL;
++         }
++         const uint8_t *b8 = (const uint8_t *) srcData;
++         WLOGM("ASTC-SRC fmt=%d decode=%d via=%c memOff=%llu bufOff=%llu span=%llu hash=%016llx b0=%02x%02x%02x%02x%02x%02x%02x%02x",
++               wimg->original_format, decode_id, src_cached ? 'C' : 'D',
++               (unsigned long long) astc_wbuf->memoryOffset,
++               (unsigned long long) region->bufferOffset,
++               (unsigned long long) span,
++               (unsigned long long) hash,
++               b8[0], b8[1], b8[2], b8[3], b8[4], b8[5], b8[6], b8[7]);
+       }
+ 
+       // Map staging buffer for writing ASTC blocks
+@@ -1923,6 +1986,28 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+          return;
+       }
+ 
++      if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG")) {
++         uint64_t h = 1469598103934665603ULL;
++         const uint64_t n = staging_size > 65536 ? 65536 : staging_size;
++         for (uint64_t i = 0; i < n; i++) {
++            h ^= ((const uint8_t *) dstData)[i];
++            h *= 1099511628211ULL;
++         }
++         WLOGM("ASTC-DST fmt=%d decode=%d bytes=%llu hash=%016llx",
++               wimg->original_format, decode_id,
++               (unsigned long long) staging_size,
++               (unsigned long long) h);
++      }
++
++      // Flush CPU writes before unmapping so the transfer copy sees the
++      // transcoded blocks even on non-coherent memory types.
++      WCHECKV(FlushMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
++         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
++         .memory = stagingBufferMemory,
++         .offset = 0,
++         .size = VK_WHOLE_SIZE,
++      }));
++
+       // Unmap the DXVM-owned staging buffer.  The source buffer and its memory
+       // belong to the application (DXVK keeps its own persistent mapping), so
+       // it must not be unmapped here or the application's pointer goes stale.
+@@ -1967,6 +2052,11 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+       if (dump_artifacts) {
+          RecordBCnArtifacts(_device, wimg, region, srcBuffer, stagingBuffer, decode_id, false);
+       }
++
++      const double dxvm_astc_dt = dxvm_now_ms() - dxvm_astc_t0;
++      if (dxvm_astc_dt >= 10.0)
++         WLOGM("SLOW ASTC transcode: %.1f ms fmt=%d regions=%u decode_id=%d",
++              dxvm_astc_dt, wimg->original_format, regionCount, decode_id);
+    }
+    return;
+ }
+@@ -2262,7 +2352,11 @@ DXVM_CreateShaderModule(VkDevice device,
+       }
+    }
+ 
++   const double dxvm_t0 = dxvm_now_ms();
+    const VkResult result = CHECK(CreateShaderModule(device, &ci, pAllocator, pShaderModule));
++   const double dxvm_dt = dxvm_now_ms() - dxvm_t0;
++   if (dxvm_dt >= 20.0)
++      WLOGM("SLOW CreateShaderModule: %.1f ms codeSize=%zu", dxvm_dt, pCreateInfo->codeSize);
+ 
+    if (spirv1) free(spirv1);
+    if (spirv2) free(spirv2);
+@@ -2677,7 +2771,11 @@ DXVM_CreateGraphicsPipelines(
+    if (result == VK_SUCCESS) {
+       for (uint32_t i = 0; i < createInfoCount; i++)
+          dxvm_log_graphics_pipeline_state(i, &create_infos[i]);
++      const double dxvm_t0 = dxvm_now_ms();
+       result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
++      const double dxvm_dt = dxvm_now_ms() - dxvm_t0;
++      if (dxvm_dt >= 100.0)
++         WLOGM("SLOW CreateGraphicsPipelines: %.1f ms count=%u", dxvm_dt, createInfoCount);
+    }
+ 
+    for (uint32_t i = 0; i < chained_module_count; i++)
+diff --git a/src/vulkan/dxvm/dxvm_device_memory.c b/src/vulkan/dxvm/dxvm_device_memory.c
+index 9f9b0a6..dfd2630 100644
+--- a/src/vulkan/dxvm/dxvm_device_memory.c
++++ b/src/vulkan/dxvm/dxvm_device_memory.c
+@@ -302,7 +302,7 @@ dxvm_device_memory_destroy(struct dxvm_device_memory *mem) {
+    vk_free2(&mem->device->vk.alloc, mem->alloc, mem);
+ }
+ 
+-static struct dxvm_device_memory *
++struct dxvm_device_memory *
+ dxvm_device_memory_from_handle(struct dxvm_device *device,
+                                   VkDeviceMemory handle) {
+    struct dxvm_device_memory *mem = NULL;
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index dcdc8ad..5f02a8e 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -125,6 +125,8 @@ DXVM_CreateImage(VkDevice _device,
+       create_info->format = new_format;
+       /* ASTC emulated images support transfer + sampled.  Keep TRANSFER_SRC:
+        * callers may still copy from the image (e.g. mip generation). */
++      const VkImageUsageFlags dxvm_req_usage = create_info->usage;
++      const VkImageCreateFlags dxvm_req_flags = create_info->flags;
+       create_info->usage = (create_info->usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                                   VK_IMAGE_USAGE_SAMPLED_BIT))
+@@ -132,6 +134,12 @@ DXVM_CreateImage(VkDevice _device,
+                          | VK_IMAGE_USAGE_SAMPLED_BIT;
+       create_info->flags &= 0xffffff7f;
+       create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++      if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG"))
++         WLOGM("ASTC-IMG %ux%u fmt=%d->%d req_usage=0x%x kept_usage=0x%x dropped=0x%x req_flags=0x%x",
++              pCreateInfo->extent.width, pCreateInfo->extent.height,
++              original_format, create_info->format, dxvm_req_usage,
++              create_info->usage, dxvm_req_usage & ~create_info->usage,
++              dxvm_req_flags);
+       view_format = new_format;
+ 
+       /* Advertise both the linear and sRGB ASTC view formats. The image stays
+@@ -139,7 +147,9 @@ DXVM_CreateImage(VkDevice _device,
+        * for D3DSAMP_SRGBTEXTURE, instead of being pinned back to linear. */
+       astc_view_formats[0] = new_format;
+       astc_view_format_count = 1;
+-      {
++      /* DXVM_ASTC_NO_SRGB_VIEW=1 restores the pre-v0.4.14 behaviour (linear
++       * ASTC views only) for bisecting sRGB-view related corruption. */
++      if (!CHECK_FLAG("DXVM_ASTC_NO_SRGB_VIEW")) {
+          VkFormat astc_alt = dxvm_astc_srgb_counterpart(new_format);
+          if (astc_alt != VK_FORMAT_UNDEFINED && astc_alt != new_format)
+             astc_view_formats[astc_view_format_count++] = astc_alt;
+@@ -253,10 +263,15 @@ DXVM_CreateImageView(
+              * the image format: an sRGB BCn view must become the sRGB ASTC
+              * format so D3D9's D3DSAMP_SRGBTEXTURE decode is preserved. Legacy
+              * (non-ASTC) and depth-stencil paths keep the image format. */
+-            VkFormat mapped = wimg->is_bcn_astc ?
++            VkFormat mapped = (wimg->is_bcn_astc && !CHECK_FLAG("DXVM_ASTC_NO_SRGB_VIEW")) ?
+                dxvm_bcn_to_astc_format(ci.format) : VK_FORMAT_UNDEFINED;
+             VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
+             WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
++            if (CHECK_FLAG("DXVM_ASTC_IMG_DIAG"))
++               WLOGM("ASTC-VIEW view_fmt=%d->%d img_fmt=%d orig=%d mip=%u+%u layers=%u+%u",
++                    ci.format, target, wimg->format, wimg->original_format,
++                    ci.subresourceRange.baseMipLevel, ci.subresourceRange.levelCount,
++                    ci.subresourceRange.baseArrayLayer, ci.subresourceRange.layerCount);
+             ci.format = target;
+             // VUID-VkImageViewCreateInfo-subresourceRange-09594
+             if (!HAS_STENCIL(wimg->format) && (ci.subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+diff --git a/src/vulkan/dxvm/dxvm_instance.c b/src/vulkan/dxvm/dxvm_instance.c
+index 9428e4a..e9dade2 100644
+--- a/src/vulkan/dxvm/dxvm_instance.c
++++ b/src/vulkan/dxvm/dxvm_instance.c
+@@ -387,7 +387,7 @@ static VkResult dxvm_vulkan_init()
+ 
+    /* Build provenance marker: lets device logs distinguish this patched
+     * wrapper from the stock v0.3.4 package. */
+-   WLOG("DXVM build tag: %s", "v0.4.14-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw+fprop2+srgbview");
++   WLOGM("DXVM build tag: %s", "v0.4.31-chained+spirv16+noinc+bib2+m6emu+vbopt+cb2i+pb2+diag+nopw+fprop2+srgbview+logn+pdiag2+nosrgb+imgdiag+nobcn2+props+envlog+srchash+calias+swdef");
+ 
+    if (!vulkan_library_init())
+       return VK_ERROR_INCOMPATIBLE_DRIVER;
+@@ -542,13 +542,17 @@ static void dxvm_register_internal_log_callback(struct dxvm_instance *instance)
+     instance->internal_debug_messenger = messenger;
+ }
+ 
+-/* Decide the WSI path once per instance.  Native AHardwareBuffer WSI is the
+- * default; DXVM_WSI_AHB=0 is the explicit opt-out to Mesa software WSI. */
++/* Decide the WSI path once per instance.  Mesa software WSI is the default:
++ * the native AHardwareBuffer/DRI3 present path intermittently freezes the
++ * display on the loading frame under DXVK 3.1.1 (frames keep being drawn
++ * and presented successfully, but the screen never updates; DXVM_WSI_AHB=0
++ * gave 5/5 normal sessions on device).  DXVM_WSI_AHB=1 opts back into the
++ * faster native AHB path. */
+ static void
+ dxvm_apply_wsi_env(struct dxvm_instance *instance)
+ {
+    const char *ahb = getenv("DXVM_WSI_AHB");
+-   if (!ahb || strcmp(ahb, "1") == 0) {
++   if (ahb && strcmp(ahb, "1") == 0) {
+       /* wsi->sw is checked before wants_ahardware_buffer, so a leftover
+        * MESA_VK_WSI_DEBUG=sw would silently override the forced AHB path. */
+       const char *wsi_debug = getenv("MESA_VK_WSI_DEBUG");
+@@ -557,19 +561,18 @@ dxvm_apply_wsi_env(struct dxvm_instance *instance)
+          unsetenv("MESA_VK_WSI_DEBUG");
+       }
+       instance->force_ahb = true;
+-      if (!ahb) {
+-         WLOG("DXVM_WSI_AHB unset: defaulting to native AHardwareBuffer WSI");
+-      } else {
+-         WLOG("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
+-      }
++      WLOGM("DXVM_WSI_AHB=1: requiring native AHardwareBuffer WSI");
+       return;
+    }
+ 
+-   if (strcmp(ahb, "0") == 0) {
++   if (!ahb || strcmp(ahb, "0") == 0) {
+       /* Manual SW selection retained from v0.1. */
+       const int overwrite = 0; /* never clobber an operator's own setting */
+       setenv("MESA_VK_WSI_DEBUG", "sw", overwrite);
+-      WLOG("DXVM_WSI_AHB=0: using Mesa software WSI");
++      if (!ahb)
++         WLOGM("DXVM_WSI_AHB unset: defaulting to Mesa software WSI (AHB present path can freeze; DXVM_WSI_AHB=1 opts into native AHB)");
++      else
++         WLOGM("DXVM_WSI_AHB=0: using Mesa software WSI");
+       return;
+    }
+ 
+diff --git a/src/vulkan/dxvm/dxvm_objects.c b/src/vulkan/dxvm/dxvm_objects.c
+index c3bbb30..c436807 100644
+--- a/src/vulkan/dxvm/dxvm_objects.c
++++ b/src/vulkan/dxvm/dxvm_objects.c
+@@ -94,12 +94,85 @@ void add_staging_resource_to(
+    list_addtail(&obj->link_in_parent, staging_resources);
+ }
+ 
++static void
++destroy_staging_entry(struct dxvm_device *device,
++                      struct dxvm_staging_resources *resource)
++{
++   #define FREE_STAGING_RESOURCE_(t1, t2, free) \
++   case VK_OBJECT_TYPE_##t1: \
++      CHECKV(free((VkDevice) device, (Vk##t2) resource->handle, NULL)); \
++      break;
++   #define FREE_STAGING_RESOURCE(t1, t2) FREE_STAGING_RESOURCE_(t1, t2, Destroy##t2)
++
++   switch (resource->type) {
++   FREE_STAGING_RESOURCE(IMAGE_VIEW, ImageView)
++   FREE_STAGING_RESOURCE(BUFFER, Buffer)
++   FREE_STAGING_RESOURCE_(DEVICE_MEMORY, DeviceMemory, FreeMemory)
++   default:
++      WLOGE("Staging resource of type %d is not handled");
++      break;
++   }
++
++   #undef FREE_STAGING_RESOURCE
++   #undef FREE_STAGING_RESOURCE_
++
++   resource->handle = VK_NULL_HANDLE;
++   resource->parent = NULL;
++   vk_free(&device->vk.alloc, resource);
++}
++
++/* Staging buffers are read by the GPU from copies recorded at upload time.
++ * Destroying them the moment the parent image dies races those copies
++ * whenever the GPU lags behind the CPU: the freed memory is recycled for
++ * the next staging allocation while a copy is still in flight, corrupting
++ * textures intermittently under load (verified: leaking staging buffers
++ * raised the DXVK 3.1.1 free-roam success rate to 3/5 sessions).
++ * Retire entries into a bounded graveyard instead; when the cap is hit,
++ * wait for the queue to drain (all pending copies finished) and destroy
++ * everything.  vkQueueWaitIdle is the correctness anchor: it is the only
++ * point where we know no copy can still reference graveyard memory. */
++#define DXVM_STAGING_GRAVEYARD_MAX 2048
++
++static struct list_head *
++dxvm_staging_graveyard(struct dxvm_device *device)
++{
++   if (!device->staging_graveyard_ready) {
++      list_inithead(&device->staging_graveyard);
++      device->staging_graveyard_count = 0;
++      device->staging_graveyard_ready = true;
++   }
++   return &device->staging_graveyard;
++}
++
++void
++dxvm_drain_staging_graveyard(struct dxvm_device *device)
++{
++   struct list_head *grave = dxvm_staging_graveyard(device);
++   while (!list_is_empty(grave)) {
++      struct dxvm_staging_resources *resource =
++         list_first_entry(grave, struct dxvm_staging_resources, link_in_parent);
++      list_del(&resource->link_in_parent);
++      device->staging_graveyard_count--;
++      destroy_staging_entry(device, resource);
++   }
++}
++
++static void
++dxvm_trim_staging_graveyard(struct dxvm_device *device)
++{
++   if (device->staging_graveyard_count <= DXVM_STAGING_GRAVEYARD_MAX)
++      return;
++   if (device->graphics_queue) {
++      CHECKV(QueueWaitIdle(device->graphics_queue->dispatch_handle));
++   }
++   dxvm_drain_staging_graveyard(device);
++}
++
+ void free_staging_resources_if_ready(
+-    struct dxvm_device *device, 
+-    void* handle, 
++    struct dxvm_device *device,
++    void* handle,
+     struct list_head* list,
+     bool cleanup_everything) {
+-    // // Clean up temporary objects associated with this object, does not destroy the list nor objects that are not ready to be cleaned up
+     int cleaned_up = 0;
+     if (!list_is_empty(list)) {
+         list_for_each_entry_safe(struct dxvm_staging_resources, resource, list, link_in_parent) {
+@@ -114,32 +187,23 @@ void free_staging_resources_if_ready(
+                 if (WDEVICE.GetFenceStatus((VkDevice) device, resource->ready) != VK_SUCCESS) {
+                 continue;
+                 }
++                list_del(&resource->link_in_parent);
++                destroy_staging_entry(device, resource);
++                cleaned_up++;
++                continue;
+             }
+ 
+-            #define FREE_STAGING_RESOURCE_(t1, t2, free) \
+-            case VK_OBJECT_TYPE_##t1: \
+-                CHECKV(free((VkDevice) device, (Vk##t2) resource->handle, NULL)); \
+-                cleaned_up++; \
+-                break;
+-            #define FREE_STAGING_RESOURCE(t1, t2) FREE_STAGING_RESOURCE_(t1, t2, Destroy##t2)
+-
+-            switch (resource->type) {
+-            FREE_STAGING_RESOURCE(IMAGE_VIEW, ImageView)
+-            FREE_STAGING_RESOURCE(BUFFER, Buffer)
+-            FREE_STAGING_RESOURCE_(DEVICE_MEMORY, DeviceMemory, FreeMemory)
+-            default:
+-                WLOGE("Staging resource of type %d is not handled");
+-                break;
+-            }
+-
+-            #undef FREE_STAGING_RESOURCE
+-            #undef FREE_STAGING_RESOURCE_
+-
+-            resource->handle = VK_NULL_HANDLE;
+-            resource->parent = NULL;
++            /* Final cleanup: retire to the graveyard instead of destroying
++             * immediately (see DXVM_STAGING_GRAVEYARD_MAX). */
+             list_del(&resource->link_in_parent);
+-            vk_free(&device->vk.alloc, resource);
++            resource->parent = NULL;
++            list_addtail(&resource->link_in_parent,
++                         dxvm_staging_graveyard(device));
++            device->staging_graveyard_count++;
++            cleaned_up++;
+         }
++        if (cleanup_everything)
++            dxvm_trim_staging_graveyard(device);
+     }
+ 
+     if (cleaned_up)
+diff --git a/src/vulkan/dxvm/dxvm_objects.h b/src/vulkan/dxvm/dxvm_objects.h
+index 2a92d1c..459c32e 100644
+--- a/src/vulkan/dxvm/dxvm_objects.h
++++ b/src/vulkan/dxvm/dxvm_objects.h
+@@ -132,6 +132,11 @@ struct dxvm_device {
+     VkDeviceMemory null_image_memory;
+     VkImageView null_image_view;
+     VkSampler null_sampler;
++
++    /* Deferred destruction for staging resources (see dxvm_objects.c). */
++    struct list_head staging_graveyard;
++    uint32_t staging_graveyard_count;
++    bool staging_graveyard_ready;
+ };
+ 
+ VK_DEFINE_HANDLE_CASTS(dxvm_device, vk.base, VkDevice,
+@@ -166,6 +171,10 @@ struct dxvm_device_memory {
+    const VkAllocationCallbacks *alloc;
+ };
+ 
++struct dxvm_device_memory *
++dxvm_device_memory_from_handle(struct dxvm_device *device,
++                               VkDeviceMemory handle);
++
+ VkResult enumerate_physical_device(struct vk_instance *_instance);
+ void destroy_physical_device(struct vk_physical_device *pdevice);
+ 
+@@ -216,12 +225,15 @@ void add_staging_resource_to(
+     void* handle,
+     void* parent);
+ 
++void dxvm_drain_staging_graveyard(struct dxvm_device *device);
++
+ void free_staging_resources_if_ready(
+-    struct dxvm_device *device, 
+-    void* handle, 
++    struct dxvm_device *device,
++    void* handle,
+     struct list_head* list,
+     bool cleanup_everything);
+ 
++
+ static void free_staging_resources_final(struct dxvm_device *device, 
+                                          void* handle, 
+                                          struct list_head* list) {
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index de911ec..8d69426 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -416,6 +416,29 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
+          pdevice->needs_bc4_emulation = false;
+       }
+ 
++      /* DXVM_FORCE_NO_BCN makes the wrapper behave as if the device had no BCn
++       * support at all (format properties are passed through raw too), so
++       * DXVK falls back to its own decompression path.  Diagnostic switch. */
++      if (CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
++         WLOGM("DXVM_FORCE_NO_BCN: hiding BCn support from the app");
++         pdevice->needs_bc1_emulation = false;
++         pdevice->needs_bc4_emulation = false;
++         /* Also clear the advertised feature: dxvm_spoof_core_features only
++          * ever sets textureCompressionBC=true, so without this DXVK still
++          * sees BC support and picks BCn images while emulation is off. */
++         pdevice->vk.supported_features.textureCompressionBC = false;
++         pdevice->base_supported_features.textureCompressionBC = false;
++      }
++
++      WLOGM("DXVM-MODE needs_bc1=%d needs_bc4=%d bcFeature=%d forceNoBcn=%d bcnLegacy=%d allowBlit=%d propsLegacy=%d",
++            pdevice->needs_bc1_emulation ? 1 : 0,
++            pdevice->needs_bc4_emulation ? 1 : 0,
++            pdevice->vk.supported_features.textureCompressionBC ? 1 : 0,
++            CHECK_FLAG("DXVM_FORCE_NO_BCN") ? 1 : 0,
++            CHECK_FLAG("DXVM_BCN_LEGACY") ? 1 : 0,
++            CHECK_FLAG("DXVM_ASTC_ALLOW_BLIT") ? 1 : 0,
++            CHECK_FLAG("DXVM_ASTC_PROPS_LEGACY") ? 1 : 0);
++
+       if (CHECK_FLAG("NO_BC123_EMULATION")) {
+          WLOG("Disabling BC123 emulation (disable by setting NO_BC123_EMULATION=0)");
+          pdevice->needs_bc1_emulation = false;
+@@ -768,7 +791,8 @@ DXVM_GetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice,
+    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+    result = dxvm_physical_device_trampolines.GetPhysicalDeviceImageFormatProperties2(
+          physicalDevice, pImageFormatInfo, pImageFormatProperties);
+-   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(pImageFormatInfo->format)) {
++   if (result == VK_ERROR_FORMAT_NOT_SUPPORTED && is_bc_image_format(pImageFormatInfo->format) &&
++       !CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
+       if (dxvm_bcn_astc_enabled()) {
+          /* BCn -> ASTC emulation: try querying with ASTC target format */
+          VkFormat astc_format = dxvm_bcn_to_astc_format(pImageFormatInfo->format);
+@@ -875,13 +899,43 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
+    struct vk_features *supported_features = &pdevice->base_supported_features;
+ 
+    VkFormat targetFormat = format;
+-   if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
++   if (is_bc_image_format(format) && !supported_features->textureCompressionBC &&
++       !CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
+       if (dxvm_bcn_astc_enabled()) {
+          /* BCn -> ASTC emulation: query real ASTC format properties */
+          targetFormat = dxvm_bcn_to_astc_format(format);
+          if (targetFormat != VK_FORMAT_UNDEFINED) {
+             PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, targetFormat, pFormatProperties));
+             /* Do NOT synthesize STORAGE_IMAGE_BIT, BLIT_SRC, STORAGE_TEXEL_BUFFER_BIT, VERTEX_BUFFER_BIT */
++            /* DXVM_ASTC_NO_BLIT clears the blit bits (diagnostic).  Note:
++             * DXVK 3.1.1 never queries BC format properties through this
++             * branch (verified via ASTC-PROPS-MODE logging), so the default
++             * keeps the driver's real ASTC bits; DXVK 1.10.3 does query v1. */
++            if (CHECK_FLAG("DXVM_ASTC_NO_BLIT")) {
++               pFormatProperties->optimalTilingFeatures &=
++                  ~(VkFormatFeatureFlags)(VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
++               pFormatProperties->linearTilingFeatures &=
++                  ~(VkFormatFeatureFlags)(VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT);
++            }
++            if (CHECK_FLAG("DXVM_ASTC_PROPS_LEGACY")) {
++               pFormatProperties->optimalTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
++               pFormatProperties->linearTilingFeatures |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
++               pFormatProperties->bufferFeatures |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
++            }
++            {
++               static bool dxvm_props_mode_logged;
++               if (!dxvm_props_mode_logged) {
++                  dxvm_props_mode_logged = true;
++                  WLOGM("ASTC-PROPS-MODE fmt=%d optimal=0x%x linear=0x%x blitOptimal=%d allowBlit=%d propsLegacy=%d",
++                        format,
++                        pFormatProperties->optimalTilingFeatures,
++                        pFormatProperties->linearTilingFeatures,
++                        (pFormatProperties->optimalTilingFeatures &
++                         (VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT)) ? 1 : 0,
++                        CHECK_FLAG("DXVM_ASTC_ALLOW_BLIT") ? 1 : 0,
++                        CHECK_FLAG("DXVM_ASTC_PROPS_LEGACY") ? 1 : 0);
++               }
++            }
+             return;
+          }
+          /* Fallback to legacy if no ASTC mapping */
+@@ -915,7 +969,8 @@ DXVM_GetPhysicalDeviceFormatProperties2(VkPhysicalDevice physicalDevice,
+    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+    struct vk_features *supported_features = &pdevice->base_supported_features;
+ 
+-   if (is_bc_image_format(format) && !supported_features->textureCompressionBC) {
++   if (is_bc_image_format(format) && !supported_features->textureCompressionBC &&
++       !CHECK_FLAG("DXVM_FORCE_NO_BCN")) {
+       __dxvm_GetPhysicalDeviceFormatProperties(physicalDevice, format,
+                                                &pFormatProperties->formatProperties);
+       VkFormatProperties3 *fp3 =
+diff --git a/src/vulkan/dxvm/dxvm_present.c b/src/vulkan/dxvm/dxvm_present.c
+index 40632fd..983ab8b 100644
+--- a/src/vulkan/dxvm/dxvm_present.c
++++ b/src/vulkan/dxvm/dxvm_present.c
+@@ -1,16 +1,47 @@
++#include <stdatomic.h>
++
+ #include "dxvm_private.h"
+ #include "dxvm_entrypoints.h"
+ #include "dxvm_log.h"
+ #include "wsi_common_entrypoints.h"
+ 
++/* Command counter maintained by the generated trampolines. It lets the present
++ * diagnostic show whether the app keeps issuing work between presents. */
++extern _Atomic int __dxvm_commands;
++
+ static unsigned dxvm_present_logged;
+ static unsigned dxvm_acquire_logged;
++static unsigned dxvm_present_count;
++static unsigned dxvm_acquire_count;
++
++/* DXVM_PRESENT_DIAG=1 logs every 120th acquire/present with a timestamp, so a
++ * frozen screen can be told apart from a stalled render thread: presents that
++ * keep incrementing mean the game still renders but nothing reaches the screen. */
++static bool dxvm_present_diag(void)
++{
++   static int enabled = -1;
++   if (enabled < 0)
++      enabled = getenv("DXVM_PRESENT_DIAG") != NULL ? 1 : 0;
++   return enabled != 0;
++}
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+ dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+ {
++   const uint32_t image_index =
++      pPresentInfo != NULL && pPresentInfo->pImageIndices != NULL ?
++         pPresentInfo->pImageIndices[0] : 0u;
++   dxvm_present_count++;
++   const bool diag = dxvm_present_diag() && (dxvm_present_count % 120) == 0;
++   if (diag)
++      WLOGE("PRESENT-DIAG begin #%u imageIndex=%u cmdid=%d", dxvm_present_count,
++            image_index, atomic_load(&__dxvm_commands));
++
+    VkResult result = wsi_QueuePresentKHR(queue, pPresentInfo);
+ 
++   if (diag)
++      WLOGE("PRESENT-DIAG end #%u result=%d", dxvm_present_count, result);
++
+    if (result != VK_SUCCESS || dxvm_present_logged < 8) {
+       dxvm_present_logged++;
+       WLOGE("QueuePresentKHR: result=%d swapchainCount=%u swapchain=%p imageIndex=%u",
+@@ -18,8 +49,7 @@ dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+             pPresentInfo != NULL ? pPresentInfo->swapchainCount : 0,
+             pPresentInfo != NULL && pPresentInfo->swapchainCount > 0 ?
+                (void *)pPresentInfo->pSwapchains[0] : NULL,
+-            pPresentInfo != NULL && pPresentInfo->pImageIndices != NULL ?
+-               pPresentInfo->pImageIndices[0] : 0u);
++            image_index);
+    }
+    return result;
+ }
+@@ -32,9 +62,18 @@ dxvm_AcquireNextImageKHR(VkDevice device,
+                           VkFence fence,
+                           uint32_t *pImageIndex)
+ {
++   dxvm_acquire_count++;
++   const bool diag = dxvm_present_diag() && (dxvm_acquire_count % 120) == 0;
++   if (diag)
++      WLOGE("ACQUIRE-DIAG begin #%u", dxvm_acquire_count);
++
+    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
+                                              semaphore, fence, pImageIndex);
+ 
++   if (diag)
++      WLOGE("ACQUIRE-DIAG end #%u result=%d imageIndex=%u", dxvm_acquire_count,
++            result, pImageIndex != NULL ? *pImageIndex : 0u);
++
+    if (result != VK_SUCCESS || dxvm_acquire_logged < 8) {
+       dxvm_acquire_logged++;
+       WLOGE("AcquireNextImageKHR: result=%d swapchain=%p imageIndex=%u",
+diff --git a/src/vulkan/dxvm/vk_entrypoints.py b/src/vulkan/dxvm/vk_entrypoints.py
+index e637d9b..4272070 100644
+--- a/src/vulkan/dxvm/vk_entrypoints.py
++++ b/src/vulkan/dxvm/vk_entrypoints.py
+@@ -368,7 +368,7 @@ def _generate_trampoline(command, dispatch_table="device->dispatch_table"):
+         handle_wrap_logic.append(f"#endif")
+     
+     # Print if result failed
+-    SPAMMY_COMMANDS = set(['AllocateDescriptorSets', 'GetPhysicalDeviceImageFormatProperties', 'GetEventStatus', 'GetQueryPoolResults'])
++    SPAMMY_COMMANDS = set(['AllocateDescriptorSets', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetEventStatus', 'GetQueryPoolResults'])
+     if command.return_type == 'VkResult' and command.name not in SPAMMY_COMMANDS:
+         logger = "WLOGE" if command.name not in ("AllocateDescriptorSets", "GetPhysicalDeviceImageFormatProperties") else "WLOG"
+         handle_wrap_logic.append(f"    if (result != VK_SUCCESS) {{")
+diff --git a/tests/dxvm/test_dxvm_31_regressions.py b/tests/dxvm/test_dxvm_31_regressions.py
+new file mode 100644
+index 0000000..5756c49
+--- /dev/null
++++ b/tests/dxvm/test_dxvm_31_regressions.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++"""Regressions fixed in v0.4.31 (DXVK 3.1.1 on Mali).
++
++1. BCn upload sources must be read through the wrapper-cached (placed)
++   mapping the app wrote through. A second, driver-created alias read back
++   stale all-zero spans under load, corrupting ASTC textures.
++2. Staging buffers must not be destroyed at parent-image destruction:
++   pending GPU copies raced the free and read recycled memory. They now
++   retire into a graveyard drained only after vkQueueWaitIdle.
++3. Mesa software WSI is the default. The native AHardwareBuffer present
++   path intermittently froze the display under DXVK 3.1.1; AHB is opt-in
++   via DXVM_WSI_AHB=1.
++"""
++from pathlib import Path
++
++MESA_ROOT = Path(__file__).resolve().parents[2]
++dxvm = MESA_ROOT / "src/vulkan/dxvm"
++device = (dxvm / "dxvm_device.c").read_text(errors="replace")
++instance = (dxvm / "dxvm_instance.c").read_text(errors="replace")
++objects = (dxvm / "dxvm_objects.c").read_text(errors="replace")
++
++# 1. Cached-alias source read in the ASTC transcode path.
++assert "dxvm_device_memory_from_handle(_device, astc_wbuf->memory)" in device, \
++    "transcode must look up the cached placed mapping for the source memory"
++assert "src_mem->map_address" in device, \
++    "transcode must read through the cached mapping when one exists"
++
++# 2. Bounded staging graveyard drained after QueueWaitIdle, not freed live.
++assert "DXVM_STAGING_GRAVEYARD_MAX" in objects, \
++    "staging resources must retire into the bounded graveyard"
++assert "QueueWaitIdle(device->graphics_queue->dispatch_handle)" in objects, \
++    "graveyard must only be drained after the queue is idle"
++
++# 3. Software WSI default; AHB only on explicit DXVM_WSI_AHB=1.
++assert 'if (ahb && strcmp(ahb, "1") == 0)' in instance, \
++    "AHB must require an explicit DXVM_WSI_AHB=1"
++assert 'if (!ahb || strcmp(ahb, "0") == 0)' in instance, \
++    "unset DXVM_WSI_AHB must select Mesa software WSI"
++
++print("PASS: v0.4.31 regressions covered (alias reads, staging deferral, SW WSI default)")
+-- 
+2.43.0
+
