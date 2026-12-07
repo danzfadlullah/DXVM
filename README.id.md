@@ -21,21 +21,22 @@ DXVM bukan Vulkan layer. Loader melihatnya sebagai ICD, dan DXVM meneruskan kerj
 
 ## Status
 
-`v0.4.31` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
+`v0.4.45` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
 
 - **DXVK 3.1.1 jalan di Mali.** Game D3D11 dan D3D9 terbuka, render, dan present. Tervalidasi dengan BCnBench x64 (DX11 dan DX9) dan Need for Speed Most Wanted Black Edition (D3D9).
 - **Dukungan BCn dilaporkan lewat `vkGetPhysicalDeviceFormatProperties2`**, tempat DXVK 2.x/3.x menanyakan dukungan block-compressed.
 - **View sRGB BCn dipertahankan.** D3D9 mengaktifkan sRGB lewat sampler state pada resource UNORM. Rewrite ASTC kini menyimpan format view UNORM dan sRGB sekaligus menerjemahkan view yang diminta, sehingga decode sRGB kembali benar.
+- **Query layout maintenance5 diemulasi.** Blob Mali tidak memiliki `vkGetDeviceImageSubresourceLayoutKHR`, yang dipanggil DXVK 3.x tanpa cek NULL untuk tekstur DIRECT-map; wrapper kini menjawabnya dari image temporer. Ini memperbaiki crash di Naruto Storm 3 (DX11). Paket rilis juga di-strip dan dibangun dengan `-Os` (~4,9 MB).
 - **`VK_KHR_present_wait` dimatikan secara default** karena blob Mali fault di `vkWaitForPresentKHR`. Set `NO_PRESENT_WAIT=0` untuk mengaktifkan kembali.
 - **Perbaikan aspek stencil `vkCmdPipelineBarrier2`**, plus penerusan maintenance5/6 yang lebih luas untuk DXVK 2.x/3.x.
 - **Pembacaan upload BCn melewati mapping aplikasi itu sendiri**, dan buffer staging hanya dihancurkan setelah antrian GPU selesai. Itu menghilangkan kerusakan tekstur sesekali pada DXVK 3.1.1.
 - Jalur DXVK 1.10.3 yang sudah tervalidasi tetap berjalan.
 
-Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2)`.
+Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2) 0.4.45`.
 
 ## Pasang cepat
 
-1. Unduh `dxvm-v0.4.31.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Unduh `dxvm-v0.4.45.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Impor lewat Wrapper Manager di aplikasi, atau ekstrak `usr/` ke root imagefs container.
 3. Pilih **DXVM** sebagai Vulkan wrapper untuk container atau game.
 
@@ -140,7 +141,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.4.31.tzst
+  --out dxvm-v0.4.45.tzst
 ```
 
 Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/dxvm/` dan `scripts/verify_dxvm.sh`.
@@ -155,11 +156,11 @@ Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/d
 
 ## Branch dan rilis
 
-- `main`: v0.4.31, jalur source DXVK 2.x/3.x.
+- `main`: v0.4.45, jalur source DXVK 2.x/3.x.
 - `mesa`: pohon Mesa lengkap dengan patch DXVM; dipakai membangun wrapper.
 - `0.2.x`: jalur v0.2.30 sebelumnya.
 - `v0.1-line`: jalur v0.1 historis.
-- Tag rilis `dxvm-v0.4.31` adalah rilis saat ini.
+- Tag rilis `dxvm-v0.4.45` adalah rilis saat ini.
 
 ## Kredit dan lisensi
 
