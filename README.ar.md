@@ -36,6 +36,8 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 
 الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.5.10`.
 
+*تم التحقق من DXVM حاليًا على الجهاز أعلاه فقط. قد تختلف النتائج على وحدات معالجة Mali الأخرى أو إصدارات برامج تشغيل أخرى ويجب اعتبارها تجريبية؛ يرجى الإبلاغ عما تلاحظه.*
+
 ## البدء السريع
 
 1. نزّل `dxvm-v0.5.10.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).

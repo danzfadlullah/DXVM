@@ -36,6 +36,8 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 
 Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.10`.
 
+*DXVM is currently validated only on the device above. Results on other Mali GPUs or driver versions may differ and should be treated as experimental; please report what you observe.*
+
 ## Quick start
 
 1. Download `dxvm-v0.5.10.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
