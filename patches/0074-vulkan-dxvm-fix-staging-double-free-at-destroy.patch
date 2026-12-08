@@ -1,0 +1,207 @@
+From e7d8c113f122e91237aaeb43861673d258a90d36 Mon Sep 17 00:00:00 2001
+From: Tartaglia11 <arekwotagei@gmail.com>
+Date: Tue, 8 Dec 2026 04:39:58 +0000
+Subject: [PATCH] vulkan/dxvm: fix staging double-free at device destroy
+ (v0.5.10)
+
+DXVM_DestroyDevice destroyed every tracked device memory before
+draining the staging graveyard, so the drain then freed the same
+staging memory handles a second time through the raw dispatch path.
+On the x86_32 emulation path in Bannerlator that faulted inside
+vkDestroyDevice when returning from a benchmark to the launcher.
+
+Drain the graveyard before the device-memory sweep instead, free
+staging memories through their tracked objects, and never destroy
+push-descriptor pools while any queue may still reference them
+(queues_alive guards the wait during teardown). Diagnostic destroy
+markers are gated behind DXVM_DX12_DIAG.
+---
+ src/vulkan/dxvm/dxvm_device.c  | 20 ++++++++++++++++---
+ src/vulkan/dxvm/dxvm_objects.c | 35 ++++++++++++++++++++++++++++++----
+ src/vulkan/dxvm/dxvm_objects.h |  1 +
+ src/vulkan/dxvm/dxvm_private.h |  2 +-
+ 4 files changed, 50 insertions(+), 8 deletions(-)
+
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 7455ca3..57feb71 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -397,6 +397,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
+                             &device->vk.alloc);
+       return vk_error(physical_device, result);
+    }
++   device->queues_alive = true;
+ 
+    // Allocate a dedicated pool for graphics/compute tasks
+    int graphics_queue_idx = FindGraphicsComputeQueueFamilies(physical_device);
+@@ -995,13 +996,23 @@ DXVM_DestroyCommandPool(VkDevice _device, VkCommandPool commandPool,
+ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
+ {
+    VK_FROM_HANDLE(dxvm_device, device, _device);
+-
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=entry");
+    simple_mtx_lock(&device->resource_mutex);
+ 
+    list_for_each_entry_safe(struct dxvm_command_buffer, wcb,
+                             &device->command_buffer_list, link) {
+       dxvm_command_buffer_destroy(device, wcb);
+    }
++   simple_mtx_unlock(&device->resource_mutex);
++
++   /* Drain staging graveyard before the device-memory sweep: staging
++    * entries own tracked memories, and freeing those memories here
++    * first would leave the drain holding dangling handles. */
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=pre-drain");
++   dxvm_drain_staging_graveyard(device);
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=pre-drain-done");
++   simple_mtx_lock(&device->resource_mutex);
++
+    list_for_each_entry_safe(struct dxvm_device_memory, mem,
+                             &device->device_memory_list, link) {
+       dxvm_device_memory_destroy(mem);
+@@ -1009,31 +1020,34 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
+ 
+    simple_mtx_unlock(&device->resource_mutex);
+ 
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=cmdbufs-done");
+    hash_table_u64_foreach(device->image_map, entry) {
+       struct dxvm_image *obj = (struct dxvm_image *) entry.data;
+       dxvm_image_destroy(device, obj);
+    }
+    _mesa_hash_table_u64_destroy(device->image_map);
+ 
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=images-done");
+    hash_table_u64_foreach(device->buffer_map, entry) {
+       struct dxvm_buffer *obj = (struct dxvm_buffer *) entry.data;
+       dxvm_buffer_destroy(device, obj);
+    }
+    _mesa_hash_table_u64_destroy(device->buffer_map);
+ 
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=buffers-done");
+    hash_table_u64_foreach(device->command_pool_map, entry) {
+       struct dxvm_command_pool *obj = (struct dxvm_command_pool *) entry.data;
+       dxvm_command_pool_destroy(device, obj);
+    }
+    _mesa_hash_table_u64_destroy(device->command_pool_map);
+ 
++   device->queues_alive = false;
+    list_for_each_entry_safe(struct vk_queue, queue, &device->vk.queues, link) {
+       vk_queue_finish(queue);
+       vk_free2(&device->vk.alloc, pAllocator, queue);
+    }
+ 
+-   dxvm_drain_staging_graveyard(device);
+-
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=pools-done queues-alive=%d", device->queues_alive);
+    if (device->dispatch_handle != VK_NULL_HANDLE) {
+       device->dispatch_table.DestroyDevice(device->
+          dispatch_handle, pAllocator);
+diff --git a/src/vulkan/dxvm/dxvm_objects.c b/src/vulkan/dxvm/dxvm_objects.c
+index 84b1ea1..118e5eb 100644
+--- a/src/vulkan/dxvm/dxvm_objects.c
++++ b/src/vulkan/dxvm/dxvm_objects.c
+@@ -107,7 +107,17 @@ destroy_staging_entry(struct dxvm_device *device,
+    switch (resource->type) {
+    FREE_STAGING_RESOURCE(IMAGE_VIEW, ImageView)
+    FREE_STAGING_RESOURCE(BUFFER, Buffer)
+-   FREE_STAGING_RESOURCE_(DEVICE_MEMORY, DeviceMemory, FreeMemory)
++   case VK_OBJECT_TYPE_DEVICE_MEMORY: {
++      /* Staging memories are wrapper-tracked allocations. Destroy via
++       * the tracked object so the entry leaves device_memory_list
++       * exactly once; calling FreeMemory on the raw handle after the
++       * tracked object is gone double-frees in the driver. */
++      struct dxvm_device_memory *mem =
++         dxvm_device_memory_from_handle(device, (VkDeviceMemory) resource->handle);
++      if (mem)
++         dxvm_device_memory_destroy(mem);
++      break;
++   }
+    default:
+       WLOGE("Staging resource of type %d is not handled");
+       break;
+@@ -158,15 +168,29 @@ dxvm_push_pool_list(struct dxvm_device *device)
+ static void
+ dxvm_free_push_pools(struct dxvm_device *device, bool wait_idle)
+ {
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY free-push-pools entry wait=%d queues-alive=%d ready=%d poolready=%d",
++         wait_idle, device->queues_alive, device->push_layouts_ready,
++         device->push_desc_pools_ready);
+    struct list_head *pools = dxvm_push_pool_list(device);
+-   if (list_is_empty(pools))
++   bool has_layouts = device->push_layouts_ready &&
++                      !list_is_empty(&device->push_layouts);
++   if (list_is_empty(pools) && !has_layouts)
+       return;
+-   if (wait_idle) {
++   /* Sets in these pools may be referenced by pending work on any
++    * queue, not just graphics. Never destroy pools while a queue can
++    * still be reading them. During device destruction the queues are
++    * already gone (queues_alive is false) and the caller owns the
++    * teardown ordering. */
++   if (wait_idle && device->queues_alive) {
+       list_for_each_entry(struct dxvm_queue, queue, &device->vk.queues, vk.link) {
+          if (queue->dispatch_handle)
+             CHECKV(QueueWaitIdle(queue->dispatch_handle));
+       }
+    }
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL free start pools=%u has_layouts=%d wait=%d queues_alive=%d",
++            device->push_desc_pool_count, has_layouts, wait_idle,
++            device->queues_alive);
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL destroying pools");
+    while (!list_is_empty(pools)) {
+       struct dxvm_buffer_descriptor_pool *node =
+          list_first_entry(pools, struct dxvm_buffer_descriptor_pool, link);
+@@ -175,6 +199,7 @@ dxvm_free_push_pools(struct dxvm_device *device, bool wait_idle)
+       CHECKV(DestroyDescriptorPool((VkDevice) device, node->pool, NULL));
+       vk_free(&device->vk.alloc, node);
+    }
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL pools-done destroying layouts");
+    if (device->push_layouts_ready) {
+       while (!list_is_empty(&device->push_layouts)) {
+          struct dxvm_push_layout *node =
+@@ -200,14 +225,16 @@ void
+ dxvm_drain_staging_graveyard(struct dxvm_device *device)
+ {
+    struct list_head *grave = dxvm_staging_graveyard(device);
++   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY drain-staging start count=%u", device->staging_graveyard_count);
+    while (!list_is_empty(grave)) {
+       struct dxvm_staging_resources *resource =
+          list_first_entry(grave, struct dxvm_staging_resources, link_in_parent);
+       list_del(&resource->link_in_parent);
+       device->staging_graveyard_count--;
++      if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY staging entry type=%d handle=%p", (int) resource->type, resource->handle);
+       destroy_staging_entry(device, resource);
+    }
+-   dxvm_free_push_pools(device, false);
++   dxvm_free_push_pools(device, true);
+ }
+ 
+ static void
+diff --git a/src/vulkan/dxvm/dxvm_objects.h b/src/vulkan/dxvm/dxvm_objects.h
+index 2117dfe..4463d1c 100644
+--- a/src/vulkan/dxvm/dxvm_objects.h
++++ b/src/vulkan/dxvm/dxvm_objects.h
+@@ -146,6 +146,7 @@ struct dxvm_device {
+     bool push_desc_pools_ready;
+     struct list_head push_layouts;
+     bool push_layouts_ready;
++    bool queues_alive;
+     VkDescriptorSetLayout push_empty_layout;
+ };
+ 
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index d2ba1a1..4e4fbbd 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -2,7 +2,7 @@
+ 
+ /* Short release version shown in the physical-device name (DXVK HUD).
+  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
+-#define DXVM_BRAND_VERSION "0.5.6"
++#define DXVM_BRAND_VERSION "0.5.10"
+ #ifndef __ANDROID__
+ #include <errno.h>
+ static inline const char *getprogname(void) { return program_invocation_short_name; }
+-- 
+2.43.0
+

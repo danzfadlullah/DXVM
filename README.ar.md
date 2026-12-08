@@ -21,7 +21,7 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 
 ## الحالة
 
-`v0.5.6` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
+`v0.5.10` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
 
 - **DXVK 3.1.1 يعمل على Mali.** ألعاب D3D11 وD3D9 تبدأ وتعرض وتُقدَّم. تم التحقق بواسطة [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 وDX9) وNeed for Speed Most Wanted Black Edition (D3D9).
 - **دعم BCn يُبلَّغ عبر `vkGetPhysicalDeviceFormatProperties2`**، وهو المكان الذي يسأل فيه DXVK 2.x/3.x عن دعم الضغط بالكتل.
@@ -34,11 +34,11 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 - **تتم قراءة تحميلات BCn عبر خريطة التطبيق نفسه**، ولا تُدمَّر مخازن staging إلا بعد تصريف قائمة الانتظار. أزال ذلك تلف النسيج المتقطع تحت DXVK 3.1.1.
 - مسار DXVK 1.10.3 الذي تم التحقق منه ما زال يعمل.
 
-الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.5.6`.
+الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.5.10`.
 
 ## البدء السريع
 
-1. نزّل `dxvm-v0.5.6.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. نزّل `dxvm-v0.5.10.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. استورده عبر Wrapper Manager داخل التطبيق، أو فك ضغط `usr/` إلى جذر imagefs للحاوية.
 3. اختر **DXVM** كـ Vulkan wrapper للحاوية أو اللعبة.
 
@@ -143,7 +143,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.6.tzst
+  --out dxvm-v0.5.10.tzst
 ```
 
 توجد اختبارات smoke على المضيف واختبارات entrypoint وdispatch وcontract في `tests/dxvm/` و`scripts/verify_dxvm.sh`.
@@ -158,11 +158,11 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## الفروع والإصدارات
 
-- `main`: v0.5.6، خط مصدر DXVK 2.x/3.x.
+- `main`: v0.5.10، خط مصدر DXVK 2.x/3.x.
 - `mesa`: شجرة Mesa كاملة مع patches DXVM؛ تُستخدم لبناء wrapper.
 - `0.2.x`: خط v0.2.30 السابق.
 - `v0.1-line`: خط v0.1 التاريخي.
-- وسم الإصدار `dxvm-v0.5.6` هو الإصدار الحالي.
+- وسم الإصدار `dxvm-v0.5.10` هو الإصدار الحالي.
 
 ## الشكر والترخيص
 

@@ -146,6 +146,7 @@ struct dxvm_device {
     bool push_desc_pools_ready;
     struct list_head push_layouts;
     bool push_layouts_ready;
+    bool queues_alive;
     VkDescriptorSetLayout push_empty_layout;
 };
 

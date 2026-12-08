@@ -21,7 +21,7 @@ DXVM не является Vulkan layer. Loader видит его как ICD, а
 
 ## Статус
 
-**v0.5.6**: текущий релиз (линия поддержки DXVK 2.x/3.x).
+**v0.5.10**: текущий релиз (линия поддержки DXVK 2.x/3.x).
 
 - **DXVK 3.1.1 работает на Mali.** Игры D3D11 и D3D9 запускаются, рисуются и выводятся на экран. Проверено с [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 и DX9) и Need for Speed Most Wanted Black Edition (D3D9).
 - **Поддержка BCn сообщается через `vkGetPhysicalDeviceFormatProperties2`**, где DXVK 2.x/3.x спрашивает поддержку блочно-сжатых форматов.
@@ -34,11 +34,11 @@ DXVM не является Vulkan layer. Loader видит его как ICD, а
 - **Чтение загрузок BCn идёт через собственную карту приложения**, а staging-буферы уничтожаются только после опустошения очереди. Это убрало периодическое повреждение текстур под DXVK 3.1.1.
 - Проверенный путь DXVK 1.10.3 по-прежнему работает.
 
-Проверенное устройство: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), драйвер `v1.r44p1-01eac0...`, Vulkan 1.3.247 через WineVulkan. DXVK и HUD видят устройство как `DXVM(Mali-G615 MC2) 0.5.6`.
+Проверенное устройство: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), драйвер `v1.r44p1-01eac0...`, Vulkan 1.3.247 через WineVulkan. DXVK и HUD видят устройство как `DXVM(Mali-G615 MC2) 0.5.10`.
 
 ## Быстрый старт
 
-1. Скачайте `dxvm-v0.5.6.tzst` со страницы [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Скачайте `dxvm-v0.5.10.tzst` со страницы [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Импортируйте его в Wrapper Manager приложения или распакуйте `usr/` в корень imagefs контейнера.
 3. Выберите **DXVM** как Vulkan wrapper для контейнера или игры.
 
@@ -143,7 +143,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.6.tzst
+  --out dxvm-v0.5.10.tzst
 ```
 
 Хостовые smoke-сборки и тесты entrypoint, dispatch и contract находятся в `tests/dxvm/` и `scripts/verify_dxvm.sh`.
@@ -158,11 +158,11 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## Ветки и релизы
 
-- `main`: v0.5.6, исходная линия DXVK 2.x/3.x.
+- `main`: v0.5.10, исходная линия DXVK 2.x/3.x.
 - `mesa`: полное дерево Mesa с применёнными патчами DXVM; используется для сборки wrapper.
 - `0.2.x`: предыдущая линия v0.2.30.
 - `v0.1-line`: историческая линия v0.1.
-- Тег релиза `dxvm-v0.5.6` это текущий релиз.
+- Тег релиза `dxvm-v0.5.10` это текущий релиз.
 
 ## Благодарности и лицензия
 

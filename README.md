@@ -21,7 +21,7 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 
 ## Status
 
-**v0.5.6** is the current release (DXVK 2.x/3.x support line).
+**v0.5.10** is the current release (DXVK 2.x/3.x support line).
 
 - **DXVK 3.1.1 runs on Mali.** D3D11 and D3D9 titles start, render, and present. Validated with [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 and DX9) and Need for Speed Most Wanted Black Edition (D3D9).
 - **BCn capability is reported through `vkGetPhysicalDeviceFormatProperties2`**, which is where DXVK 2.x/3.x queries block-compressed support.
@@ -34,11 +34,11 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 - **BCn upload reads go through the app's own mapping**, and staging buffers are destroyed only after the queue drains. That removed intermittent texture corruption and flicker under DXVK 3.1.1.
 - The validated DXVK 1.10.3 path still works.
 
-Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.6`.
+Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.10`.
 
 ## Quick start
 
-1. Download `dxvm-v0.5.6.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Download `dxvm-v0.5.10.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the container imagefs root.
 3. Select **DXVM** as the Vulkan wrapper for the container or game.
 
@@ -143,7 +143,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.6.tzst
+  --out dxvm-v0.5.10.tzst
 ```
 
 Host smoke builds and the entrypoint, dispatch, and contract tests live in `tests/dxvm/` and `scripts/verify_dxvm.sh`.
@@ -158,11 +158,11 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 
 ## Branches and releases
 
-- `main`: v0.5.6, the DXVK 2.x/3.x source line.
+- `main`: v0.5.10, the DXVK 2.x/3.x source line.
 - `mesa`: full Mesa tree with the DXVM patches applied; this builds the wrapper.
 - `0.2.x`: previous v0.2.30 line.
 - `v0.1-line`: historical v0.1 line.
-- Release tag `dxvm-v0.5.6` is the current release.
+- Release tag `dxvm-v0.5.10` is the current release.
 
 ## Credits and license
 

@@ -397,6 +397,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
                             &device->vk.alloc);
       return vk_error(physical_device, result);
    }
+   device->queues_alive = true;
 
    // Allocate a dedicated pool for graphics/compute tasks
    int graphics_queue_idx = FindGraphicsComputeQueueFamilies(physical_device);
@@ -995,13 +996,23 @@ DXVM_DestroyCommandPool(VkDevice _device, VkCommandPool commandPool,
 DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
 {
    VK_FROM_HANDLE(dxvm_device, device, _device);
-
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=entry");
    simple_mtx_lock(&device->resource_mutex);
 
    list_for_each_entry_safe(struct dxvm_command_buffer, wcb,
                             &device->command_buffer_list, link) {
       dxvm_command_buffer_destroy(device, wcb);
    }
+   simple_mtx_unlock(&device->resource_mutex);
+
+   /* Drain staging graveyard before the device-memory sweep: staging
+    * entries own tracked memories, and freeing those memories here
+    * first would leave the drain holding dangling handles. */
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=pre-drain");
+   dxvm_drain_staging_graveyard(device);
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=pre-drain-done");
+   simple_mtx_lock(&device->resource_mutex);
+
    list_for_each_entry_safe(struct dxvm_device_memory, mem,
                             &device->device_memory_list, link) {
       dxvm_device_memory_destroy(mem);
@@ -1009,31 +1020,34 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
 
    simple_mtx_unlock(&device->resource_mutex);
 
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=cmdbufs-done");
    hash_table_u64_foreach(device->image_map, entry) {
       struct dxvm_image *obj = (struct dxvm_image *) entry.data;
       dxvm_image_destroy(device, obj);
    }
    _mesa_hash_table_u64_destroy(device->image_map);
 
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=images-done");
    hash_table_u64_foreach(device->buffer_map, entry) {
       struct dxvm_buffer *obj = (struct dxvm_buffer *) entry.data;
       dxvm_buffer_destroy(device, obj);
    }
    _mesa_hash_table_u64_destroy(device->buffer_map);
 
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=buffers-done");
    hash_table_u64_foreach(device->command_pool_map, entry) {
       struct dxvm_command_pool *obj = (struct dxvm_command_pool *) entry.data;
       dxvm_command_pool_destroy(device, obj);
    }
    _mesa_hash_table_u64_destroy(device->command_pool_map);
 
+   device->queues_alive = false;
    list_for_each_entry_safe(struct vk_queue, queue, &device->vk.queues, link) {
       vk_queue_finish(queue);
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
 
-   dxvm_drain_staging_graveyard(device);
-
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=pools-done queues-alive=%d", device->queues_alive);
    if (device->dispatch_handle != VK_NULL_HANDLE) {
       device->dispatch_table.DestroyDevice(device->
          dispatch_handle, pAllocator);

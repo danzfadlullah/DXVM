@@ -107,7 +107,17 @@ destroy_staging_entry(struct dxvm_device *device,
    switch (resource->type) {
    FREE_STAGING_RESOURCE(IMAGE_VIEW, ImageView)
    FREE_STAGING_RESOURCE(BUFFER, Buffer)
-   FREE_STAGING_RESOURCE_(DEVICE_MEMORY, DeviceMemory, FreeMemory)
+   case VK_OBJECT_TYPE_DEVICE_MEMORY: {
+      /* Staging memories are wrapper-tracked allocations. Destroy via
+       * the tracked object so the entry leaves device_memory_list
+       * exactly once; calling FreeMemory on the raw handle after the
+       * tracked object is gone double-frees in the driver. */
+      struct dxvm_device_memory *mem =
+         dxvm_device_memory_from_handle(device, (VkDeviceMemory) resource->handle);
+      if (mem)
+         dxvm_device_memory_destroy(mem);
+      break;
+   }
    default:
       WLOGE("Staging resource of type %d is not handled");
       break;
@@ -158,15 +168,29 @@ dxvm_push_pool_list(struct dxvm_device *device)
 static void
 dxvm_free_push_pools(struct dxvm_device *device, bool wait_idle)
 {
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY free-push-pools entry wait=%d queues-alive=%d ready=%d poolready=%d",
+         wait_idle, device->queues_alive, device->push_layouts_ready,
+         device->push_desc_pools_ready);
    struct list_head *pools = dxvm_push_pool_list(device);
-   if (list_is_empty(pools))
+   bool has_layouts = device->push_layouts_ready &&
+                      !list_is_empty(&device->push_layouts);
+   if (list_is_empty(pools) && !has_layouts)
       return;
-   if (wait_idle) {
+   /* Sets in these pools may be referenced by pending work on any
+    * queue, not just graphics. Never destroy pools while a queue can
+    * still be reading them. During device destruction the queues are
+    * already gone (queues_alive is false) and the caller owns the
+    * teardown ordering. */
+   if (wait_idle && device->queues_alive) {
       list_for_each_entry(struct dxvm_queue, queue, &device->vk.queues, vk.link) {
          if (queue->dispatch_handle)
             CHECKV(QueueWaitIdle(queue->dispatch_handle));
       }
    }
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL free start pools=%u has_layouts=%d wait=%d queues_alive=%d",
+            device->push_desc_pool_count, has_layouts, wait_idle,
+            device->queues_alive);
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL destroying pools");
    while (!list_is_empty(pools)) {
       struct dxvm_buffer_descriptor_pool *node =
          list_first_entry(pools, struct dxvm_buffer_descriptor_pool, link);
@@ -175,6 +199,7 @@ dxvm_free_push_pools(struct dxvm_device *device, bool wait_idle)
       CHECKV(DestroyDescriptorPool((VkDevice) device, node->pool, NULL));
       vk_free(&device->vk.alloc, node);
    }
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL pools-done destroying layouts");
    if (device->push_layouts_ready) {
       while (!list_is_empty(&device->push_layouts)) {
          struct dxvm_push_layout *node =
@@ -200,14 +225,16 @@ void
 dxvm_drain_staging_graveyard(struct dxvm_device *device)
 {
    struct list_head *grave = dxvm_staging_graveyard(device);
+   if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY drain-staging start count=%u", device->staging_graveyard_count);
    while (!list_is_empty(grave)) {
       struct dxvm_staging_resources *resource =
          list_first_entry(grave, struct dxvm_staging_resources, link_in_parent);
       list_del(&resource->link_in_parent);
       device->staging_graveyard_count--;
+      if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY staging entry type=%d handle=%p", (int) resource->type, resource->handle);
       destroy_staging_entry(device, resource);
    }
-   dxvm_free_push_pools(device, false);
+   dxvm_free_push_pools(device, true);
 }
 
 static void
