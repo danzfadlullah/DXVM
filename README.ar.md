@@ -21,23 +21,24 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 
 ## الحالة
 
-`v0.4.45` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
+`v0.5.6` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
 
 - **DXVK 3.1.1 يعمل على Mali.** ألعاب D3D11 وD3D9 تبدأ وتعرض وتُقدَّم. تم التحقق بواسطة [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 وDX9) وNeed for Speed Most Wanted Black Edition (D3D9).
 - **دعم BCn يُبلَّغ عبر `vkGetPhysicalDeviceFormatProperties2`**، وهو المكان الذي يسأل فيه DXVK 2.x/3.x عن دعم الضغط بالكتل.
 - **يتم الحفاظ على views sRGB لـ BCn.** يفعّل D3D9 وضع sRGB عبر sampler state على resource من نوع UNORM. أصبحت إعادة كتابة ASTC تحتفظ بصيغتي view من نوع UNORM وsRGB وتترجم الـ view المطلوب، فتعود عملية فك ترميز sRGB صحيحة.
 - **يتم محاكاة استعلامات تخطيط maintenance5.** يفتقر Mali blob إلى `vkGetDeviceImageSubresourceLayoutKHR` الذي يستدعيه DXVK 3.x دون فحص NULL لخرائط DIRECT؛ أصبح الـ wrapper يجيب الآن من صورة مؤقتة. أصلح هذا تعطل لعبة Naruto Storm 3 (DX11). كما يتم تجريد حزمة الإصدار وبناؤها بـ `-Os` (نحو 4.9 MB).
+- **يعمل Direct3D 12 عبر vkd3d-proton.** نجح إنشاء جهاز FL 12.1 على Mali: يقدّم الـ wrapper السطح الذي يتطلبه vkd3d-proton بشدة (مقسّم سمات الرأس، وpush descriptor، وفهرسة الواصفات بحدود 1M) ويحاكي push descriptor. تم التحقق بواسطة حزمة DX12 في BCnBench؛ تظل تظليلات الشبكة وتتبع الأشعة غير مدعومة على وحدة المعالجة هذه.
 - **هل تريد التحقق بنفسك؟** احصل على [BCnBench](https://github.com/danzfadlullah/BCnBench)، وهو اختبار قياس نسيج BCn المستخدم لفحوص DX9/DX11 أعلاه.
 - **`VK_KHR_present_wait` معطّل افتراضيًا** لأن blob الخاص بـ Mali يفشل في `vkWaitForPresentKHR`. اضبط `NO_PRESENT_WAIT=0` لإعادة تفعيله.
 - **إصلاح جانب stencil في `vkCmdPipelineBarrier2`**، مع تمرير أوسع لـ maintenance5/6 الذي يحتاجه DXVK 2.x/3.x.
 - **تتم قراءة تحميلات BCn عبر خريطة التطبيق نفسه**، ولا تُدمَّر مخازن staging إلا بعد تصريف قائمة الانتظار. أزال ذلك تلف النسيج المتقطع تحت DXVK 3.1.1.
 - مسار DXVK 1.10.3 الذي تم التحقق منه ما زال يعمل.
 
-الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.4.45`.
+الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.5.6`.
 
 ## البدء السريع
 
-1. نزّل `dxvm-v0.4.45.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. نزّل `dxvm-v0.5.6.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. استورده عبر Wrapper Manager داخل التطبيق، أو فك ضغط `usr/` إلى جذر imagefs للحاوية.
 3. اختر **DXVM** كـ Vulkan wrapper للحاوية أو اللعبة.
 
@@ -60,7 +61,7 @@ usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 
 | DXVK | D3D9 | D3D11 | D3D12 |
 |---|---|---|---|
-| 3.1.1 | تم التحقق | تم التحقق | يحتاج vkd3d-proton |
+| 3.1.1 | تم التحقق | تم التحقق | تم التحقق (vkd3d) |
 | 1.10.3 | تم التحقق | تم التحقق | غير مدعوم |
 
 تم التحقق من DXVK 3.1.1 بواسطة [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 وNFS Most Wanted. يبقى DXVK 1.10.3 على مساره الذي تم التحقق منه.
@@ -142,7 +143,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.4.45.tzst
+  --out dxvm-v0.5.6.tzst
 ```
 
 توجد اختبارات smoke على المضيف واختبارات entrypoint وdispatch وcontract في `tests/dxvm/` و`scripts/verify_dxvm.sh`.
@@ -157,11 +158,11 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## الفروع والإصدارات
 
-- `main`: v0.4.45، خط مصدر DXVK 2.x/3.x.
+- `main`: v0.5.6، خط مصدر DXVK 2.x/3.x.
 - `mesa`: شجرة Mesa كاملة مع patches DXVM؛ تُستخدم لبناء wrapper.
 - `0.2.x`: خط v0.2.30 السابق.
 - `v0.1-line`: خط v0.1 التاريخي.
-- وسم الإصدار `dxvm-v0.4.45` هو الإصدار الحالي.
+- وسم الإصدار `dxvm-v0.5.6` هو الإصدار الحالي.
 
 ## الشكر والترخيص
 

@@ -21,23 +21,24 @@ DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真�
 
 ## 状态
 
-**v0.4.45** 是当前版本（DXVK 2.x/3.x 支持线）。
+**v0.5.6** 是当前版本（DXVK 2.x/3.x 支持线）。
 
 - **DXVK 3.1.1 可在 Mali 上运行。** D3D11 和 D3D9 游戏能够启动、渲染和呈现。已用 [BCnBench](https://github.com/danzfadlullah/BCnBench) x64（DX11 和 DX9）以及 Need for Speed Most Wanted Black Edition（D3D9）验证。
 - **BCn 支持通过 `vkGetPhysicalDeviceFormatProperties2` 上报**，这是 DXVK 2.x/3.x 查询块压缩支持的地方。
 - **保留 sRGB BCn 视图。** D3D9 通过 UNORM 资源上的 sampler state 启用 sRGB。ASTC 重写现在同时保留 UNORM 和 sRGB 视图格式，并转换请求的视图，从而恢复 sRGB 解码。
 - **维护5 布局查询已模拟。** Mali blob 缺少 DXVK 3.x 对 DIRECT 映射纹理无条件调用的 `vkGetDeviceImageSubresourceLayoutKHR`；wrapper 现在通过临时图像回答该查询。这修复了 Naruto Storm 3 (DX11) 的崩溃。发布包同时经过 strip 并以 `-Os` 构建（约 4.9 MB）。
+- **Direct3D 12 可通过 vkd3d-proton 运行。** Mali 上成功创建了 FL 12.1 设备：wrapper 提供了 vkd3d-proton 硬性要求的接口（顶点属性除数、push descriptor、具有 100 万 update-after-bind 限制的描述符索引），并模拟了 push descriptor。已通过 BCnBench DX12 套件验证；该 GPU 仍不支持网格着色器和光线追踪。
 - **想亲自验证？** 获取 [BCnBench](https://github.com/danzfadlullah/BCnBench)，即上面用于 DX9/DX11 检查的 BCn 纹理基准测试。
 - **默认关闭 `VK_KHR_present_wait`**，因为 Mali blob 在 `vkWaitForPresentKHR` 中会 fault。设置 `NO_PRESENT_WAIT=0` 可重新启用。
 - **`vkCmdPipelineBarrier2` 模板面修复**，以及 DXVK 2.x/3.x 所需的更完整的 maintenance5/6 转发。
 - **BCn 上传读取走应用自身映射**，staging 缓冲区仅在队列排空后销毁。这消除了 DXVK 3.1.1 中间歇性的纹理损坏与闪烁。
 - 已验证的 DXVK 1.10.3 路径仍然可用。
 
-已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.4.45`。
+已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.5.6`。
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.4.45.tzst`。
+1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.5.6.tzst`。
 2. 通过应用内的 Wrapper Manager 导入，或将 `usr/` 解压到容器的 imagefs 根目录。
 3. 为容器或游戏选择 **DXVM** 作为 Vulkan wrapper。
 
@@ -60,7 +61,7 @@ usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
 
 | DXVK | D3D9 | D3D11 | D3D12 |
 |---|---|---|---|
-| 3.1.1 | 已验证 | 已验证 | 需要 vkd3d-proton |
+| 3.1.1 | 已验证 | 已验证 | 已验证 (vkd3d) |
 | 1.10.3 | 已验证 | 已验证 | 不支持 |
 
 DXVK 3.1.1 已用 [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 和 NFS Most Wanted 验证。DXVK 1.10.3 保持在其已验证的路径上。
@@ -142,7 +143,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.4.45.tzst
+  --out dxvm-v0.5.6.tzst
 ```
 
 主机 smoke 构建以及 entrypoint、dispatch、contract 测试位于 `tests/dxvm/` 和 `scripts/verify_dxvm.sh`。
@@ -157,11 +158,11 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## 分支和发布
 
-- `main`：v0.4.45，DXVK 2.x/3.x 源码线。
+- `main`：v0.5.6，DXVK 2.x/3.x 源码线。
 - `mesa`：应用了 DXVM 补丁的完整 Mesa 树；用于构建 wrapper。
 - `0.2.x`：之前的 v0.2.30 线。
 - `v0.1-line`：历史 v0.1 线。
-- 发布标签 `dxvm-v0.4.45` 是当前版本。
+- 发布标签 `dxvm-v0.5.6` 是当前版本。
 
 ## 致谢和许可
 

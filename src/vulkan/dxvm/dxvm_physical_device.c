@@ -95,6 +95,17 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
    if (!dxvm_is_dxvk_1_10_3(pdevice) && !CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE"))
       exts->EXT_depth_clip_enable = true;
    exts->EXT_robustness2 = true;
+   /* The Mali blob does not expose VK_EXT_vertex_attribute_divisor, but
+    * vkd3d-proton refuses device creation without it. Present it and
+    * report divisor features; instance-rate bindings then advance one
+    * element per instance on this driver, which covers divisor 1.
+    * DXVM_NO_VERTEX_DIVISOR=1 hides it again for diagnostics. */
+   exts->EXT_vertex_attribute_divisor = !CHECK_FLAG("DXVM_NO_VERTEX_DIVISOR");
+   /* VK_KHR_push_descriptor is likewise absent from the Mali blob, but
+    * vkd3d-proton refuses device creation without it. Present it and
+    * emulate vkCmdPushDescriptorSetKHR in vkGetDeviceProcAddr.
+    * DXVM_NO_PUSH_DESCRIPTOR=1 hides it again for diagnostics. */
+   exts->KHR_push_descriptor = !CHECK_FLAG("DXVM_NO_PUSH_DESCRIPTOR");
    exts->KHR_maintenance5 = true;
    exts->KHR_maintenance6 = true;
    if (CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
@@ -291,6 +302,8 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
          supported_features->robustImageAccess2 =
             supported_features->robustImageAccess2 || supported_features->robustBufferAccess;
          supported_features->nullDescriptor = true;
+         supported_features->vertexAttributeInstanceRateDivisor = true;
+         supported_features->vertexAttributeInstanceRateZeroDivisor = true;
       }
       // supported_features->variableMultisampleRate = true; // Missing on G57 r32p1
 
@@ -468,6 +481,23 @@ DXVM_EnumerateDeviceExtensionProperties(VkPhysicalDevice physicalDevice,
       }
    }
 
+   /* The Mali blob exposes descriptor indexing only under its EXT
+    * name, and this Mesa extension table has no KHR entry for it.
+    * vkd3d-proton gates its descriptor-indexing queries (and the
+    * bindless heap init built on them) on the KHR name appearing in
+    * enumeration, so present it alongside whenever the EXT form is
+    * supported. The backing features and limits are spoofed in the
+    * Features2/Properties2 handlers under the same gate. */
+   if (!CHECK_FLAG("DXVM_NO_DESCRIPTOR_INDEXING_SPOOF") &&
+       pdevice->supported_extensions.EXT_descriptor_indexing) {
+      vk_outarray_append_typed(VkExtensionProperties, &out, prop) {
+         memset(prop, 0, sizeof(*prop));
+         strncpy(prop->extensionName, "VK_KHR_descriptor_indexing",
+                 VK_MAX_EXTENSION_NAME_SIZE - 1);
+         prop->specVersion = 2;
+      }
+   }
+
    return vk_outarray_status(&out);
 }
 
@@ -508,6 +538,23 @@ DXVM_GetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
 DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
                                    VkPhysicalDeviceFeatures2* pFeatures) {
    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+   {
+      static uint32_t feat2_logged;
+      if (CHECK_FLAG("DXVM_DX12_DIAG") && feat2_logged < 30) {
+         feat2_logged++;
+         const VkBaseInStructure *chain = pFeatures ? pFeatures->pNext : NULL;
+         char buf[512];
+         int pos = snprintf(buf, sizeof(buf), "DX12CHAIN features2 call=%u total=%d:", feat2_logged, 0);
+         int total = 0;
+         for (const VkBaseInStructure *n = chain; n && total < 40; n = n->pNext) {
+            total++;
+            if (pos < (int) sizeof(buf) - 16)
+               pos += snprintf(buf + pos, sizeof(buf) - pos, " %d", (int) n->sType);
+         }
+         snprintf(buf + pos, sizeof(buf) - pos, " (counted %d)", total);
+         WLOGE("%s", buf);
+      }
+   }
    vk_common_GetPhysicalDeviceFeatures2(physicalDevice, pFeatures);
    dxvm_spoof_core_features(pdevice, &pFeatures->features);
    const bool old_dxvk = dxvm_is_dxvk_1_10_3(pdevice);
@@ -557,6 +604,73 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
             }
             break;
          }
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES:
+         {
+            if (!old_dxvk && !CHECK_FLAG("DXVM_NO_DESCRIPTOR_INDEXING_SPOOF")) {
+               VkPhysicalDeviceVulkan12Features *features =
+                  (VkPhysicalDeviceVulkan12Features *) pnext;
+               features->descriptorIndexing = VK_TRUE;
+               features->shaderInputAttachmentArrayDynamicIndexing = VK_TRUE;
+               features->shaderUniformTexelBufferArrayDynamicIndexing = VK_TRUE;
+               features->shaderStorageTexelBufferArrayDynamicIndexing = VK_TRUE;
+               features->shaderUniformBufferArrayNonUniformIndexing = VK_TRUE;
+               features->shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+               features->shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
+               features->shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
+               features->shaderInputAttachmentArrayNonUniformIndexing = VK_TRUE;
+               features->shaderUniformTexelBufferArrayNonUniformIndexing = VK_TRUE;
+               features->shaderStorageTexelBufferArrayNonUniformIndexing = VK_TRUE;
+               features->descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingUniformTexelBufferUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingStorageTexelBufferUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+               features->descriptorBindingPartiallyBound = VK_TRUE;
+               features->descriptorBindingVariableDescriptorCount = VK_TRUE;
+               features->runtimeDescriptorArray = VK_TRUE;
+            }
+            break;
+         }
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES:
+         {
+            if (!old_dxvk && !CHECK_FLAG("DXVM_NO_DESCRIPTOR_INDEXING_SPOOF")) {
+               VkPhysicalDeviceDescriptorIndexingFeatures *features =
+                  (VkPhysicalDeviceDescriptorIndexingFeatures *) pnext;
+               features->shaderInputAttachmentArrayDynamicIndexing = VK_TRUE;
+               features->shaderUniformTexelBufferArrayDynamicIndexing = VK_TRUE;
+               features->shaderStorageTexelBufferArrayDynamicIndexing = VK_TRUE;
+               features->shaderUniformBufferArrayNonUniformIndexing = VK_TRUE;
+               features->shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+               features->shaderStorageBufferArrayNonUniformIndexing = VK_TRUE;
+               features->shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
+               features->shaderInputAttachmentArrayNonUniformIndexing = VK_TRUE;
+               features->shaderUniformTexelBufferArrayNonUniformIndexing = VK_TRUE;
+               features->shaderStorageTexelBufferArrayNonUniformIndexing = VK_TRUE;
+               features->descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingUniformTexelBufferUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingStorageTexelBufferUpdateAfterBind = VK_TRUE;
+               features->descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+               features->descriptorBindingPartiallyBound = VK_TRUE;
+               features->descriptorBindingVariableDescriptorCount = VK_TRUE;
+               features->runtimeDescriptorArray = VK_TRUE;
+            }
+            break;
+         }
+         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT:
+         {
+            if (!old_dxvk && !CHECK_FLAG("DXVM_NO_VERTEX_DIVISOR")) {
+               VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT *features =
+                  (VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT *) pnext;
+               features->vertexAttributeInstanceRateDivisor = VK_TRUE;
+               features->vertexAttributeInstanceRateZeroDivisor = VK_TRUE;
+            }
+            break;
+         }
          case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR:
          {
             VkPhysicalDeviceMaintenance5FeaturesKHR *features =
@@ -582,6 +696,23 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
                                      VkPhysicalDeviceProperties2* pProperties)
 {
    VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
+   {
+      static uint32_t prop2_logged;
+      if (CHECK_FLAG("DXVM_DX12_DIAG") && prop2_logged < 30) {
+         prop2_logged++;
+         const VkBaseInStructure *chain = pProperties ? pProperties->pNext : NULL;
+         char buf[512];
+         int pos = snprintf(buf, sizeof(buf), "DX12CHAIN properties2 call=%u total=%d:", prop2_logged, 0);
+         int total = 0;
+         for (const VkBaseInStructure *n = chain; n && total < 40; n = n->pNext) {
+            total++;
+            if (pos < (int) sizeof(buf) - 16)
+               pos += snprintf(buf + pos, sizeof(buf) - pos, " %d", (int) n->sType);
+         }
+         snprintf(buf + pos, sizeof(buf) - pos, " (counted %d)", total);
+         WLOGE("%s", buf);
+      }
+   }
    pdevice->dispatch_table.GetPhysicalDeviceProperties2(
       pdevice->dispatch_handle, pProperties);
 
@@ -610,6 +741,44 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
          uint64_t os_page_size;
          os_get_page_size(&os_page_size);
          placed_prop->minPlacedMemoryMapAlignment = os_page_size;
+         break;
+      }
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES:
+      {
+         VkPhysicalDeviceDescriptorIndexingProperties *idx =
+            (VkPhysicalDeviceDescriptorIndexingProperties *) prop;
+         if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12IDX raw UAB limits allPools=%u perStage sampled=%u storageImg=%u storageBuf=%u inputAtt=%u samplers=%u resources=%u | perSet sampled=%u storageImg=%u storageBuf=%u inputAtt=%u samplers=%u",
+               idx->maxUpdateAfterBindDescriptorsInAllPools,
+               idx->maxPerStageDescriptorUpdateAfterBindSampledImages,
+               idx->maxPerStageDescriptorUpdateAfterBindStorageImages,
+               idx->maxPerStageDescriptorUpdateAfterBindStorageBuffers,
+               idx->maxPerStageDescriptorUpdateAfterBindInputAttachments,
+               idx->maxPerStageDescriptorUpdateAfterBindSamplers,
+               idx->maxPerStageUpdateAfterBindResources,
+               idx->maxDescriptorSetUpdateAfterBindSampledImages,
+               idx->maxDescriptorSetUpdateAfterBindStorageImages,
+               idx->maxDescriptorSetUpdateAfterBindStorageBuffers,
+               idx->maxDescriptorSetUpdateAfterBindInputAttachments,
+               idx->maxDescriptorSetUpdateAfterBindSamplers);
+         if (!CHECK_FLAG("DXVM_NO_DESCRIPTOR_INDEXING_SPOOF")) {
+            /* vkd3d-proton requires 1M update-after-bind descriptors
+             * for all types except uniform buffers. Raise only, never
+             * lower what the driver reported. */
+#define DX12IDX_RAISE(field) if (idx->field < 1000000) idx->field = 1000000
+            DX12IDX_RAISE(maxUpdateAfterBindDescriptorsInAllPools);
+            DX12IDX_RAISE(maxPerStageDescriptorUpdateAfterBindSampledImages);
+            DX12IDX_RAISE(maxPerStageDescriptorUpdateAfterBindStorageImages);
+            DX12IDX_RAISE(maxPerStageDescriptorUpdateAfterBindStorageBuffers);
+            DX12IDX_RAISE(maxPerStageDescriptorUpdateAfterBindInputAttachments);
+            DX12IDX_RAISE(maxPerStageDescriptorUpdateAfterBindSamplers);
+            DX12IDX_RAISE(maxPerStageUpdateAfterBindResources);
+            DX12IDX_RAISE(maxDescriptorSetUpdateAfterBindSampledImages);
+            DX12IDX_RAISE(maxDescriptorSetUpdateAfterBindStorageImages);
+            DX12IDX_RAISE(maxDescriptorSetUpdateAfterBindStorageBuffers);
+            DX12IDX_RAISE(maxDescriptorSetUpdateAfterBindInputAttachments);
+            DX12IDX_RAISE(maxDescriptorSetUpdateAfterBindSamplers);
+#undef DX12IDX_RAISE
+         }
          break;
       }
       case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES_EXT:
@@ -670,6 +839,42 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
          vk12_prop->shaderRoundingModeRTEFloat32 = false;
          vk12_prop->shaderSignedZeroInfNanPreserveFloat16 = false;
          vk12_prop->shaderSignedZeroInfNanPreserveFloat32 = false;
+         if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12IDX raw vk12 UAB limits allPools=%u perStage sampled=%u storageImg=%u storageBuf=%u inputAtt=%u samplers=%u resources=%u uniform=%u robustUAB=%d | perSet sampled=%u storageImg=%u storageBuf=%u inputAtt=%u samplers=%u",
+               vk12_prop->maxUpdateAfterBindDescriptorsInAllPools,
+               vk12_prop->maxPerStageDescriptorUpdateAfterBindSampledImages,
+               vk12_prop->maxPerStageDescriptorUpdateAfterBindStorageImages,
+               vk12_prop->maxPerStageDescriptorUpdateAfterBindStorageBuffers,
+               vk12_prop->maxPerStageDescriptorUpdateAfterBindInputAttachments,
+               vk12_prop->maxPerStageDescriptorUpdateAfterBindSamplers,
+               vk12_prop->maxPerStageUpdateAfterBindResources,
+               vk12_prop->maxPerStageDescriptorUpdateAfterBindUniformBuffers,
+               vk12_prop->robustBufferAccessUpdateAfterBind,
+               vk12_prop->maxDescriptorSetUpdateAfterBindSampledImages,
+               vk12_prop->maxDescriptorSetUpdateAfterBindStorageImages,
+               vk12_prop->maxDescriptorSetUpdateAfterBindStorageBuffers,
+               vk12_prop->maxDescriptorSetUpdateAfterBindInputAttachments,
+               vk12_prop->maxDescriptorSetUpdateAfterBindSamplers);
+         if (!CHECK_FLAG("DXVM_NO_DESCRIPTOR_INDEXING_SPOOF")) {
+            /* This is the struct vkd3d-proton reads its update-after-bind
+             * limits from (its bindless init compares the per-stage
+             * sampled/storage limits against 1M). Raise only, never
+             * lower what the driver reported. */
+#define DX12IDX_RAISE12(field) if (vk12_prop->field < 1000000) vk12_prop->field = 1000000
+            vk12_prop->robustBufferAccessUpdateAfterBind = VK_TRUE;
+            DX12IDX_RAISE12(maxUpdateAfterBindDescriptorsInAllPools);
+            DX12IDX_RAISE12(maxPerStageDescriptorUpdateAfterBindSampledImages);
+            DX12IDX_RAISE12(maxPerStageDescriptorUpdateAfterBindStorageImages);
+            DX12IDX_RAISE12(maxPerStageDescriptorUpdateAfterBindStorageBuffers);
+            DX12IDX_RAISE12(maxPerStageDescriptorUpdateAfterBindInputAttachments);
+            DX12IDX_RAISE12(maxPerStageDescriptorUpdateAfterBindSamplers);
+            DX12IDX_RAISE12(maxPerStageUpdateAfterBindResources);
+            DX12IDX_RAISE12(maxDescriptorSetUpdateAfterBindSampledImages);
+            DX12IDX_RAISE12(maxDescriptorSetUpdateAfterBindStorageImages);
+            DX12IDX_RAISE12(maxDescriptorSetUpdateAfterBindStorageBuffers);
+            DX12IDX_RAISE12(maxDescriptorSetUpdateAfterBindInputAttachments);
+            DX12IDX_RAISE12(maxDescriptorSetUpdateAfterBindSamplers);
+#undef DX12IDX_RAISE12
+         }
          break;
       }
       case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES:
