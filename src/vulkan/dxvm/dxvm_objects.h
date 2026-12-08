@@ -137,6 +137,16 @@ struct dxvm_device {
     struct list_head staging_graveyard;
     uint32_t staging_graveyard_count;
     bool staging_graveyard_ready;
+
+    /* Descriptor pools backing emulated push descriptors. Sets in them
+     * may be referenced by pending work, so pools are only destroyed
+     * from dxvm_drain_push_pools after the queues go idle. */
+    struct list_head push_desc_pools;
+    uint32_t push_desc_pool_count;
+    bool push_desc_pools_ready;
+    struct list_head push_layouts;
+    bool push_layouts_ready;
+    VkDescriptorSetLayout push_empty_layout;
 };
 
 VK_DEFINE_HANDLE_CASTS(dxvm_device, vk.base, VkDevice,
@@ -226,6 +236,8 @@ void add_staging_resource_to(
     void* parent);
 
 void dxvm_drain_staging_graveyard(struct dxvm_device *device);
+struct list_head *dxvm_push_pool_list(struct dxvm_device *device);
+void dxvm_drain_push_pools(struct dxvm_device *device);
 
 void free_staging_resources_if_ready(
     struct dxvm_device *device,
@@ -258,6 +270,13 @@ struct dxvm_image {
 };
 
 MAKE_PROTOTYPES(dxvm_image, VkImage);
+
+struct dxvm_push_layout {
+    struct list_head link;
+    VkDescriptorSetLayout set_layout;
+    uint32_t set_index;
+    VkPipelineLayout pipeline_layout;
+};
 
 struct dxvm_buffer_descriptor_pool {
     struct list_head link;

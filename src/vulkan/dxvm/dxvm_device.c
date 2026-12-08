@@ -489,6 +489,172 @@ dxvm_emulated_GetDeviceImageSubresourceLayoutKHR(VkDevice _device,
  * rendering turns into garbage while calling it ~1000x). Bind the legacy way
  * instead: from the given offset to the end of the buffer. Draws still limit
  * how many indices are read, and robustBufferAccess covers the tail. */
+/* vkCmdBindVertexBuffers2 (maintenance5) forwards to a NULL dispatch
+ * entry on this driver. Bind through the core command instead; the
+ * divisor state comes from pipeline creation, and this driver always
+ * advances instance-rate attributes by one element per instance. */
+static VKAPI_ATTR void VKAPI_CALL
+dxvm_emulated_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
+                                    uint32_t firstBinding,
+                                    uint32_t bindingCount,
+                                    const VkBuffer *pBuffers,
+                                    const VkDeviceSize *pOffsets,
+                                    const uint32_t *pStrides)
+{
+   (void) pStrides;
+   CHECKV(CmdBindVertexBuffers(commandBuffer, firstBinding, bindingCount, pBuffers, pOffsets));
+}
+
+/* Emulated vkCmdPushDescriptorSetKHR: the Mali blob has no push
+ * descriptor support, but vkd3d-proton requires the extension. Each
+ * push allocates a one-set pool sized from the writes themselves,
+ * updates it through the normal path, and binds it. Pools are retired
+ * by dxvm_drain_push_pools once the queues go idle, since recorded
+ * commands may still reference their sets. */
+static VKAPI_ATTR void VKAPI_CALL
+dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
+                                      VkPipelineBindPoint pipelineBindPoint,
+                                      VkDescriptorSetLayout layout,
+                                      uint32_t set,
+                                      uint32_t descriptorWriteCount,
+                                      const VkWriteDescriptorSet *pDescriptorWrites)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+   struct dxvm_device *device = wcb->device;
+   VkDescriptorPool pool = VK_NULL_HANDLE;
+   VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
+
+   if (device->push_desc_pool_count > 128)
+      dxvm_drain_push_pools(device);
+
+   VkDescriptorType types[16];
+   uint32_t totals[16];
+   uint32_t type_count = 0;
+   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+      VkDescriptorType type = pDescriptorWrites[i].descriptorType;
+      uint32_t j;
+      for (j = 0; j < type_count; j++) {
+         if (types[j] == type) {
+            totals[j] += pDescriptorWrites[i].descriptorCount;
+            break;
+         }
+      }
+      if (j == type_count && type_count < 16) {
+         types[type_count] = type;
+         totals[type_count] = pDescriptorWrites[i].descriptorCount;
+         type_count++;
+      }
+   }
+
+   simple_mtx_lock(&device->resource_mutex);
+   for (uint32_t attempt = 0; attempt < 3 && pool == VK_NULL_HANDLE; attempt++) {
+      VkDescriptorPoolSize sizes[16];
+      const uint32_t scale = attempt == 0 ? 4096 : attempt == 1 ? 16384 : 65536;
+      for (uint32_t i = 0; i < type_count; i++) {
+         uint32_t budget = totals[i] * 4;
+         if (budget < scale)
+            budget = scale;
+         sizes[i] = (VkDescriptorPoolSize) {
+            .type = types[i],
+            .descriptorCount = budget,
+         };
+      }
+      const VkDescriptorPoolCreateInfo pool_info = {
+         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+         .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+         .maxSets = 1,
+         .poolSizeCount = type_count,
+         .pPoolSizes = sizes,
+      };
+      if (WCHECK(CreateDescriptorPool((VkDevice) device, &pool_info, NULL, &pool)) != VK_SUCCESS)
+         break;
+      const VkDescriptorSetAllocateInfo alloc_info = {
+         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+         .descriptorPool = pool,
+         .descriptorSetCount = 1,
+         .pSetLayouts = &layout,
+      };
+      VkResult result = dxvm_device_trampolines.AllocateDescriptorSets(
+         (VkDevice) device, &alloc_info, &descriptor_set);
+      if (result != VK_SUCCESS) {
+         WCHECKV(DestroyDescriptorPool((VkDevice) device, pool, NULL));
+         pool = VK_NULL_HANDLE;
+      }
+   }
+   if (pool != VK_NULL_HANDLE) {
+      struct dxvm_buffer_descriptor_pool *node =
+         vk_alloc(&device->vk.alloc, sizeof(*node), 8,
+                  VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      node->pool = pool;
+      list_addtail(&node->link, dxvm_push_pool_list(device));
+      device->push_desc_pool_count++;
+   }
+   simple_mtx_unlock(&device->resource_mutex);
+
+   if (pool == VK_NULL_HANDLE) {
+      WLOGE("Push descriptor emulation: pool allocation failed");
+      return;
+   }
+
+   WCHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                pDescriptorWrites, 0, NULL));
+
+   /* Binding needs a pipeline layout, which push descriptors do not
+    * carry. Synthesize one per (set layout, set index): empty layouts
+    * fill the preceding slots, the real layout sits at the push set
+    * index. Layouts are cached on the device and freed with the
+    * pools above once the queues are idle. */
+   VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+   list_for_each_entry(struct dxvm_push_layout, node, &device->push_layouts, link) {
+      if (node->set_layout == layout && node->set_index == set) {
+         pipeline_layout = node->pipeline_layout;
+         break;
+      }
+   }
+   if (pipeline_layout == VK_NULL_HANDLE && set < 32) {
+      simple_mtx_lock(&device->resource_mutex);
+      if (!device->push_layouts_ready) {
+         list_inithead(&device->push_layouts);
+         device->push_layouts_ready = true;
+      }
+      if (!device->push_empty_layout) {
+         const VkDescriptorSetLayoutCreateInfo empty_info = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+         };
+         WCHECK(CreateDescriptorSetLayout((VkDevice) device, &empty_info, NULL,
+                                          &device->push_empty_layout));
+      }
+      if (device->push_empty_layout) {
+         VkDescriptorSetLayout layouts[32];
+         for (uint32_t i = 0; i < set; i++)
+            layouts[i] = device->push_empty_layout;
+         layouts[set] = layout;
+         const VkPipelineLayoutCreateInfo layout_info = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            .setLayoutCount = set + 1,
+            .pSetLayouts = layouts,
+         };
+         if (WCHECK(CreatePipelineLayout((VkDevice) device, &layout_info, NULL,
+                                         &pipeline_layout)) == VK_SUCCESS) {
+            struct dxvm_push_layout *node =
+               vk_alloc(&device->vk.alloc, sizeof(*node), 8,
+                        VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+            node->set_layout = layout;
+            node->set_index = set;
+            node->pipeline_layout = pipeline_layout;
+            list_addtail(&node->link, &device->push_layouts);
+         }
+      }
+      simple_mtx_unlock(&device->resource_mutex);
+   }
+   if (pipeline_layout == VK_NULL_HANDLE) {
+      WLOGE("Push descriptor emulation: no pipeline layout for set %u", set);
+      return;
+   }
+   CHECKV(CmdBindDescriptorSets(commandBuffer, pipelineBindPoint, pipeline_layout,
+                                set, 1, &descriptor_set, 0, NULL));
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 dxvm_emulated_CmdBindIndexBuffer2(VkCommandBuffer commandBuffer,
                                   VkBuffer buffer,
@@ -593,6 +759,19 @@ DXVM_GetDeviceProcAddr(VkDevice _device, const char* pName) {
             return NULL;
          }
       }
+   }
+
+   if (!CHECK_FLAG("DXVM_NO_PUSH_DESCRIPTOR") && pName &&
+       strcmp(pName, "vkCmdPushDescriptorSetKHR") == 0) {
+      WLOG("DXVM: emulating vkCmdPushDescriptorSetKHR with allocated descriptor set");
+      return (PFN_vkVoidFunction) dxvm_emulated_CmdPushDescriptorSetKHR;
+   }
+
+   if (!CHECK_FLAG("DXVM_NO_MAINTENANCE5") && pName &&
+       (strcmp(pName, "vkCmdBindVertexBuffers2KHR") == 0 ||
+        strcmp(pName, "vkCmdBindVertexBuffers2EXT") == 0)) {
+      WLOG("DXVM: emulating %s with vkCmdBindVertexBuffers", pName);
+      return (PFN_vkVoidFunction) dxvm_emulated_CmdBindVertexBuffers2;
    }
 
    if (!CHECK_FLAG("DXVM_NO_MAINTENANCE5") &&

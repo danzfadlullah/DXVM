@@ -144,6 +144,58 @@ dxvm_staging_graveyard(struct dxvm_device *device)
    return &device->staging_graveyard;
 }
 
+struct list_head *
+dxvm_push_pool_list(struct dxvm_device *device)
+{
+   if (!device->push_desc_pools_ready) {
+      list_inithead(&device->push_desc_pools);
+      device->push_desc_pool_count = 0;
+      device->push_desc_pools_ready = true;
+   }
+   return &device->push_desc_pools;
+}
+
+static void
+dxvm_free_push_pools(struct dxvm_device *device, bool wait_idle)
+{
+   struct list_head *pools = dxvm_push_pool_list(device);
+   if (list_is_empty(pools))
+      return;
+   if (wait_idle) {
+      list_for_each_entry(struct dxvm_queue, queue, &device->vk.queues, vk.link) {
+         if (queue->dispatch_handle)
+            CHECKV(QueueWaitIdle(queue->dispatch_handle));
+      }
+   }
+   while (!list_is_empty(pools)) {
+      struct dxvm_buffer_descriptor_pool *node =
+         list_first_entry(pools, struct dxvm_buffer_descriptor_pool, link);
+      list_del(&node->link);
+      device->push_desc_pool_count--;
+      CHECKV(DestroyDescriptorPool((VkDevice) device, node->pool, NULL));
+      vk_free(&device->vk.alloc, node);
+   }
+   if (device->push_layouts_ready) {
+      while (!list_is_empty(&device->push_layouts)) {
+         struct dxvm_push_layout *node =
+            list_first_entry(&device->push_layouts, struct dxvm_push_layout, link);
+         list_del(&node->link);
+         CHECKV(DestroyPipelineLayout((VkDevice) device, node->pipeline_layout, NULL));
+         vk_free(&device->vk.alloc, node);
+      }
+      if (device->push_empty_layout) {
+         CHECKV(DestroyDescriptorSetLayout((VkDevice) device, device->push_empty_layout, NULL));
+         device->push_empty_layout = VK_NULL_HANDLE;
+      }
+   }
+}
+
+void
+dxvm_drain_push_pools(struct dxvm_device *device)
+{
+   dxvm_free_push_pools(device, true);
+}
+
 void
 dxvm_drain_staging_graveyard(struct dxvm_device *device)
 {
@@ -155,6 +207,7 @@ dxvm_drain_staging_graveyard(struct dxvm_device *device)
       device->staging_graveyard_count--;
       destroy_staging_entry(device, resource);
    }
+   dxvm_free_push_pools(device, false);
 }
 
 static void
