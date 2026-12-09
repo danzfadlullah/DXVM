@@ -527,6 +527,42 @@ dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
 #undef DXVM_SPOOF_CORE
 }
 
+/* Legacy vkGetPhysicalDeviceProperties bypasses the Properties2 handler
+ * below (mesa's vk_common forwards it straight to the downstream
+ * dispatch), so apps using the legacy query saw the raw driver limits
+ * and bare device name while Properties2 callers saw the spoofed ones
+ * (device-proven: clip_cull/multi_viewport gates failed on limits=0
+ * while the spoofed features read true). Apply the identical spoof on
+ * both paths through this single helper. */
+static void
+dxvm_spoof_core_properties(VkPhysicalDeviceProperties *props)
+{
+   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
+   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
+            props->deviceName, DXVM_BRAND_VERSION);
+   memcpy(props->deviceName, dxvm_name, sizeof(dxvm_name));
+
+   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at
+    * command time and approximates dual-source blending, so advertise
+    * the values the app needs to get past device creation. Clip/cull
+    * distances are emulated (needs_clip_distance_emulation), so
+    * advertise the D3D11-sized limits the spoofed features already
+    * promise; DXVM_NO_CLIP_CULL_SPOOF=1 restores the raw values. */
+   if (props->limits.maxViewports < 16)
+      props->limits.maxViewports = 16;
+   if (props->limits.maxFragmentDualSrcAttachments < 1)
+      props->limits.maxFragmentDualSrcAttachments = 1;
+   if (!CHECK_FLAG("DXVM_NO_CLIP_CULL_SPOOF")) {
+      if (props->limits.maxClipDistances < 8)
+         props->limits.maxClipDistances = 8;
+      if (props->limits.maxCullDistances < 8)
+         props->limits.maxCullDistances = 8;
+      if (props->limits.maxCombinedClipAndCullDistances < 8)
+         props->limits.maxCombinedClipAndCullDistances = 8;
+   }
+}
+
 DXVM_GetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
                                   VkPhysicalDeviceFeatures* pFeatures)
 {
@@ -692,6 +728,17 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
    }
 }
 
+/* Legacy query path: identical spoofing to Properties2 via the shared
+ * helper. Without this entrypoint the legacy call reaches the
+ * downstream dispatch directly and exposes raw limits and the bare
+ * driver name. */
+DXVM_GetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
+                                   VkPhysicalDeviceProperties* pProperties)
+{
+   vk_common_GetPhysicalDeviceProperties(physicalDevice, pProperties);
+   dxvm_spoof_core_properties(pProperties);
+}
+
 DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
                                      VkPhysicalDeviceProperties2* pProperties)
 {
@@ -716,21 +763,9 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
    pdevice->dispatch_table.GetPhysicalDeviceProperties2(
       pdevice->dispatch_handle, pProperties);
 
-   /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
-    * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
-   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
-   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
-   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
-            pProperties->properties.deviceName, DXVM_BRAND_VERSION);
-   memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
-
-   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at command
-    * time and approximates dual-source blending, so advertise the values the
-    * app needs to get past device creation. */
-   if (pProperties->properties.limits.maxViewports < 16)
-      pProperties->properties.limits.maxViewports = 16;
-   if (pProperties->properties.limits.maxFragmentDualSrcAttachments < 1)
-      pProperties->properties.limits.maxFragmentDualSrcAttachments = 1;
+   /* Identify this ICD as DXVM(<GPU>) and raise the DXVK-probed limits;
+    * the legacy Properties query applies the same helper below. */
+   dxvm_spoof_core_properties(&pProperties->properties);
 
    vk_foreach_struct(_stype, prop, pProperties->pNext) {
       switch (((const VkBaseInStructure *) prop)->sType) {
