@@ -249,13 +249,13 @@ DXVM_CreateImageView(
     struct dxvm_image* wimg = get_dxvm_image(base, pCreateInfo->image);
     if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") &&
         (is_bc123_image_format(ci.format) || is_bc4567_image_format(ci.format))) {
-        WLOGM("[BCN-VIEW] found=%d is_astc=%d emu=%d fmt_in=%d img_fmt=%d orig=%d",
+        WLOGM("[BCN-VIEW] found=%d is_astc=%d emu=%d fmt_in=%d img_fmt=%d orig=%d img=%p",
               wimg ? 1 : 0,
               (wimg && wimg->is_bcn_astc) ? 1 : 0,
               (wimg && wimg->is_bcn_emulated) ? 1 : 0,
               (int)ci.format,
               wimg ? (int)wimg->format : -1,
-              wimg ? (int)wimg->original_format : -1);
+              wimg ? (int)wimg->original_format : -1, (void*)pCreateInfo->image);
     }
     if (wimg) {
         if ((wimg->is_bcn_emulated || wimg->is_depth_stencil_reduced) && (wimg->format != wimg->original_format)) {

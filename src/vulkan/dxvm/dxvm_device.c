@@ -2194,8 +2194,8 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                snprintf(src_hex + hb * 3, sizeof(src_hex) - hb * 3, "%02x ", ((const uint8_t*)srcData)[hb]);
                snprintf(dst_hex + hb * 3, sizeof(dst_hex) - hb * 3, "%02x ", ((const uint8_t*)dstData)[hb]);
             }
-            WLOGM("[BCN-SRC] via=%s fmt=%d extent=%ux%ux%u layer=%u bufRowLen=%u src16=%s dst16=%s",
-                  src_via, (int)wimg->original_format,
+            WLOGM("[BCN-SRC] via=%s fmt=%d dst=%p extent=%ux%ux%u layer=%u bufRowLen=%u src16=%s dst16=%s",
+                  src_via, (int)wimg->original_format, (void*)dstImage,
                   region->imageExtent.width, region->imageExtent.height, region->imageExtent.depth,
                   (unsigned)region->imageSubresource.layerCount, (unsigned)region->bufferRowLength,
                   src_hex, dst_hex);
