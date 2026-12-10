@@ -2185,8 +2185,9 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       }
 
       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
-         static unsigned diag_count = 0;
-         if (diag_count++ < 6) {
+         static unsigned diag_per_fmt[32] = {};
+         unsigned diag_fmt = (unsigned)wimg->original_format - 131u;
+         if (diag_fmt < 32 && diag_per_fmt[diag_fmt]++ < 2) {
             char src_hex[64] = {};
             char dst_hex[64] = {};
             for (int hb = 0; hb < 16; hb++) {
