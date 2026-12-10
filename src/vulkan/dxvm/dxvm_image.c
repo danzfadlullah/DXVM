@@ -123,6 +123,13 @@ DXVM_CreateImage(VkDevice _device,
             pCreateInfo->extent.width, pCreateInfo->extent.height, original_format, new_format);
       }
       create_info->format = new_format;
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+         WLOGM("[BCN-IMG] fmt=%d->%d extent=%ux%ux%u mips=%u arrays=%u tiling=%d usage=0x%x flags=0x%x samples=%d",
+               (int)original_format, (int)new_format,
+               create_info->extent.width, create_info->extent.height, create_info->extent.depth,
+               create_info->mipLevels, create_info->arrayLayers, (int)create_info->tiling,
+               create_info->usage, create_info->flags, (int)create_info->samples);
+      }
       /* ASTC emulated images support transfer + sampled.  Keep TRANSFER_SRC:
        * callers may still copy from the image (e.g. mip generation). */
       create_info->usage = (create_info->usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -267,6 +274,13 @@ DXVM_CreateImageView(
                dxvm_bcn_to_astc_format(ci.format) : VK_FORMAT_UNDEFINED;
             VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
             WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
+            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg->is_bcn_astc) {
+                WLOGM("[BCN-VIEW2] img=%p fmt_out=%d aspect=%u mip=%u+%u layer=%u+%u comp=%d,%d,%d,%d",
+                      (void*)ci.image, (int)target, ci.subresourceRange.aspectMask,
+                      ci.subresourceRange.baseMipLevel, ci.subresourceRange.levelCount,
+                      ci.subresourceRange.baseArrayLayer, ci.subresourceRange.layerCount,
+                      (int)ci.components.r, (int)ci.components.g, (int)ci.components.b, (int)ci.components.a);
+            }
             ci.format = target;
             // VUID-VkImageViewCreateInfo-subresourceRange-09594
             if (!HAS_STENCIL(wimg->format) && (ci.subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {

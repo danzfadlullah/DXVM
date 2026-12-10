@@ -3176,8 +3176,20 @@ DXVM_CmdPipelineBarrier(
         barriers = TEMP_ARRAY(base->device, &temp, VkImageMemoryBarrier, imageMemoryBarrierCount, pImageMemoryBarriers);
         for (int i = 0; i < imageMemoryBarrierCount; i++) {
             struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
+            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
+                static unsigned bar_count = 0;
+                if (bar_count++ < 300) {
+                    WLOGM("[BCN-BAR] img=%p layout=%d->%d aspect=%u mip=%u+%u layer=%u+%u stages=%u->%u access=0x%x->0x%x",
+                          (void*)barriers[i].image, (int)barriers[i].oldLayout, (int)barriers[i].newLayout,
+                          barriers[i].subresourceRange.aspectMask,
+                          barriers[i].subresourceRange.baseMipLevel, barriers[i].subresourceRange.levelCount,
+                          barriers[i].subresourceRange.baseArrayLayer, barriers[i].subresourceRange.layerCount,
+                          srcStageMask, dstStageMask,
+                          barriers[i].srcAccessMask, barriers[i].dstAccessMask);
+                }
+            }
             // VUID-VkImageMemoryBarrier-subresourceRange-09601
-            if (!HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+            if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
                 barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
             }
         }
@@ -3207,6 +3219,18 @@ DXVM_CmdPipelineBarrier2(
         info.pImageMemoryBarriers = barriers;
         for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
             struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
+            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
+                static unsigned bar_count = 0;
+                if (bar_count++ < 300) {
+                    WLOGM("[BCN-BAR2] img=%p layout=%d->%d aspect=%u mip=%u+%u layer=%u+%u stages=%llu->%llu access=0x%llx->0x%llx",
+                          (void*)barriers[i].image, (int)barriers[i].oldLayout, (int)barriers[i].newLayout,
+                          barriers[i].subresourceRange.aspectMask,
+                          barriers[i].subresourceRange.baseMipLevel, barriers[i].subresourceRange.levelCount,
+                          barriers[i].subresourceRange.baseArrayLayer, barriers[i].subresourceRange.layerCount,
+                          (unsigned long long)barriers[i].srcStageMask, (unsigned long long)barriers[i].dstStageMask,
+                          (unsigned long long)barriers[i].srcAccessMask, (unsigned long long)barriers[i].dstAccessMask);
+                }
+            }
             // VUID-VkImageMemoryBarrier2-subresourceRange-09601
             if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
                 barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
