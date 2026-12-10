@@ -1,0 +1,52 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index fe63b1c..87d7063 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2106,6 +2106,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+        * the app wrote through is a coherent source. MapMemory2 remains as
+        * the last-resort fallback. */
+       void* srcData = NULL;
++      const char* src_via = "cached";
+       void* src_own_map = NULL;
+       size_t src_own_size = 0;
+       struct dxvm_device_memory *src_mem =
+@@ -2122,6 +2123,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+                src_own_map = mmap(NULL, src_own_size, PROT_READ,
+                                   MAP_SHARED, src_mem->dmabuf_fd, 0);
+                if (src_own_map != MAP_FAILED) {
++                  src_via = "own-mmap";
+                   srcData = (char *) src_own_map +
+                             astc_wbuf->memoryOffset + region->bufferOffset;
+                } else {
+@@ -2130,6 +2132,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             }
+          }
+          if (!srcData) {
++            src_via = "mapmemory2";
+             VkMemoryMapInfoKHR mapInfoSrc = {
+                .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+                .memory = astc_wbuf->memory,
+@@ -2181,6 +2184,23 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             layout.blocks_x, layout.blocks_y, layout.row_stride_blocks);
+       }
+ 
++      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
++         static unsigned diag_count = 0;
++         if (diag_count++ < 6) {
++            char src_hex[64] = {};
++            char dst_hex[64] = {};
++            for (int hb = 0; hb < 16; hb++) {
++               snprintf(src_hex + hb * 3, sizeof(src_hex) - hb * 3, "%02x ", ((const uint8_t*)srcData)[hb]);
++               snprintf(dst_hex + hb * 3, sizeof(dst_hex) - hb * 3, "%02x ", ((const uint8_t*)dstData)[hb]);
++            }
++            WLOGM("[BCN-SRC] via=%s fmt=%d extent=%ux%ux%u layer=%u bufRowLen=%u src16=%s dst16=%s",
++                  src_via, (int)wimg->original_format,
++                  region->imageExtent.width, region->imageExtent.height, region->imageExtent.depth,
++                  (unsigned)region->imageSubresource.layerCount, (unsigned)region->bufferRowLength,
++                  src_hex, dst_hex);
++         }
++      }
++
+       if (src_own_map)
+          munmap(src_own_map, src_own_size);
+ 
