@@ -1,0 +1,121 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 6e58a04..9aa0338 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2031,6 +2031,116 @@ failure:
+    return result;
+ }
+ 
++/* Diag only (DXVM_BCN_ASTC_DIAG): log small buffer updates/copies so the
++ * constant-buffer contents DXVK uploads for the verify shader (texSize!)
++ * can be checked at record time. Forwarding is unchanged. */
++static void dxvm_diag_hex(const uint8_t *data, uint32_t n, char *out, size_t outsz)
++{
++   size_t pos = 0;
++   if (n > 32) n = 32;
++   for (uint32_t i = 0; i < n && pos + 3 < outsz; i++) {
++      int w = snprintf(out + pos, outsz - pos, "%02x ", data[i]);
++      if (w < 0) break;
++      pos += (size_t)w;
++   }
++   if (outsz) out[outsz - 1] = '\0';
++}
++
++DXVM_CmdUpdateBuffer(VkCommandBuffer commandBuffer,
++                       VkBuffer dstBuffer,
++                       VkDeviceSize dstOffset,
++                       VkDeviceSize dataSize,
++                       const uint32_t* pData)
++{
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && dataSize > 0 && dataSize <= 64) {
++      static unsigned upd_count = 0;
++      if (upd_count++ < 200) {
++         char hex[100] = {};
++         dxvm_diag_hex((const uint8_t*)pData, (uint32_t)dataSize, hex, sizeof(hex));
++         WLOGM("[BCN-CB] via=update dst=%p off=%llu size=%llu data=%s",
++               (void*)dstBuffer, (unsigned long long)dstOffset,
++               (unsigned long long)dataSize, hex);
++      }
++   }
++   CHECKV(CmdUpdateBuffer(commandBuffer, dstBuffer, dstOffset, dataSize, pData));
++}
++
++DXVM_CmdCopyBuffer(VkCommandBuffer commandBuffer,
++                     VkBuffer srcBuffer,
++                     VkBuffer dstBuffer,
++                     uint32_t regionCount,
++                     const VkBufferCopy* pRegions)
++{
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
++      static unsigned copy_count = 0;
++      VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
++      for (uint32_t i = 0; i < regionCount && copy_count < 200; i++) {
++         if (pRegions[i].size == 0 || pRegions[i].size > 64)
++            continue;
++         copy_count++;
++         char hex[100] = {};
++         struct dxvm_buffer *swbuf = wcb ? get_dxvm_buffer(wcb->device, srcBuffer) : NULL;
++         void *srcData = NULL;
++         if (swbuf && swbuf->memory != VK_NULL_HANDLE) {
++            VkDeviceSize off = swbuf->memoryOffset + pRegions[i].srcOffset;
++            WCHECKV(InvalidateMappedMemoryRanges((VkDevice) wcb->device, 1, &(VkMappedMemoryRange){
++               .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
++               .memory = swbuf->memory, .offset = off, .size = pRegions[i].size }));
++            VkMemoryMapInfoKHR mapInfo = {
++               .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
++               .memory = swbuf->memory, .offset = off, .size = pRegions[i].size };
++            if (WCHECK(MapMemory2((VkDevice) wcb->device, &mapInfo, &srcData)) == VK_SUCCESS && srcData) {
++               dxvm_diag_hex((const uint8_t*)srcData, (uint32_t)pRegions[i].size, hex, sizeof(hex));
++               WCHECKV(UnmapMemory2((VkDevice) wcb->device, &(VkMemoryUnmapInfoKHR){
++                  .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = swbuf->memory }));
++            }
++         }
++         WLOGM("[BCN-CB] via=copy src=%p+%llu dst=%p+%llu size=%llu data=%s",
++               (void*)srcBuffer, (unsigned long long)pRegions[i].srcOffset,
++               (void*)dstBuffer, (unsigned long long)pRegions[i].dstOffset,
++               (unsigned long long)pRegions[i].size, hex);
++      }
++   }
++   CHECKV(CmdCopyBuffer(commandBuffer, srcBuffer, dstBuffer, regionCount, pRegions));
++}
++
++DXVM_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
++                      const VkCopyBufferInfo2* pCopyBufferInfo)
++{
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
++      static unsigned copy2_count = 0;
++      VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
++      for (uint32_t i = 0; i < pCopyBufferInfo->regionCount && copy2_count < 200; i++) {
++         const VkBufferCopy2 *r = &pCopyBufferInfo->pRegions[i];
++         if (r->size == 0 || r->size > 64)
++            continue;
++         copy2_count++;
++         char hex[100] = {};
++         struct dxvm_buffer *swbuf = wcb ? get_dxvm_buffer(wcb->device, pCopyBufferInfo->srcBuffer) : NULL;
++         void *srcData = NULL;
++         if (swbuf && swbuf->memory != VK_NULL_HANDLE) {
++            VkDeviceSize off = swbuf->memoryOffset + r->srcOffset;
++            WCHECKV(InvalidateMappedMemoryRanges((VkDevice) wcb->device, 1, &(VkMappedMemoryRange){
++               .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
++               .memory = swbuf->memory, .offset = off, .size = r->size }));
++            VkMemoryMapInfoKHR mapInfo = {
++               .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
++               .memory = swbuf->memory, .offset = off, .size = r->size };
++            if (WCHECK(MapMemory2((VkDevice) wcb->device, &mapInfo, &srcData)) == VK_SUCCESS && srcData) {
++               dxvm_diag_hex((const uint8_t*)srcData, (uint32_t)r->size, hex, sizeof(hex));
++               WCHECKV(UnmapMemory2((VkDevice) wcb->device, &(VkMemoryUnmapInfoKHR){
++                  .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = swbuf->memory }));
++            }
++         }
++         WLOGM("[BCN-CB] via=copy2 src=%p+%llu dst=%p+%llu size=%llu data=%s",
++               (void*)pCopyBufferInfo->srcBuffer, (unsigned long long)r->srcOffset,
++               (void*)pCopyBufferInfo->dstBuffer, (unsigned long long)r->dstOffset,
++               (unsigned long long)r->size, hex);
++      }
++   }
++   CHECKV(CmdCopyBuffer2(commandBuffer, pCopyBufferInfo));
++}
++
+ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+                       VkBuffer srcBuffer,
+                       VkImage dstImage,
