@@ -20,6 +20,8 @@
 #include "artifacts.h"
 #include "dxvm_astc.h"
 #include "dxvm_bcn_copy.h"
+#include <string.h>
+#include <sys/mman.h>
 #include "dxvm_checks.h"
 
 static const uint32_t s3tc_spv[] = {
@@ -2097,9 +2099,15 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
 
       /* Read through the wrapper-cached (placed) mapping when present: it is
-       * the alias DXVK wrote through. A second driver-created alias on this
-       * driver can read back stale zeros. Fall back to MapMemory2 otherwise. */
-      void* srcData;
+       * the alias DXVK wrote through. Otherwise mmap the dmabuf ourselves:
+       * a second driver-created alias on this driver can read back stale
+       * zeros (patch 0071), and DXVK 3.x may fill its staging chunk after
+       * recording this copy; only a direct CPU mapping of the same dma-buf
+       * the app wrote through is a coherent source. MapMemory2 remains as
+       * the last-resort fallback. */
+      void* srcData = NULL;
+      void* src_own_map = NULL;
+      size_t src_own_size = 0;
       struct dxvm_device_memory *src_mem =
          dxvm_device_memory_from_handle(_device, astc_wbuf->memory);
       const bool src_cached = src_mem && src_mem->map_address != NULL;
@@ -2107,19 +2115,34 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          srcData = (char *) src_mem->map_address +
                    astc_wbuf->memoryOffset + region->bufferOffset;
       } else {
-         VkMemoryMapInfoKHR mapInfoSrc = {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
-            .memory = astc_wbuf->memory,
-            .offset = astc_wbuf->memoryOffset + region->bufferOffset,
-            .size = VK_WHOLE_SIZE,
-         };
-         result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
-         if (result != VK_SUCCESS) {
-            WLOGE("Failed to map srcBuffer memory: %d", result);
-            return;
+         if (src_mem && src_mem->dmabuf_fd >= 0) {
+            off_t src_size = lseek(src_mem->dmabuf_fd, 0, SEEK_END);
+            if (src_size > 0) {
+               src_own_size = (size_t)src_size;
+               src_own_map = mmap(NULL, src_own_size, PROT_READ,
+                                  MAP_SHARED, src_mem->dmabuf_fd, 0);
+               if (src_own_map != MAP_FAILED) {
+                  srcData = (char *) src_own_map +
+                            astc_wbuf->memoryOffset + region->bufferOffset;
+               } else {
+                  src_own_map = NULL;
+               }
+            }
+         }
+         if (!srcData) {
+            VkMemoryMapInfoKHR mapInfoSrc = {
+               .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+               .memory = astc_wbuf->memory,
+               .offset = astc_wbuf->memoryOffset + region->bufferOffset,
+               .size = VK_WHOLE_SIZE,
+            };
+            result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
+            if (result != VK_SUCCESS) {
+               WLOGE("Failed to map srcBuffer memory: %d", result);
+               return;
+            }
          }
       }
-
 
       // Map staging buffer for writing ASTC blocks
       VkMemoryMapInfoKHR mapInfoDst = {
@@ -2132,9 +2155,19 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoDst, &dstData));
       if (result != VK_SUCCESS) {
          WLOGE("Failed to map staging buffer memory: %d", result);
+         if (src_own_map)
+            munmap(src_own_map, src_own_size);
          return;
       }
 
+      /* The source may have been written through the GPU timeline (DXVK
+       * staging ring buffer); make host reads coherent before transcoding. */
+      WCHECKV(InvalidateMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
+         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+         .memory = astc_wbuf->memory,
+         .offset = astc_wbuf->memoryOffset + region->bufferOffset,
+         .size = VK_WHOLE_SIZE,
+      }));
       // Transcode BCn to ASTC for every array layer and depth slice
       bool transcode_ok = true;
       uint32_t slices = layout.layers * layout.depth;
@@ -2147,6 +2180,9 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             wimg->original_format, src_slice, dst_slice,
             layout.blocks_x, layout.blocks_y, layout.row_stride_blocks);
       }
+
+      if (src_own_map)
+         munmap(src_own_map, src_own_size);
 
       // Diagnostic marker
       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
@@ -2187,19 +2223,16 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                transcode_ok ? "ok" : "fail");
       }
 
-      // Check transcode result
+      /* Check transcode result. On failure, zero-fill the staging buffer
+       * and still record the copy below: dropping it silently would leave
+       * the image with stale contents and no trace in the stream.
+       * Staging buffers are tracked via TRACK_STAGING and released by
+       * free_staging_resources_final() when the image is destroyed, so
+       * they must not be destroyed here (would double-free / race). */
       if (!transcode_ok) {
-         WLOGE("dxvm_transcode_bcn_to_astc failed for format=%d", wimg->original_format);
-         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
-            .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
-            .memory = stagingBufferMemory,
-         }));
-         /* Staging buffers are tracked via TRACK_STAGING and released by
-          * free_staging_resources_final() when the image is destroyed.
-          * Destroying them here would double-free and race the recorded copy. */
-         return;
+         WLOGE("dxvm_transcode_bcn_to_astc failed for format=%d (zero-filling staging)", wimg->original_format);
+         memset(dstData, 0, (size_t)layout.staging_bytes);
       }
-
 
       // Flush CPU writes before unmapping so the transfer copy sees the
       // transcoded blocks even on non-coherent memory types.
