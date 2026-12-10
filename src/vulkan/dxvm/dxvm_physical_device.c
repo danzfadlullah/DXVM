@@ -108,6 +108,18 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
    exts->KHR_push_descriptor = !CHECK_FLAG("DXVM_NO_PUSH_DESCRIPTOR");
    exts->KHR_maintenance5 = true;
    exts->KHR_maintenance6 = true;
+   /* DXVK 2.7.1 refuses the adapter outright ("Device does not support
+    * required feature 'khrPipelineLibrary'") when VK_KHR_pipeline_library
+    * is not enumerated, even with dxvk.enableGraphicsPipelineLibrary=False:
+    * the extension is a hard requirement in its device feature list,
+    * while actual GPL use is gated separately on the
+    * VK_EXT_graphics_pipeline_library feature. Advertise only the KHR
+    * extension, and keep it out of base_supported_extensions (set above
+    * only from downstream enumeration) so the device-create filter never
+    * forwards it to the Mali blob. The EXT feature stays hidden, which
+    * keeps DXVK on the classic pipeline path. DXVM_NO_PIPELINE_LIBRARY=1
+    * hides it again for diagnostics. */
+   exts->KHR_pipeline_library = !CHECK_FLAG("DXVM_NO_PIPELINE_LIBRARY");
    if (CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
       exts->EXT_depth_clip_enable = false;
       WLOG("DXVM_NO_DEPTH_CLIP_ENABLE: hiding VK_EXT_depth_clip_enable");

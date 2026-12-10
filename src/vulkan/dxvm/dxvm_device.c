@@ -822,6 +822,18 @@ DXVM_GetDeviceProcAddr(VkDevice _device, const char* pName) {
       return (PFN_vkVoidFunction) dxvm_emulated_CmdPushConstants2;
    }
 
+   /* VK_KHR_pipeline_library is advertised without downstream support
+    * (see dxvm_setup_device_extensions). Hide its entrypoints unless
+    * the downstream really enumerated it, so apps that probe for them
+    * (vkd3d-proton) fall back cleanly instead of calling a dispatch
+    * entry that downstream vkCreateDevice never enabled. */
+   if (pName && !device->physical->base_supported_extensions.KHR_pipeline_library &&
+       (strcmp(pName, "vkCreatePipelineLibraryKHR") == 0 ||
+        strcmp(pName, "vkDestroyPipelineLibraryKHR") == 0)) {
+      WLOG("DXVM: hiding %s (pipeline library not forwarded)", pName);
+      return NULL;
+   }
+
    return vk_device_get_proc_addr(&device->vk, pName);
 }
 

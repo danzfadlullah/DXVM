@@ -313,6 +313,7 @@ dxvm_device_memory_from_handle(struct dxvm_device *device,
                        &device->device_memory_list, link) {
       if (data->dispatch_handle == handle) {
          mem = data;
+         break;
       }
    }
 
@@ -386,6 +387,7 @@ DXVM_AllocateMemory(VkDevice _device,
         vk_error(device, result);
         goto out;
     }
+    mem->alloc_size = pAllocateInfo->allocationSize;
 
     if (debug) WLOGD("Trying dmabuf");
     result = dxvm_allocate_memory_dmabuf(device, pAllocateInfo,
@@ -454,7 +456,6 @@ DXVM_FreeMemory(VkDevice _device, VkDeviceMemory _memory,
 
     mem = dxvm_device_memory_from_handle(device, _memory);
     if (mem) {
-        mem->alloc = pAllocator;
         allocations--;
         return dxvm_device_memory_destroy(mem);
     }
