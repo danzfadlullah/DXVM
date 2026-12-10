@@ -1,0 +1,167 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 7828a61..41d647d 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -839,16 +839,73 @@ DXVM_GetDeviceProcAddr(VkDevice _device, const char* pName) {
+    return vk_device_get_proc_addr(&device->vk, pName);
+ }
+ 
++/* DXVM_BCN_ASTC_DIAG readback: image->buffer copies recorded right after
++ * each transcoded upload in DXVM_CmdCopyBufferToImage; drained (and logged)
++ * at the next queue submit so the bytes the GPU actually landed in the
++ * image can be compared against the transcoded staging bytes. */
++struct dxvm_bcn_rb_entry {
++   struct dxvm_device *wdev;
++   VkDeviceMemory memory;
++   uint32_t bytes;
++   int fmt;
++   void *dst;
++   char expect16[64];
++};
++static struct dxvm_bcn_rb_entry dxvm_bcn_rb_pending[24];
++static unsigned dxvm_bcn_rb_count;
++
++static void dxvm_bcn_rb_drain(VkQueue queue)
++{
++   if (!dxvm_bcn_rb_count)
++      return;
++   CHECKV(QueueWaitIdle(queue));
++   for (unsigned i = 0; i < dxvm_bcn_rb_count; i++) {
++      struct dxvm_bcn_rb_entry *e = &dxvm_bcn_rb_pending[i];
++      void *data = NULL;
++      VkMemoryMapInfoKHR mapInfo = {
++         .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
++         .memory = e->memory,
++         .offset = 0,
++         .size = VK_WHOLE_SIZE,
++      };
++      if (WCHECK(MapMemory2((VkDevice) e->wdev, &mapInfo, &data)) != VK_SUCCESS || !data)
++         continue;
++      WCHECKV(InvalidateMappedMemoryRanges((VkDevice) e->wdev, 1, &(VkMappedMemoryRange){
++         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
++         .memory = e->memory,
++         .offset = 0,
++         .size = VK_WHOLE_SIZE,
++      }));
++      char got32[96] = {};
++      uint32_t n = e->bytes < 32 ? e->bytes : 32;
++      for (uint32_t hb = 0; hb < n; hb++)
++         snprintf(got32 + hb * 3, sizeof(got32) - hb * 3, "%02x ", ((const uint8_t *)data)[hb]);
++      WLOGM("[BCN-RB] fmt=%d dst=%p bytes=%u expect16=%s got32=%s",
++            e->fmt, e->dst, e->bytes, e->expect16, got32);
++      WCHECKV(UnmapMemory2((VkDevice) e->wdev, &(VkMemoryUnmapInfoKHR){
++         .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
++         .memory = e->memory,
++      }));
++   }
++   dxvm_bcn_rb_count = 0;
++}
++
+ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
+                     const VkSubmitInfo* pSubmits, VkFence fence)
+ {
+-   return CHECK(QueueSubmit(_queue, submitCount, pSubmits, fence));
++   VkResult result = CHECK(QueueSubmit(_queue, submitCount, pSubmits, fence));
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
++      dxvm_bcn_rb_drain(_queue);
++   return result;
+ }
+ 
+ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
+                      const VkSubmitInfo2* pSubmits, VkFence fence)
+ {
+-   return CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
++   VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
++      dxvm_bcn_rb_drain(_queue);
++   return result;
+ }
+ 
+ DXVM_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+@@ -2184,6 +2241,19 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             layout.blocks_x, layout.blocks_y, layout.row_stride_blocks);
+       }
+ 
++      /* Diag readback eligibility: first two copies per format. */
++      bool bcn_rb_record = false;
++      char bcn_rb_expect16[64] = {};
++      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && dxvm_bcn_rb_count < 24) {
++         static unsigned rb_per_fmt[32] = {};
++         unsigned rb_fmt = (unsigned)wimg->original_format - 131u;
++         if (rb_fmt < 32 && rb_per_fmt[rb_fmt]++ < 2) {
++            bcn_rb_record = true;
++            for (int hb = 0; hb < 16; hb++)
++               snprintf(bcn_rb_expect16 + hb * 3, sizeof(bcn_rb_expect16) - hb * 3, "%02x ", ((const uint8_t*)dstData)[hb]);
++         }
++      }
++
+       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+          static unsigned diag_per_fmt[32] = {};
+          unsigned diag_fmt = (unsigned)wimg->original_format - 131u;
+@@ -2301,6 +2371,66 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+       local_region.imageSubresource.layerCount = layer_count;
+       CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
+ 
++      /* Diag only: read the landed bytes back in the same command buffer so
++       * [BCN-RB] (drained at submit) can prove whether the GPU copy landed
++       * ASTC data, raw BCn data, or nothing. Layout is restored before
++       * returning so the caller's own barrier state stays consistent. */
++      if (bcn_rb_record) {
++         VkBuffer rbBuffer;
++         VkDeviceMemory rbMemory;
++         VkResult rb_result = CreateStagingBuffer(
++            _device, staging_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
++            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
++            &rbBuffer, &rbMemory);
++         if (rb_result != VK_SUCCESS) {
++            WLOGE("[BCN-RB] readback staging alloc failed %d", rb_result);
++         } else {
++            TRACK_STAGING(_device, BUFFER, rbBuffer, wimg);
++            TRACK_STAGING(_device, DEVICE_MEMORY, rbMemory, wimg);
++
++            VkImageMemoryBarrier to_src = {
++               .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
++               .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
++               .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
++               .oldLayout = dstImageLayout,
++               .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++               .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++               .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
++               .image = dstImage,
++               .subresourceRange = {
++                  .aspectMask = local_region.imageSubresource.aspectMask,
++                  .baseMipLevel = local_region.imageSubresource.mipLevel,
++                  .levelCount = 1,
++                  .baseArrayLayer = local_region.imageSubresource.baseArrayLayer,
++                  .layerCount = local_region.imageSubresource.layerCount,
++               },
++            };
++            CHECKV(CmdPipelineBarrier(commandBuffer,
++               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
++               0, NULL, 0, NULL, 1, &to_src));
++
++            CHECKV(CmdCopyImageToBuffer(commandBuffer, dstImage,
++               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rbBuffer, 1, &local_region));
++
++            VkImageMemoryBarrier back = to_src;
++            back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
++            back.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++            back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++            back.newLayout = dstImageLayout;
++            CHECKV(CmdPipelineBarrier(commandBuffer,
++               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
++               0, NULL, 0, NULL, 1, &back));
++
++            struct dxvm_bcn_rb_entry *e = &dxvm_bcn_rb_pending[dxvm_bcn_rb_count++];
++            e->wdev = _device;
++            e->memory = rbMemory;
++            e->bytes = (uint32_t)staging_size;
++            e->fmt = (int)wimg->original_format;
++            e->dst = (void*)dstImage;
++            snprintf(e->expect16, sizeof(e->expect16), "%s", bcn_rb_expect16);
++         }
++      }
++
+       // Staging buffer is tracked via TRACK_STAGING and released with the image.
+ 
+       // Dump artifacts if enabled
