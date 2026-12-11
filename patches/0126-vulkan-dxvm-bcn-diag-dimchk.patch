@@ -1,0 +1,22 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index e79bb9e..edca899 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -301,6 +301,17 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+                 /* Diag experiment: Mali sampled ASTC reads of arrayed/3D
+                  * views return zero; present them as storage images
+                  * (2D sampled-as-storage already works on this driver). */
++                /* Diag: record why the DIM conversion does or does not fire. */
++                if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") &&
++                    dxvm_diag_lookup_bc_view(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
++                   static unsigned dimchk_log_count = 0;
++                   if (dimchk_log_count++ < 40) {
++                      int vt_chk = dxvm_diag_lookup_bc_view_type(infos[j].imageView);
++                      WLOGM("[BCN-DIMCHK] view=%p vt=%d type=%d dimflag=%d",
++                            (void*)infos[j].imageView, vt_chk, (int)w->descriptorType,
++                            CHECK_FLAG("DXVM_BCN_DIM_DIAG") ? 1 : 0);
++                   }
++                }
+                 if (CHECK_FLAG("DXVM_BCN_DIM_DIAG") &&
+                     (int)w->descriptorType == (int)VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
+                    int vt = dxvm_diag_lookup_bc_view_type(infos[j].imageView);
