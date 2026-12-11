@@ -192,8 +192,14 @@ DXVM_UpdateDescriptorSets(VkDevice device,
             w->pImageInfo = infos;
          }
       }
+      unsigned rewritten_bc = 0;
       if (bc_storage)
-         dxvm_diag_rewrite_bc_storage(writes, descriptorWriteCount);
+         rewritten_bc = dxvm_diag_rewrite_bc_storage(writes, descriptorWriteCount);
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+         static unsigned bc_call_count = 0;
+         if (bc_call_count++ < 80)
+            WLOGM("[BCN-DESC] call bc_storage=%u rewritten=%u need_null=%d", bc_storage, rewritten_bc, (int)need_null);
+      }
       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                   writes, descriptorCopyCount,
                                   pDescriptorCopies));

@@ -3324,7 +3324,7 @@ DXVM_CmdPipelineBarrier(
     CHECKV(CmdPipelineBarrier(commandBuffer, srcStageMask, dstStageMask, dependencyFlags,
         memoryBarrierCount, pMemoryBarriers,
         bufferMemoryBarrierCount, pBufferMemoryBarriers,
-        imageMemoryBarrierCount, pImageMemoryBarriers));
+        imageMemoryBarrierCount, barriers));
     free_temp_objects(&temp);
 }
 
@@ -3357,6 +3357,15 @@ DXVM_CmdPipelineBarrier2(
                           (unsigned long long)barriers[i].srcStageMask, (unsigned long long)barriers[i].dstStageMask,
                           (unsigned long long)barriers[i].srcAccessMask, (unsigned long long)barriers[i].dstAccessMask);
                 }
+            }
+            /* Experiment: keep BCn images in GENERAL downstream so ASTC
+             * storage-image reads (DXVK binds BCn SRVs as storage) use
+             * the canonical storage layout. */
+            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
+                if (barriers[i].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    barriers[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+                if (barriers[i].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
             }
             // VUID-VkImageMemoryBarrier2-subresourceRange-09601
             if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {

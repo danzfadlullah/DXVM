@@ -1,0 +1,49 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index 4aac8aa..d49de6f 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -192,8 +192,14 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+             w->pImageInfo = infos;
+          }
+       }
++      unsigned rewritten_bc = 0;
+       if (bc_storage)
+-         dxvm_diag_rewrite_bc_storage(writes, descriptorWriteCount);
++         rewritten_bc = dxvm_diag_rewrite_bc_storage(writes, descriptorWriteCount);
++      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
++         static unsigned bc_call_count = 0;
++         if (bc_call_count++ < 80)
++            WLOGM("[BCN-DESC] call bc_storage=%u rewritten=%u need_null=%d", bc_storage, rewritten_bc, (int)need_null);
++      }
+       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                   writes, descriptorCopyCount,
+                                   pDescriptorCopies));
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 8c9496e..1f48a7a 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -3324,7 +3324,7 @@ DXVM_CmdPipelineBarrier(
+     CHECKV(CmdPipelineBarrier(commandBuffer, srcStageMask, dstStageMask, dependencyFlags,
+         memoryBarrierCount, pMemoryBarriers,
+         bufferMemoryBarrierCount, pBufferMemoryBarriers,
+-        imageMemoryBarrierCount, pImageMemoryBarriers));
++        imageMemoryBarrierCount, barriers));
+     free_temp_objects(&temp);
+ }
+ 
+@@ -3358,6 +3358,15 @@ DXVM_CmdPipelineBarrier2(
+                           (unsigned long long)barriers[i].srcAccessMask, (unsigned long long)barriers[i].dstAccessMask);
+                 }
+             }
++            /* Experiment: keep BCn images in GENERAL downstream so ASTC
++             * storage-image reads (DXVK binds BCn SRVs as storage) use
++             * the canonical storage layout. */
++            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
++                if (barriers[i].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
++                    barriers[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
++                if (barriers[i].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
++                    barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
++            }
+             // VUID-VkImageMemoryBarrier2-subresourceRange-09601
+             if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+                 barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
