@@ -137,6 +137,23 @@ DXVM_UpdateDescriptorSets(VkDevice device,
 {
    VK_FROM_HANDLE(dxvm_device, wdev, device);
    unsigned bc_storage = dxvm_diag_scan_bc_desc(pDescriptorWrites, descriptorWriteCount, "update");
+   /* Track uniform-buffer descriptor writes per set so the bind shim
+    * can re-issue them immediately before forwarding a bind (see
+    * dxvm_flush_tracked_ubos). Unconditional: the flush is permanent
+    * behavior, not a diagnostic. No memory access happens here. */
+   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+      const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+      if (w->pBufferInfo && w->descriptorCount > 0 &&
+          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+         for (uint32_t j = 0; j < w->descriptorCount; j++)
+            if (w->pBufferInfo[j].buffer != VK_NULL_HANDLE)
+               dxvm_track_ubo_desc(w->dstSet, w->dstBinding + j,
+                                   (int)w->descriptorType,
+                                   w->pBufferInfo[j].buffer,
+                                   w->pBufferInfo[j].offset,
+                                   w->pBufferInfo[j].range);
+      }
+   }
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
       static unsigned sampler_probe_count = 0;
       for (uint32_t i = 0; i < descriptorWriteCount; i++) {

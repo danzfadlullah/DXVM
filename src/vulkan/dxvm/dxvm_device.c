@@ -675,8 +675,6 @@ dxvm_emulated_CmdBindIndexBuffer2(VkCommandBuffer commandBuffer,
  * black window with heavy stalls. Convert both to their legacy commands.
  * VkBindDescriptorSetsInfo has no pipeline bind point: it is implied by
  * stageFlags (compute when the compute stage is present, graphics otherwise). */
-static bool dxvm_diag_latest_ubo_slot(VkBuffer *out_buffer, VkDeviceSize *out_offset);
-
 static VKAPI_ATTR void VKAPI_CALL
 dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
                                     const VkBindDescriptorSetsInfoKHR* info)
@@ -693,30 +691,15 @@ dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
                info->dynamicOffsetCount, buf);
       }
    }
-   /* Diag experiment: the Mali driver appears to snapshot descriptor
-    * sets at bind time. DXVK's worker applies the cbuffer update after
-    * the main thread binds the set, so the draw would read the stale
-    * (zero) descriptor. Re-issue the latest UBO descriptor into the
-    * set2 slot right before forwarding the bind. */
-   if (info->firstSet <= 2 &&
-       2 < info->firstSet + info->descriptorSetCount) {
-      VkBuffer ubo_buf = VK_NULL_HANDLE;
-      VkDeviceSize ubo_off = 0;
-      if (dxvm_diag_latest_ubo_slot(&ubo_buf, &ubo_off)) {
-         VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
-         VkDescriptorBufferInfo bufInfo = { ubo_buf, ubo_off, 32 };
-         VkWriteDescriptorSet write = {
-            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL,
-            info->pDescriptorSets[2 - info->firstSet], 0, 0, 1,
-            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, NULL, &bufInfo, NULL
-         };
-         CHECKV(UpdateDescriptorSets((VkDevice)wcb->device, 1, &write, 0, NULL));
-         static unsigned flush_log_count = 0;
-         if (flush_log_count++ < 20) {
-            WLOGM("[BCN-BINDFLUSH] set2 re-updated buf=%p off=%llu before bind",
-                  (void*)ubo_buf, (unsigned long long)ubo_off);
-         }
-      }
+   /* The Mali driver snapshots descriptor sets at bind time. DXVK's
+    * worker applies cbuffer updates after the main thread binds the
+    * set, so the draw would read the stale descriptor. Re-issue the
+    * tracked uniform-buffer descriptors of each set being bound
+    * immediately before forwarding the bind. */
+   {
+      VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+      for (uint32_t i = 0; i < info->descriptorSetCount; i++)
+         dxvm_flush_tracked_ubos((VkDevice)wcb->device, info->pDescriptorSets[i]);
    }
    VkPipelineBindPoint bindPoint =
       (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)
@@ -2946,17 +2929,74 @@ void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSi
    simple_mtx_unlock(&dxvm_ubo_mutex);
 }
 
-static bool dxvm_diag_latest_ubo_slot(VkBuffer *out_buffer, VkDeviceSize *out_offset)
+/* Uniform-buffer descriptor writes keyed by (set, binding), used by
+ * the CmdBindDescriptorSets2 shim to re-issue descriptors right
+ * before forwarding a bind (the Mali driver snapshots descriptor
+ * sets at bind time, and DXVK updates cbuffer sets asynchronously
+ * after the bind has been recorded). */
+struct dxvm_ubo_desc {
+   VkDescriptorSet set;
+   uint32_t binding;
+   int descriptor_type;
+   VkBuffer buffer;
+   VkDeviceSize offset;
+   VkDeviceSize range;
+};
+static struct dxvm_ubo_desc dxvm_ubo_descs[128];
+static unsigned dxvm_ubo_descs_count = 0;
+
+void dxvm_track_ubo_desc(VkDescriptorSet set, uint32_t binding, int descriptor_type,
+                         VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range)
 {
-   bool found = false;
    simple_mtx_lock(&dxvm_ubo_mutex);
-   if (dxvm_ubo_slots_count > 0) {
-      *out_buffer = dxvm_ubo_slots[dxvm_ubo_slots_count - 1].buffer;
-      *out_offset = dxvm_ubo_slots[dxvm_ubo_slots_count - 1].offset;
-      found = true;
+   for (unsigned i = 0; i < dxvm_ubo_descs_count; i++) {
+      if (dxvm_ubo_descs[i].set == set && dxvm_ubo_descs[i].binding == binding) {
+         dxvm_ubo_descs[i].descriptor_type = descriptor_type;
+         dxvm_ubo_descs[i].buffer = buffer;
+         dxvm_ubo_descs[i].offset = offset;
+         dxvm_ubo_descs[i].range = range;
+         simple_mtx_unlock(&dxvm_ubo_mutex);
+         return;
+      }
+   }
+   if (dxvm_ubo_descs_count < 128) {
+      struct dxvm_ubo_desc *e = &dxvm_ubo_descs[dxvm_ubo_descs_count++];
+      e->set = set;
+      e->binding = binding;
+      e->descriptor_type = descriptor_type;
+      e->buffer = buffer;
+      e->offset = offset;
+      e->range = range;
    }
    simple_mtx_unlock(&dxvm_ubo_mutex);
-   return found;
+}
+
+unsigned dxvm_flush_tracked_ubos(VkDevice device, VkDescriptorSet set)
+{
+   struct dxvm_ubo_desc snapshot[128];
+   unsigned count = 0;
+   simple_mtx_lock(&dxvm_ubo_mutex);
+   for (unsigned i = 0; i < dxvm_ubo_descs_count; i++)
+      if (dxvm_ubo_descs[i].set == set)
+         snapshot[count++] = dxvm_ubo_descs[i];
+   simple_mtx_unlock(&dxvm_ubo_mutex);
+   for (unsigned i = 0; i < count; i++) {
+      VkDescriptorBufferInfo bufInfo = { snapshot[i].buffer, snapshot[i].offset, snapshot[i].range };
+      VkWriteDescriptorSet write = {
+         VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL,
+         set, snapshot[i].binding, 0, 1,
+         (VkDescriptorType)snapshot[i].descriptor_type, NULL, &bufInfo, NULL
+      };
+      CHECKV(UpdateDescriptorSets(device, 1, &write, 0, NULL));
+      static unsigned flush_log_count = 0;
+      if (flush_log_count++ < 20) {
+         WLOGM("[BCN-BINDFLUSH] set=%p binding=%u buf=%p off=%llu range=%llu type=%d",
+               (void*)set, snapshot[i].binding, (void*)snapshot[i].buffer,
+               (unsigned long long)snapshot[i].offset,
+               (unsigned long long)snapshot[i].range, snapshot[i].descriptor_type);
+      }
+   }
+   return count;
 }
 
 struct dxvm_ubo_sentinel_args {

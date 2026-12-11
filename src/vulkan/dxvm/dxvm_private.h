@@ -324,6 +324,9 @@ static inline VkFormat dxvm_astc_srgb_counterpart(VkFormat format) {
 void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt);
 VkFormat dxvm_diag_lookup_bc_view(VkImageView view);
 void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize buffer_offset);
+void dxvm_track_ubo_desc(VkDescriptorSet set, uint32_t binding, int descriptor_type,
+                         VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range);
+unsigned dxvm_flush_tracked_ubos(VkDevice device, VkDescriptorSet set);
 void dxvm_diag_apply_ubo_sentinel(struct dxvm_device *wdev, VkCommandPool pool, struct dxvm_queue *queue);
 unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
                               uint32_t descriptorWriteCount, const char *via);
