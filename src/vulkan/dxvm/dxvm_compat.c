@@ -136,7 +136,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                           const VkCopyDescriptorSet *pDescriptorCopies)
 {
    VK_FROM_HANDLE(dxvm_device, wdev, device);
-   dxvm_diag_log_desc_writes((VkWriteDescriptorSet *)pDescriptorWrites, descriptorWriteCount, "update");
+   unsigned bc_storage = dxvm_diag_scan_bc_desc(pDescriptorWrites, descriptorWriteCount, "update");
    bool need_null = false;
    for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
@@ -156,7 +156,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
    }
 
    VkWriteDescriptorSet *writes = (VkWriteDescriptorSet *) pDescriptorWrites;
-   if (need_null) {
+   if (need_null || bc_storage) {
       dxvm_ensure_null_descriptors(wdev);
       struct temporary_objects temp;
       list_inithead(&temp.objects);
@@ -192,6 +192,8 @@ DXVM_UpdateDescriptorSets(VkDevice device,
             w->pImageInfo = infos;
          }
       }
+      if (bc_storage)
+         dxvm_diag_rewrite_bc_storage(writes, descriptorWriteCount);
       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                   writes, descriptorCopyCount,
                                   pDescriptorCopies));

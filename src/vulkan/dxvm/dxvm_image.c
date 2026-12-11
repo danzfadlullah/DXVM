@@ -44,36 +44,58 @@ static VkFormat dxvm_diag_bc_view_format(VkImageView view)
    return VK_FORMAT_UNDEFINED;
 }
 
-void dxvm_diag_log_desc_writes(VkWriteDescriptorSet *writes,
+unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
                               uint32_t descriptorWriteCount, const char *via)
 {
    if (!CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
-      return;
+      return 0;
    static unsigned desc_count = 0;
+   unsigned storage_count = 0;
    for (uint32_t i = 0; i < descriptorWriteCount; i++) {
-      VkWriteDescriptorSet *w = &writes[i];
+      const VkWriteDescriptorSet *w = &writes[i];
       if (!w->pImageInfo)
          continue;
       for (uint32_t j = 0; j < w->descriptorCount; j++) {
          VkFormat fmt = dxvm_diag_bc_view_format(w->pImageInfo[j].imageView);
          if (fmt != VK_FORMAT_UNDEFINED) {
-            /* Experiment: DXVK binds BCn SRVs as storage images with
-             * SHADER_READ_ONLY layout; Mali ASTC storage reads return
-             * flat colors in that layout. Force GENERAL (the canonical
-             * storage-image layout) for BCn storage writes. */
-            VkImageLayout orig_layout = w->pImageInfo[j].imageLayout;
             if (w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-               ((VkDescriptorImageInfo *)w->pImageInfo)[j].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+               storage_count++;
             if (desc_count++ < 100) {
-               WLOGM("[BCN-DESC] via=%s set=%p binding=%u+%u type=%d view=%p fmt=%d layout=%d->%d sampler=%p",
+               WLOGM("[BCN-DESC] via=%s set=%p binding=%u+%u type=%d view=%p fmt=%d layout=%d sampler=%p",
                      via, (void*)w->dstSet, w->dstBinding, w->dstArrayElement + j,
                      (int)w->descriptorType, (void*)w->pImageInfo[j].imageView,
-                     (int)fmt, (int)orig_layout, (int)w->pImageInfo[j].imageLayout,
+                     (int)fmt, (int)w->pImageInfo[j].imageLayout,
                      (void*)w->pImageInfo[j].sampler);
             }
          }
       }
    }
+   return storage_count;
+}
+
+/* Experiment (operates on caller-owned copies): force GENERAL layout for
+ * BCn storage-image writes. DXVK binds BCn SRVs as storage images with
+ * SHADER_READ_ONLY layout; Mali ASTC storage reads return flat colors in
+ * that layout. */
+unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
+                              uint32_t descriptorWriteCount)
+{
+   unsigned rewritten = 0;
+   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+      VkWriteDescriptorSet *w = &writes[i];
+      if (!w->pImageInfo || w->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+         continue;
+      VkDescriptorImageInfo *infos = (VkDescriptorImageInfo *)w->pImageInfo;
+      for (uint32_t j = 0; j < w->descriptorCount; j++) {
+         if (dxvm_diag_bc_view_format(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
+            infos[j].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            rewritten++;
+         }
+      }
+   }
+   if (rewritten)
+      WLOGM("[BCN-DESC] rewrote %u BCn storage writes to GENERAL layout", rewritten);
+   return rewritten;
 }
 
 DXVM_CreateImage(VkDevice _device,

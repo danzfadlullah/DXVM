@@ -322,8 +322,10 @@ static inline VkFormat dxvm_astc_srgb_counterpart(VkFormat format) {
 /* Diag (DXVM_BCN_ASTC_DIAG): registry of image views created on BCn->ASTC
  * images, plus a descriptor-write logger used by the update/push paths. */
 void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt);
-void dxvm_diag_log_desc_writes(VkWriteDescriptorSet *writes,
+unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
                               uint32_t descriptorWriteCount, const char *via);
+unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
+                              uint32_t descriptorWriteCount);
 
 static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height) {
     /* ASTC 4x4 blocks: each block is 4x4 texels */

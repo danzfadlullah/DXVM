@@ -599,7 +599,7 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
       return;
    }
 
-   dxvm_diag_log_desc_writes((VkWriteDescriptorSet *)pDescriptorWrites, descriptorWriteCount, "push");
+   dxvm_diag_scan_bc_desc(pDescriptorWrites, descriptorWriteCount, "push");
    WCHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                 pDescriptorWrites, 0, NULL));
 
