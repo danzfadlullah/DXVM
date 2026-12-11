@@ -179,6 +179,10 @@ DXVM_UpdateDescriptorSets(VkDevice device,
          }
       }
    }
+   bool need_convert_sampled = false;
+   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+      if ((int)pDescriptorWrites[i].descriptorType == 2) { need_convert_sampled = true; break; }
+   }
    bool need_null = false;
    for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
@@ -234,10 +238,37 @@ DXVM_UpdateDescriptorSets(VkDevice device,
             w->pImageInfo = infos;
          }
       }
+      if (need_convert_sampled) {
+         for (uint32_t i = 0; i < descriptorWriteCount; i++)
+            if ((int)writes[i].descriptorType == 2)
+               writes[i].descriptorType = (VkDescriptorType)1;
+      }
       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                   writes, descriptorCopyCount,
                                   pDescriptorCopies));
       free_temp_objects(&temp);
+      return;
+   }
+
+   if (need_convert_sampled) {
+      VkWriteDescriptorSet stack_writes[32];
+      VkWriteDescriptorSet *writes = stack_writes;
+      struct temporary_objects temp;
+      list_inithead(&temp.objects);
+      if (descriptorWriteCount > 32)
+         writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
+                             descriptorWriteCount, pDescriptorWrites);
+      else
+         memcpy(stack_writes, pDescriptorWrites,
+                sizeof(VkWriteDescriptorSet) * descriptorWriteCount);
+      for (uint32_t i = 0; i < descriptorWriteCount; i++)
+         if ((int)writes[i].descriptorType == 2)
+            writes[i].descriptorType = (VkDescriptorType)1;
+      CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                  writes, descriptorCopyCount,
+                                  pDescriptorCopies));
+      if (writes != stack_writes)
+         free_temp_objects(&temp);
       return;
    }
 
