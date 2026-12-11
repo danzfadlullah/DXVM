@@ -3325,8 +3325,8 @@ DXVM_CreateShaderModule(VkDevice device,
                      }
                      uint32_t new_id = next_id++;
                      dimps_spirv[out++] = (6u << 16) | 81u;
-                     dimps_spirv[out++] = new_id;
                      dimps_spirv[out++] = vec2_type;
+                     dimps_spirv[out++] = new_id;
                      dimps_spirv[out++] = ci.pCode[wi + 4];
                      dimps_spirv[out++] = 0;
                      dimps_spirv[out++] = 1;
