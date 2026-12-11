@@ -165,7 +165,7 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 
 ## Branches and releases
 
-- `main`: v0.5.10, the DXVK 2.x/3.x source line.
+- `main`: v0.5.14, the DXVK 2.x/3.x source line.
 - `mesa`: full Mesa tree with the DXVM patches applied; this builds the wrapper.
 - `0.2.x`: previous v0.2.30 line.
 - `v0.1-line`: historical v0.1 line.

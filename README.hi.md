@@ -165,7 +165,7 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## शाखाएँ और रिलीज़
 
-- `main`: v0.5.10, DXVK 2.x/3.x स्रोत लाइन।
+- `main`: v0.5.14, DXVK 2.x/3.x स्रोत लाइन।
 - `mesa`: DXVM पैच लागू सहित पूर्ण Mesa ट्री; यही wrapper बिल्ड करता है।
 - `0.2.x`: पिछली v0.2.30 लाइन।
 - `v0.1-line`: ऐतिहासिक v0.1 लाइन।

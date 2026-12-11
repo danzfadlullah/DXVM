@@ -164,7 +164,7 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## الفروع والإصدارات
 
-- `main`: v0.5.10، خط مصدر DXVK 2.x/3.x.
+- `main`: v0.5.14، خط مصدر DXVK 2.x/3.x.
 - `mesa`: شجرة Mesa كاملة مع patches DXVM؛ تُستخدم لبناء wrapper.
 - `0.2.x`: خط v0.2.30 السابق.
 - `v0.1-line`: خط v0.1 التاريخي.
