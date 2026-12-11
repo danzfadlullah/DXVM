@@ -1,0 +1,53 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index c9e8f05..66afbe3 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -165,6 +165,48 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+    /* Diag experiment (top-level): present arrayed/3D BC views
+     * as storage images regardless of which forwarding path
+     * below would otherwise handle the write. */
++   /* Diag experiment (top-level): force GENERAL layout for BC
++    * sampled writes. The branch-local version in diag2 never
++    * fired (lookup inside the copy branch misses), so layout
++    * has not actually been tested yet. */
++   if (CHECK_FLAG("DXVM_BCN_LAYOUT2_DIAG")) {
++      bool has_bc = false;
++      for (uint32_t i = 0; i < descriptorWriteCount && !has_bc; i++) {
++         const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
++         if (!w->pImageInfo || (int)w->descriptorType != (int)VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
++            continue;
++         for (uint32_t j = 0; j < w->descriptorCount; j++)
++            if (dxvm_diag_lookup_bc_view(w->pImageInfo[j].imageView) != VK_FORMAT_UNDEFINED)
++               has_bc = true;
++      }
++      if (has_bc) {
++         struct temporary_objects temp;
++         list_inithead(&temp.objects);
++         VkWriteDescriptorSet *writes3 = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
++                                                    descriptorWriteCount, pDescriptorWrites);
++         for (uint32_t i = 0; i < descriptorWriteCount; i++) {
++            VkWriteDescriptorSet *w = &writes3[i];
++            if (!w->pImageInfo || (int)w->descriptorType != (int)VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
++               continue;
++            VkDescriptorImageInfo *infos3 = TEMP_ARRAY(wdev, &temp, VkDescriptorImageInfo,
++                                                       w->descriptorCount, w->pImageInfo);
++            for (uint32_t j = 0; j < w->descriptorCount; j++) {
++               if (dxvm_diag_lookup_bc_view(infos3[j].imageView) != VK_FORMAT_UNDEFINED) {
++                  infos3[j].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
++                  static unsigned layout2_log_count = 0;
++                  if (layout2_log_count++ < 20)
++                     WLOGM("[BCN-LAYOUT2] view=%p vt=%d -> GENERAL", (void*)infos3[j].imageView,
++                           dxvm_diag_lookup_bc_view_type(infos3[j].imageView));
++               }
++            }
++            w->pImageInfo = infos3;
++         }
++         CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
++                                     writes3, descriptorCopyCount, pDescriptorCopies));
++         free_temp_objects(&temp);
++         return;
++      }
++   }
+    if (CHECK_FLAG("DXVM_BCN_DIM_DIAG")) {
+       bool has_dim = false;
+       for (uint32_t i = 0; i < descriptorWriteCount && !has_dim; i++) {
