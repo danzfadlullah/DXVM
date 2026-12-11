@@ -2802,6 +2802,27 @@ DXVM_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
    free_temp_objects(&temp);
 }
 
+DXVM_CmdPushConstants(VkCommandBuffer commandBuffer,
+                          VkPipelineLayout layout,
+                          VkShaderStageFlags stageFlags,
+                          uint32_t offset,
+                          uint32_t size,
+                          const void* pValues)
+{
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && size >= 16) {
+      static unsigned push_count = 0;
+      if (push_count++ < 30) {
+         char hex[160] = {};
+         uint32_t n = size < 48 ? size : 48;
+         for (uint32_t i = 0; i < n; i++)
+            snprintf(hex + i * 3, sizeof(hex) - i * 3, "%02x ", ((const uint8_t*)pValues)[i]);
+         WLOGM("[BCN-PUSH] stage=0x%x off=%u size=%u data=%s",
+               stageFlags, offset, size, hex);
+      }
+   }
+   CHECKV(CmdPushConstants(commandBuffer, layout, stageFlags, offset, size, pValues));
+}
+
 DXVM_CreateShaderModule(VkDevice device,
     const VkShaderModuleCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,

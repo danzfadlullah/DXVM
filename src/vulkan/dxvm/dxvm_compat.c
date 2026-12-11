@@ -153,7 +153,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
       static unsigned buffer_probe_count = 0;
       for (uint32_t i = 0; i < descriptorWriteCount; i++) {
          const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
-         if (w->pBufferInfo && buffer_probe_count++ < 30) {
+         if (w->pBufferInfo && w->pBufferInfo[0].buffer != VK_NULL_HANDLE && buffer_probe_count++ < 30) {
             WLOGM("[BCN-TYPE] buffer-write raw_type=%d binding=%u", (int)w->descriptorType, w->dstBinding);
          }
       }
