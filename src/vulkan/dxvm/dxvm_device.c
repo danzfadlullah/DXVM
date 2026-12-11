@@ -2861,6 +2861,31 @@ DXVM_CreateShaderModule(VkDevice device,
       }
    }
 
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+       static unsigned spirv_log_count = 0;
+       unsigned nSample = 0, nFetch = 0, nRead = 0, nWrite = 0;
+       uint32_t words = ci.codeSize / 4;
+       if (words > 5) {
+          for (uint32_t wi = 5; wi < words;) {
+             uint32_t w0 = ci.pCode[wi];
+             uint32_t wc = w0 >> 16;
+             if (wc == 0) break;
+             switch (w0 & 0xFFFF) {
+                case 87: nSample++; break;
+                case 97: nFetch++; break;
+                case 98: nRead++; break;
+                case 99: nWrite++; break;
+                default: break;
+             }
+             wi += wc;
+          }
+       }
+       if ((nSample || nFetch || nRead || nWrite) && spirv_log_count++ < 20) {
+          WLOGM("[BCN-SPIRV] sampleImplicitLod=%u fetch=%u read=%u write=%u words=%u",
+                nSample, nFetch, nRead, nWrite, words);
+       }
+    }
+
    const VkResult result = CHECK(CreateShaderModule(device, &ci, pAllocator, pShaderModule));
 
    if (spirv1) free(spirv1);
@@ -3346,15 +3371,6 @@ DXVM_CmdPipelineBarrier2(
         info.pImageMemoryBarriers = barriers;
         for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
             struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
-            /* Experiment: keep BCn images in GENERAL downstream so ASTC
-             * storage-image reads (DXVK binds BCn SRVs as storage) use
-             * the canonical storage layout. */
-            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
-                if (barriers[i].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    barriers[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-                if (barriers[i].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            }
             if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
                 static unsigned bar_count = 0;
                 if (bar_count++ < 300) {

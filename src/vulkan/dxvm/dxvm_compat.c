@@ -137,6 +137,18 @@ DXVM_UpdateDescriptorSets(VkDevice device,
 {
    VK_FROM_HANDLE(dxvm_device, wdev, device);
    unsigned bc_storage = dxvm_diag_scan_bc_desc(pDescriptorWrites, descriptorWriteCount, "update");
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      static unsigned sampler_probe_count = 0;
+      for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+         const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+         if (w->pImageInfo && w->descriptorCount > 0 &&
+             w->pImageInfo[0].imageView == VK_NULL_HANDLE &&
+             w->pImageInfo[0].sampler != VK_NULL_HANDLE &&
+             sampler_probe_count++ < 30) {
+            WLOGM("[BCN-TYPE] sampler-write raw_type=%d binding=%u", (int)w->descriptorType, w->dstBinding);
+         }
+      }
+   }
    bool need_null = false;
    for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
@@ -191,14 +203,6 @@ DXVM_UpdateDescriptorSets(VkDevice device,
             }
             w->pImageInfo = infos;
          }
-      }
-      unsigned rewritten_bc = 0;
-      if (bc_storage)
-         rewritten_bc = dxvm_diag_rewrite_bc_storage(writes, descriptorWriteCount);
-      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
-         static unsigned bc_call_count = 0;
-         if (bc_call_count++ < 80)
-            WLOGM("[BCN-DESC] call bc_storage=%u rewritten=%u need_null=%d", bc_storage, rewritten_bc, (int)need_null);
       }
       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                   writes, descriptorCopyCount,
