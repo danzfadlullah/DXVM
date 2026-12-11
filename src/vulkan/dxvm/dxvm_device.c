@@ -3275,13 +3275,15 @@ DXVM_CreateShaderModule(VkDevice device,
                       arr_count < 64)
                      arr_types[arr_count++] = ci.pCode[wi + 1];
                }
-               else if (opc == 20 && wc > 3 && !vec2_type &&
+               else if (opc == 23 && wc > 3 && !vec2_type &&
                         ci.pCode[wi + 2] <= bound && is_f32[ci.pCode[wi + 2]] &&
                         (ci.pCode[wi + 3] & 0xFFFF) == 2)
                   vec2_type = ci.pCode[wi + 1];
                wi += wc;
             }
          }
+         if (arr_count)
+            WLOGM("[BCN-DIMPS] arr=%u vec2=%u", arr_count, vec2_type ? 1u : 0u);
          if (arr_count && vec2_type) {
             uint32_t cap_words = words + 1024;
             dimps_spirv = (uint32_t*)malloc((size_t)cap_words * 4);
