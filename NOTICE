@@ -1,0 +1,3 @@
+DXVM includes portions derived from Mesa, bionic-vulkan-wrapper,
+SPIRV-Tools and the Vulkan Loader. Those portions remain under their respective
+upstream licenses; see the original source headers for details.
