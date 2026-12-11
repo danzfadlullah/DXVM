@@ -298,6 +298,20 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                     dxvm_diag_lookup_bc_view(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
                    infos[j].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
                 }
+                /* Diag experiment: Mali sampled ASTC reads of arrayed/3D
+                 * views return zero; present them as storage images
+                 * (2D sampled-as-storage already works on this driver). */
+                if (CHECK_FLAG("DXVM_BCN_DIM_DIAG") &&
+                    (int)w->descriptorType == (int)VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
+                   int vt = dxvm_diag_lookup_bc_view_type(infos[j].imageView);
+                   if (vt == VK_IMAGE_VIEW_TYPE_2D_ARRAY || vt == VK_IMAGE_VIEW_TYPE_3D ||
+                       vt == VK_IMAGE_VIEW_TYPE_CUBE || vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) {
+                      w->descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                      static unsigned dim_log_count = 0;
+                      if (dim_log_count++ < 20)
+                         WLOGM("[BCN-DIM] view=%p viewType=%d -> STORAGE_IMAGE", (void*)infos[j].imageView, vt);
+                   }
+                }
             }
             w->pImageInfo = infos;
          }

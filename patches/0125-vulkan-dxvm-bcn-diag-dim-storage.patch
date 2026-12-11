@@ -1,0 +1,91 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index b6ed259..e79bb9e 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -298,6 +298,20 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+                     dxvm_diag_lookup_bc_view(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
+                    infos[j].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                 }
++                /* Diag experiment: Mali sampled ASTC reads of arrayed/3D
++                 * views return zero; present them as storage images
++                 * (2D sampled-as-storage already works on this driver). */
++                if (CHECK_FLAG("DXVM_BCN_DIM_DIAG") &&
++                    (int)w->descriptorType == (int)VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
++                   int vt = dxvm_diag_lookup_bc_view_type(infos[j].imageView);
++                   if (vt == VK_IMAGE_VIEW_TYPE_2D_ARRAY || vt == VK_IMAGE_VIEW_TYPE_3D ||
++                       vt == VK_IMAGE_VIEW_TYPE_CUBE || vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) {
++                      w->descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++                      static unsigned dim_log_count = 0;
++                      if (dim_log_count++ < 20)
++                         WLOGM("[BCN-DIM] view=%p viewType=%d -> STORAGE_IMAGE", (void*)infos[j].imageView, vt);
++                   }
++                }
+             }
+             w->pImageInfo = infos;
+          }
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index 6acabf3..410ed0d 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -20,18 +20,21 @@
+ static VkImageView diag_bc_views[128];
+ static VkFormat diag_bc_view_fmts[128];
+ static unsigned diag_bc_view_count;
++static VkImageViewType diag_bc_view_types[128];
+ 
+-void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt)
++void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt, VkImageViewType view_type)
+ {
+    for (unsigned i = 0; i < diag_bc_view_count; i++) {
+       if (diag_bc_views[i] == view) {
+          diag_bc_view_fmts[i] = fmt;
++         diag_bc_view_types[i] = view_type;
+          return;
+       }
+    }
+    if (diag_bc_view_count < 128) {
+       diag_bc_views[diag_bc_view_count] = view;
+       diag_bc_view_fmts[diag_bc_view_count] = fmt;
++      diag_bc_view_types[diag_bc_view_count] = view_type;
+       diag_bc_view_count++;
+    }
+ }
+@@ -49,6 +52,14 @@ VkFormat dxvm_diag_lookup_bc_view(VkImageView view)
+    return dxvm_diag_bc_view_format(view);
+ }
+ 
++int dxvm_diag_lookup_bc_view_type(VkImageView view)
++{
++   for (unsigned i = 0; i < diag_bc_view_count; i++)
++      if (diag_bc_views[i] == view)
++         return (int)diag_bc_view_types[i];
++   return -1;
++}
++
+ unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
+                               uint32_t descriptorWriteCount, const char *via)
+ {
+@@ -385,7 +396,7 @@ DXVM_CreateImageView(
+               ci.subresourceRange.baseArrayLayer, ci.subresourceRange.layerCount,
+               (void*)pCreateInfo->image);
+     if (result == VK_SUCCESS && CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc)
+-        dxvm_diag_track_bc_view(*pView, ci.format);
++        dxvm_diag_track_bc_view(*pView, ci.format, ci.viewType);
+     return result;
+ }
+ 
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index c1420e8..3f0374e 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -321,8 +321,9 @@ static inline VkFormat dxvm_astc_srgb_counterpart(VkFormat format) {
+ 
+ /* Diag (DXVM_BCN_ASTC_DIAG): registry of image views created on BCn->ASTC
+  * images, plus a descriptor-write logger used by the update/push paths. */
+-void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt);
++void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt, VkImageViewType view_type);
+ VkFormat dxvm_diag_lookup_bc_view(VkImageView view);
++int dxvm_diag_lookup_bc_view_type(VkImageView view);
+ void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize buffer_offset);
+ void dxvm_track_ubo_desc(VkDescriptorSet set, uint32_t binding, int descriptor_type,
+                          VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range);

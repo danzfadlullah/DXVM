@@ -321,8 +321,9 @@ static inline VkFormat dxvm_astc_srgb_counterpart(VkFormat format) {
 
 /* Diag (DXVM_BCN_ASTC_DIAG): registry of image views created on BCn->ASTC
  * images, plus a descriptor-write logger used by the update/push paths. */
-void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt);
+void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt, VkImageViewType view_type);
 VkFormat dxvm_diag_lookup_bc_view(VkImageView view);
+int dxvm_diag_lookup_bc_view_type(VkImageView view);
 void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize buffer_offset);
 void dxvm_track_ubo_desc(VkDescriptorSet set, uint32_t binding, int descriptor_type,
                          VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range);

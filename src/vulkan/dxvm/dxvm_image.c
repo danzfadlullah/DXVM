@@ -20,18 +20,21 @@
 static VkImageView diag_bc_views[128];
 static VkFormat diag_bc_view_fmts[128];
 static unsigned diag_bc_view_count;
+static VkImageViewType diag_bc_view_types[128];
 
-void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt)
+void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt, VkImageViewType view_type)
 {
    for (unsigned i = 0; i < diag_bc_view_count; i++) {
       if (diag_bc_views[i] == view) {
          diag_bc_view_fmts[i] = fmt;
+         diag_bc_view_types[i] = view_type;
          return;
       }
    }
    if (diag_bc_view_count < 128) {
       diag_bc_views[diag_bc_view_count] = view;
       diag_bc_view_fmts[diag_bc_view_count] = fmt;
+      diag_bc_view_types[diag_bc_view_count] = view_type;
       diag_bc_view_count++;
    }
 }
@@ -47,6 +50,14 @@ static VkFormat dxvm_diag_bc_view_format(VkImageView view)
 VkFormat dxvm_diag_lookup_bc_view(VkImageView view)
 {
    return dxvm_diag_bc_view_format(view);
+}
+
+int dxvm_diag_lookup_bc_view_type(VkImageView view)
+{
+   for (unsigned i = 0; i < diag_bc_view_count; i++)
+      if (diag_bc_views[i] == view)
+         return (int)diag_bc_view_types[i];
+   return -1;
 }
 
 unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
@@ -385,7 +396,7 @@ DXVM_CreateImageView(
               ci.subresourceRange.baseArrayLayer, ci.subresourceRange.layerCount,
               (void*)pCreateInfo->image);
     if (result == VK_SUCCESS && CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc)
-        dxvm_diag_track_bc_view(*pView, ci.format);
+        dxvm_diag_track_bc_view(*pView, ci.format, ci.viewType);
     return result;
 }
 
