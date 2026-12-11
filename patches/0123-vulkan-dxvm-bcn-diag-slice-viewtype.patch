@@ -1,0 +1,94 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 10e8ff8..02a1182 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2408,6 +2408,19 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             layout.blocks_x, layout.blocks_y, layout.row_stride_blocks);
+       }
+ 
++       /* Diag: multi-slice copies (texture arrays / 3D) bypass the
++        * per-format log caps above because they occur late in a run. */
++       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") &&
++           (layer_count > 1 || region->imageExtent.depth > 1)) {
++          WLOGM("[BCN-SLICE] fmt=%d extent=%ux%ux%u layerCount=%u baseLayer=%u slices=%u blocks=%ux%u staging=%llu transcode=%s",
++                (int)wimg->original_format,
++                region->imageExtent.width, region->imageExtent.height, region->imageExtent.depth,
++                layer_count, region->imageSubresource.baseArrayLayer, slices,
++                layout.blocks_x, layout.blocks_y,
++                (unsigned long long)layout.staging_bytes,
++                transcode_ok ? "ok" : "fail");
++       }
++
+       /* Diag readback eligibility: first two copies per format. */
+       bool bcn_rb_record = false;
+       char bcn_rb_expect16[64] = {};
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index 5b8674f..6acabf3 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -212,8 +212,8 @@ DXVM_CreateImage(VkDevice _device,
+       }
+       create_info->format = new_format;
+       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+-         WLOGM("[BCN-IMG] fmt=%d->%d extent=%ux%ux%u mips=%u arrays=%u tiling=%d usage=0x%x flags=0x%x samples=%d",
+-               (int)original_format, (int)new_format,
++         WLOGM("[BCN-IMG] fmt=%d->%d type=%d extent=%ux%ux%u mips=%u arrays=%u tiling=%d usage=0x%x flags=0x%x samples=%d",
++               (int)original_format, (int)new_format, (int)create_info->imageType,
+                create_info->extent.width, create_info->extent.height, create_info->extent.depth,
+                create_info->mipLevels, create_info->arrayLayers, (int)create_info->tiling,
+                create_info->usage, create_info->flags, (int)create_info->samples);
+@@ -284,10 +284,11 @@ DXVM_CreateImage(VkDevice _device,
+ 
+    result = CHECK(CreateImage(_device, create_info, pAllocator, pImage));
+    if (result != VK_SUCCESS) {
+-      WLOGE("CreateImage failed: result=%d original_format=%d format=%d tiling=%d usage=0x%x flags=0x%x extent=%ux%u",
++      WLOGE("CreateImage failed: result=%d original_format=%d format=%d tiling=%d usage=0x%x flags=0x%x type=%d arrays=%u extent=%ux%ux%u",
+             result, original_format, create_info->format, create_info->tiling,
+-            create_info->usage, create_info->flags,
+-            create_info->extent.width, create_info->extent.height);
++            create_info->usage, create_info->flags, (int)create_info->imageType,
++            create_info->arrayLayers,
++            create_info->extent.width, create_info->extent.height, create_info->extent.depth);
+       const VkBaseInStructure *pnext = (const VkBaseInStructure *)create_info->pNext;
+       while (pnext != NULL) {
+          WLOGE("  pNext sType=%d", (int)pnext->sType);
+@@ -344,13 +345,13 @@ DXVM_CreateImageView(
+     struct dxvm_image* wimg = get_dxvm_image(base, pCreateInfo->image);
+     if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") &&
+         (is_bc123_image_format(ci.format) || is_bc4567_image_format(ci.format))) {
+-        WLOGM("[BCN-VIEW] found=%d is_astc=%d emu=%d fmt_in=%d img_fmt=%d orig=%d img=%p",
++        WLOGM("[BCN-VIEW] found=%d is_astc=%d emu=%d fmt_in=%d img_fmt=%d orig=%d view=%d img=%p",
+               wimg ? 1 : 0,
+               (wimg && wimg->is_bcn_astc) ? 1 : 0,
+               (wimg && wimg->is_bcn_emulated) ? 1 : 0,
+               (int)ci.format,
+               wimg ? (int)wimg->format : -1,
+-              wimg ? (int)wimg->original_format : -1, (void*)pCreateInfo->image);
++              wimg ? (int)wimg->original_format : -1, (int)ci.viewType, (void*)pCreateInfo->image);
+     }
+     if (wimg) {
+         if ((wimg->is_bcn_emulated || wimg->is_depth_stencil_reduced) && (wimg->format != wimg->original_format)) {
+@@ -363,8 +364,8 @@ DXVM_CreateImageView(
+             VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
+             WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
+             if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg->is_bcn_astc) {
+-                WLOGM("[BCN-VIEW2] img=%p fmt_out=%d aspect=%u mip=%u+%u layer=%u+%u comp=%d,%d,%d,%d",
+-                      (void*)ci.image, (int)target, ci.subresourceRange.aspectMask,
++                WLOGM("[BCN-VIEW2] img=%p fmt_out=%d view=%d aspect=%u mip=%u+%u layer=%u+%u comp=%d,%d,%d,%d",
++                      (void*)ci.image, (int)target, (int)ci.viewType, ci.subresourceRange.aspectMask,
+                       ci.subresourceRange.baseMipLevel, ci.subresourceRange.levelCount,
+                       ci.subresourceRange.baseArrayLayer, ci.subresourceRange.layerCount,
+                       (int)ci.components.r, (int)ci.components.g, (int)ci.components.b, (int)ci.components.a);
+@@ -377,6 +378,12 @@ DXVM_CreateImageView(
+         }
+     }
+     VkResult result = CHECK(CreateImageView(device, &ci, pAllocator, pView));
++    if (result != VK_SUCCESS)
++        WLOGE("[BCN-VIEWFAIL] result=%d view=%d fmt_in=%d fmt_out=%d mip=%u+%u layer=%u+%u img=%p",
++              (int)result, (int)ci.viewType, (int)pCreateInfo->format, (int)ci.format,
++              ci.subresourceRange.baseMipLevel, ci.subresourceRange.levelCount,
++              ci.subresourceRange.baseArrayLayer, ci.subresourceRange.layerCount,
++              (void*)pCreateInfo->image);
+     if (result == VK_SUCCESS && CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc)
+         dxvm_diag_track_bc_view(*pView, ci.format);
+     return result;

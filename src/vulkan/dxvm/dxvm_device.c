@@ -2408,6 +2408,19 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             layout.blocks_x, layout.blocks_y, layout.row_stride_blocks);
       }
 
+       /* Diag: multi-slice copies (texture arrays / 3D) bypass the
+        * per-format log caps above because they occur late in a run. */
+       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") &&
+           (layer_count > 1 || region->imageExtent.depth > 1)) {
+          WLOGM("[BCN-SLICE] fmt=%d extent=%ux%ux%u layerCount=%u baseLayer=%u slices=%u blocks=%ux%u staging=%llu transcode=%s",
+                (int)wimg->original_format,
+                region->imageExtent.width, region->imageExtent.height, region->imageExtent.depth,
+                layer_count, region->imageSubresource.baseArrayLayer, slices,
+                layout.blocks_x, layout.blocks_y,
+                (unsigned long long)layout.staging_bytes,
+                transcode_ok ? "ok" : "fail");
+       }
+
       /* Diag readback eligibility: first two copies per format. */
       bool bcn_rb_record = false;
       char bcn_rb_expect16[64] = {};
