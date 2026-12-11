@@ -58,7 +58,7 @@ unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
       for (uint32_t j = 0; j < w->descriptorCount; j++) {
          VkFormat fmt = dxvm_diag_bc_view_format(w->pImageInfo[j].imageView);
          if (fmt != VK_FORMAT_UNDEFINED) {
-            if (w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+            if (dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
                storage_count++;
             if (desc_count++ < 100) {
                WLOGM("[BCN-DESC] via=%s set=%p binding=%u+%u type=%d view=%p fmt=%d layout=%d sampler=%p",
@@ -83,7 +83,7 @@ unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
    unsigned rewritten = 0;
    for (uint32_t i = 0; i < descriptorWriteCount; i++) {
       VkWriteDescriptorSet *w = &writes[i];
-      if (!w->pImageInfo || w->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+      if (!w->pImageInfo || dxvm_desc_type_from_app((int)w->descriptorType) != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
          continue;
       VkDescriptorImageInfo *infos = (VkDescriptorImageInfo *)w->pImageInfo;
       for (uint32_t j = 0; j < w->descriptorCount; j++) {

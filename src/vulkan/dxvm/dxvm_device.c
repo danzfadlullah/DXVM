@@ -1169,15 +1169,15 @@ static VkResult add_new_temp_pool_to_buffer(struct dxvm_buffer *wbuf) {
    VkDescriptorPool new_pool_handle;
    VkDescriptorPoolSize pool_sizes[3] = {
       {
-         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .type = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
          .descriptorCount = 32 // Sufficient for 32 sets, each needing one
       },
       {
-         .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+         .type = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
          .descriptorCount = 32 // Sufficient for 32 sets, each needing one
       },
       {
-         .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+         .type = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
          .descriptorCount = 32 // Sufficient for 32 sets, each needing one
       },
    };
@@ -1357,19 +1357,19 @@ static VkResult InterceptorState_Init(InterceptorState* state, VkDevice device, 
    VkDescriptorSetLayoutBinding setLayoutBinding[3] = {
       {
          .binding = 0,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
          .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
       },
       {
          .binding = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
          .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
       },
       {
          .binding = 2,
-         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
          .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
       }
@@ -1430,7 +1430,7 @@ static VkResult InterceptorState_Init(InterceptorState* state, VkDevice device, 
    }
 
    if (use_image_view) {
-      setLayoutBinding[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+      setLayoutBinding[1].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
    }
 
    VkDescriptorSetLayoutCreateInfo setLayoutCreateInfo = {
@@ -1867,7 +1867,7 @@ static void CmdComputeShaderForDecompression(
          .dstSet = descriptorSet,
          .dstBinding = 0,
          .descriptorCount = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
          .pBufferInfo = &srcBufferInfo,
       },
       {
@@ -1881,7 +1881,7 @@ static void CmdComputeShaderForDecompression(
          .dstSet = descriptorSet,
          .dstBinding = 2,
          .descriptorCount = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
          .pBufferInfo = &uniformConstantBufferInfo,
       }
    };
@@ -1917,13 +1917,13 @@ static void CmdComputeShaderForDecompression(
       dstImageInfo.imageView = dstImageView;
       dstImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
       writeSet[1].pImageInfo = &dstImageInfo;
-      writeSet[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+      writeSet[1].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
    } else {
       dstBufferInfo.buffer = stagingBuffer;
       dstBufferInfo.offset = 0;
       dstBufferInfo.range = VK_WHOLE_SIZE;
       writeSet[1].pBufferInfo = &dstBufferInfo;
-      writeSet[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      writeSet[1].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
    }
 
    int writeSetCount = is_bc6 || is_bc7 ? 3 : 2;
@@ -3346,6 +3346,15 @@ DXVM_CmdPipelineBarrier2(
         info.pImageMemoryBarriers = barriers;
         for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
             struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
+            /* Experiment: keep BCn images in GENERAL downstream so ASTC
+             * storage-image reads (DXVK binds BCn SRVs as storage) use
+             * the canonical storage layout. */
+            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
+                if (barriers[i].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    barriers[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+                if (barriers[i].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            }
             if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
                 static unsigned bar_count = 0;
                 if (bar_count++ < 300) {
@@ -3357,15 +3366,6 @@ DXVM_CmdPipelineBarrier2(
                           (unsigned long long)barriers[i].srcStageMask, (unsigned long long)barriers[i].dstStageMask,
                           (unsigned long long)barriers[i].srcAccessMask, (unsigned long long)barriers[i].dstAccessMask);
                 }
-            }
-            /* Experiment: keep BCn images in GENERAL downstream so ASTC
-             * storage-image reads (DXVK binds BCn SRVs as storage) use
-             * the canonical storage layout. */
-            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
-                if (barriers[i].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    barriers[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-                if (barriers[i].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
             }
             // VUID-VkImageMemoryBarrier2-subresourceRange-09601
             if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {

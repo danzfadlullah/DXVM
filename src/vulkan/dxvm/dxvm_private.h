@@ -326,6 +326,25 @@ unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
                               uint32_t descriptorWriteCount, const char *via);
 unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
                               uint32_t descriptorWriteCount);
+/* Mesa 27 headers renumber VkDescriptorType (SAMPLER inserted at 0, shifting
+ * the standard types by +1). Applications and the downstream driver use the
+ * standard numbering (COMBINED=0, SAMPLED=1, STORAGE=2, ..., SAMPLER=6), so
+ * app-provided descriptorType values must be converted into this build's
+ * symbolic domain for comparisons, and wrapper-constructed values must be
+ * converted back to standard numbering before being sent downstream. */
+static inline int dxvm_desc_type_from_app(int app_type)
+{
+   if (app_type >= 0 && app_type <= 9)
+      return app_type == 6 ? 0 : app_type + 1;
+   return app_type;
+}
+
+static inline int dxvm_desc_type_to_app(int mesa_type)
+{
+   if (mesa_type >= 0 && mesa_type <= 10)
+      return mesa_type == 0 ? 6 : mesa_type - 1;
+   return mesa_type;
+}
 
 static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height) {
     /* ASTC 4x4 blocks: each block is 4x4 texels */

@@ -140,10 +140,10 @@ DXVM_UpdateDescriptorSets(VkDevice device,
    bool need_null = false;
    for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
-      if (w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-          w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
-          w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
-          w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+      if (dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
          for (uint32_t j = 0; j < w->descriptorCount; j++)
             if (w->pBufferInfo && w->pBufferInfo[j].buffer == VK_NULL_HANDLE)
                need_null = true;
