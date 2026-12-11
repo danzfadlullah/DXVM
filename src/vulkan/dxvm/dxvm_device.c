@@ -698,7 +698,7 @@ dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
     * the main thread binds the set, so the draw would read the stale
     * (zero) descriptor. Re-issue the latest UBO descriptor into the
     * set2 slot right before forwarding the bind. */
-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && info->firstSet <= 2 &&
+   if (info->firstSet <= 2 &&
        2 < info->firstSet + info->descriptorSetCount) {
       VkBuffer ubo_buf = VK_NULL_HANDLE;
       VkDeviceSize ubo_off = 0;
@@ -944,12 +944,6 @@ static void dxvm_bcn_rb_drain(VkQueue queue)
 DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
                     const VkSubmitInfo* pSubmits, VkFence fence)
 {
-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && submitCount > 0 &&
-       pSubmits[0].pCommandBuffers && pSubmits[0].pCommandBuffers[0]) {
-      VK_FROM_HANDLE(dxvm_command_buffer, scb, pSubmits[0].pCommandBuffers[0]);
-      VK_FROM_HANDLE(dxvm_queue, wq, _queue);
-      if (wq && scb) dxvm_diag_apply_ubo_sentinel(wq->device, scb->pool, wq);
-   }
    VkResult result = CHECK(QueueSubmit(_queue, submitCount, pSubmits, fence));
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
       dxvm_bcn_rb_drain(_queue);
@@ -959,13 +953,6 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
 DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
                      const VkSubmitInfo2* pSubmits, VkFence fence)
 {
-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && submitCount > 0 &&
-       pSubmits[0].commandBufferInfoCount > 0 &&
-       pSubmits[0].pCommandBufferInfos[0].commandBuffer) {
-      VK_FROM_HANDLE(dxvm_command_buffer, scb, pSubmits[0].pCommandBufferInfos[0].commandBuffer);
-      VK_FROM_HANDLE(dxvm_queue, wq, _queue);
-      if (wq && scb) dxvm_diag_apply_ubo_sentinel(wq->device, scb->pool, wq);
-   }
    VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
       dxvm_bcn_rb_drain(_queue);
