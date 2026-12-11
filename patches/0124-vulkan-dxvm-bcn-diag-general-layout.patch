@@ -1,0 +1,18 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index 1140ad9..b6ed259 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -291,6 +291,13 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+                   infos[j].sampler = wdev->null_sampler;
+                   infos[j].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                }
++                /* Diag experiment: Mali ASTC sampled reads of arrayed/3D
++                 * views return zero in SHADER_READ_ONLY layout; force
++                 * GENERAL for BC views (2D reads already work either way). */
++                if (CHECK_FLAG("DXVM_BCN_LAYOUT_DIAG") &&
++                    dxvm_diag_lookup_bc_view(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
++                   infos[j].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
++                }
+             }
+             w->pImageInfo = infos;
+          }
