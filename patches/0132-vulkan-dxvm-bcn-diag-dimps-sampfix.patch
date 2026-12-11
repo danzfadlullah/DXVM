@@ -1,0 +1,15 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index f47c66e..3441740 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -3265,8 +3265,8 @@ DXVM_CreateShaderModule(VkDevice device,
+                   load_ptr[ci.pCode[wi + 2]] = ci.pCode[wi + 3];
+                else if (opc == 27 && wc > 2 && ci.pCode[wi + 1] <= bound && ci.pCode[wi + 2] <= bound)
+                   samp_img[ci.pCode[wi + 1]] = ci.pCode[wi + 2];
+-               else if (opc == 86 && wc > 2 && ci.pCode[wi + 1] <= bound)
+-                  samp_res[ci.pCode[wi + 1]] = ci.pCode[wi + 2];
++               else if (opc == 86 && wc > 2 && ci.pCode[wi + 2] <= bound)
++                  samp_res[ci.pCode[wi + 2]] = ci.pCode[wi + 1];
+                else if (opc == 25 && wc > 7 && ci.pCode[wi + 1] <= bound) {
+                   if ((ci.pCode[wi + 3] & 0xFFFF) == 1 && (ci.pCode[wi + 5] & 0xFFFF) == 1 &&
+                       arr_count < 64)
