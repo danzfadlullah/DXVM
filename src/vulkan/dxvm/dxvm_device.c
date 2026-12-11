@@ -675,6 +675,8 @@ dxvm_emulated_CmdBindIndexBuffer2(VkCommandBuffer commandBuffer,
  * black window with heavy stalls. Convert both to their legacy commands.
  * VkBindDescriptorSetsInfo has no pipeline bind point: it is implied by
  * stageFlags (compute when the compute stage is present, graphics otherwise). */
+static bool dxvm_diag_latest_ubo_slot(VkBuffer *out_buffer, VkDeviceSize *out_offset);
+
 static VKAPI_ATTR void VKAPI_CALL
 dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
                                     const VkBindDescriptorSetsInfoKHR* info)
@@ -689,6 +691,31 @@ dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
          WLOGM("[BCN-BIND2] firstSet=%u count=%u stage=0x%x dynOff=%u sets=%s",
                info->firstSet, info->descriptorSetCount, info->stageFlags,
                info->dynamicOffsetCount, buf);
+      }
+   }
+   /* Diag experiment: the Mali driver appears to snapshot descriptor
+    * sets at bind time. DXVK's worker applies the cbuffer update after
+    * the main thread binds the set, so the draw would read the stale
+    * (zero) descriptor. Re-issue the latest UBO descriptor into the
+    * set2 slot right before forwarding the bind. */
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && info->firstSet <= 2 &&
+       2 < info->firstSet + info->descriptorSetCount) {
+      VkBuffer ubo_buf = VK_NULL_HANDLE;
+      VkDeviceSize ubo_off = 0;
+      if (dxvm_diag_latest_ubo_slot(&ubo_buf, &ubo_off)) {
+         VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+         VkDescriptorBufferInfo bufInfo = { ubo_buf, ubo_off, 32 };
+         VkWriteDescriptorSet write = {
+            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL,
+            info->pDescriptorSets[2 - info->firstSet], 0, 0, 1,
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, NULL, &bufInfo, NULL
+         };
+         CHECKV(UpdateDescriptorSets((VkDevice)wcb->device, 1, &write, 0, NULL));
+         static unsigned flush_log_count = 0;
+         if (flush_log_count++ < 20) {
+            WLOGM("[BCN-BINDFLUSH] set2 re-updated buf=%p off=%llu before bind",
+                  (void*)ubo_buf, (unsigned long long)ubo_off);
+         }
       }
    }
    VkPipelineBindPoint bindPoint =
@@ -2930,6 +2957,19 @@ void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSi
       dxvm_ubo_slots_count++;
    }
    simple_mtx_unlock(&dxvm_ubo_mutex);
+}
+
+static bool dxvm_diag_latest_ubo_slot(VkBuffer *out_buffer, VkDeviceSize *out_offset)
+{
+   bool found = false;
+   simple_mtx_lock(&dxvm_ubo_mutex);
+   if (dxvm_ubo_slots_count > 0) {
+      *out_buffer = dxvm_ubo_slots[dxvm_ubo_slots_count - 1].buffer;
+      *out_offset = dxvm_ubo_slots[dxvm_ubo_slots_count - 1].offset;
+      found = true;
+   }
+   simple_mtx_unlock(&dxvm_ubo_mutex);
+   return found;
 }
 
 struct dxvm_ubo_sentinel_args {
