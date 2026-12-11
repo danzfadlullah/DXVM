@@ -166,8 +166,6 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 - `main`：v0.5.14，DXVK 2.x/3.x 源码线。
 - `mesa`：应用了 DXVM 补丁的完整 Mesa 树；用于构建 wrapper。
-- `0.2.x`：之前的 v0.2.30 线。
-- `v0.1-line`：历史 v0.1 线。
 - 发布标签 `dxvm-v0.5.14` 是当前版本。
 
 ## 致谢和许可

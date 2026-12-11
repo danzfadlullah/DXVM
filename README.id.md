@@ -167,8 +167,6 @@ Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/d
 
 - `main`: v0.5.14, jalur source DXVK 2.x/3.x.
 - `mesa`: pohon Mesa lengkap dengan patch DXVM; dipakai membangun wrapper.
-- `0.2.x`: jalur v0.2.30 sebelumnya.
-- `v0.1-line`: jalur v0.1 historis.
 - Tag rilis `dxvm-v0.5.14` adalah rilis saat ini.
 
 ## Kredit dan lisensi
