@@ -3037,6 +3037,8 @@ DXVM_CreateShaderModule(VkDevice device,
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
        static unsigned spirv_log_count = 0;
        unsigned nSample = 0, nFetch = 0, nRead = 0, nWrite = 0;
+       unsigned nVarUniform = 0, nVarPush = 0, nVarStorage = 0, nVarUniformConst = 0;
+       unsigned nImgSampled = 0, nImgStorage = 0, nImgSampledNoSampler = 0;
        uint32_t words = ci.codeSize / 4;
        if (words > 5) {
           for (uint32_t wi = 5; wi < words;) {
@@ -3049,6 +3051,27 @@ DXVM_CreateShaderModule(VkDevice device,
                 case 95: nFetch++; break;
                 case 98: nRead++; break;
                 case 99: nWrite++; break;
+                case 59: /* OpVariable: storage class is operand 3 */
+                   if (wc > 3) {
+                      switch (ci.pCode[wi + 3] & 0xFFFF) {
+                         case 0: nVarUniformConst++; break;
+                         case 2: nVarUniform++; break;
+                         case 9: nVarPush++; break;
+                         case 12: nVarStorage++; break;
+                         default: break;
+                      }
+                   }
+                   break;
+                case 19: /* OpTypeImage: Sampled operand is word 7 */
+                   if (wc > 7) {
+                      switch (ci.pCode[wi + 7] & 0xFFFF) {
+                         case 0: nImgSampled++; break;
+                         case 1: nImgStorage++; break;
+                         case 2: nImgSampledNoSampler++; break;
+                         default: break;
+                      }
+                   }
+                   break;
                 default: break;
              }
              wi += wc;
@@ -3057,6 +3080,14 @@ DXVM_CreateShaderModule(VkDevice device,
        if ((nSample || nFetch || nRead || nWrite) && spirv_log_count++ < 20) {
           WLOGM("[BCN-SPIRV] sampleImplicitLod=%u fetch=%u read=%u write=%u words=%u",
                 nSample, nFetch, nRead, nWrite, words);
+          WLOGM("[BCN-SPIRV2] vars uniform=%u push=%u storage=%u uniformConst=%u imgSampled=%u imgStorage=%u imgSampledNoSampler=%u",
+                nVarUniform, nVarPush, nVarStorage, nVarUniformConst,
+                nImgSampled, nImgStorage, nImgSampledNoSampler);
+          static bool dumped_ps = false;
+          if (!dumped_ps && nSample > 0) {
+             dumped_ps = true;
+             dxvm_dump_artifact("bcn_verify_ps", ci.pCode, ci.codeSize);
+          }
        }
     }
 
