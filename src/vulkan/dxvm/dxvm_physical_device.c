@@ -108,6 +108,18 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
    exts->KHR_push_descriptor = !CHECK_FLAG("DXVM_NO_PUSH_DESCRIPTOR");
    exts->KHR_maintenance5 = true;
    exts->KHR_maintenance6 = true;
+   /* DXVK 2.7.1 refuses the adapter outright ("Device does not support
+    * required feature 'khrPipelineLibrary'") when VK_KHR_pipeline_library
+    * is not enumerated, even with dxvk.enableGraphicsPipelineLibrary=False:
+    * the extension is a hard requirement in its device feature list,
+    * while actual GPL use is gated separately on the
+    * VK_EXT_graphics_pipeline_library feature. Advertise only the KHR
+    * extension, and keep it out of base_supported_extensions (set above
+    * only from downstream enumeration) so the device-create filter never
+    * forwards it to the Mali blob. The EXT feature stays hidden, which
+    * keeps DXVK on the classic pipeline path. DXVM_NO_PIPELINE_LIBRARY=1
+    * hides it again for diagnostics. */
+   exts->KHR_pipeline_library = !CHECK_FLAG("DXVM_NO_PIPELINE_LIBRARY");
    if (CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
       exts->EXT_depth_clip_enable = false;
       WLOG("DXVM_NO_DEPTH_CLIP_ENABLE: hiding VK_EXT_depth_clip_enable");
@@ -527,6 +539,42 @@ dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
 #undef DXVM_SPOOF_CORE
 }
 
+/* Legacy vkGetPhysicalDeviceProperties bypasses the Properties2 handler
+ * below (mesa's vk_common forwards it straight to the downstream
+ * dispatch), so apps using the legacy query saw the raw driver limits
+ * and bare device name while Properties2 callers saw the spoofed ones
+ * (device-proven: clip_cull/multi_viewport gates failed on limits=0
+ * while the spoofed features read true). Apply the identical spoof on
+ * both paths through this single helper. */
+static void
+dxvm_spoof_core_properties(VkPhysicalDeviceProperties *props)
+{
+   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
+   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
+            props->deviceName, DXVM_BRAND_VERSION);
+   memcpy(props->deviceName, dxvm_name, sizeof(dxvm_name));
+
+   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at
+    * command time and approximates dual-source blending, so advertise
+    * the values the app needs to get past device creation. Clip/cull
+    * distances are emulated (needs_clip_distance_emulation), so
+    * advertise the D3D11-sized limits the spoofed features already
+    * promise; DXVM_NO_CLIP_CULL_SPOOF=1 restores the raw values. */
+   if (props->limits.maxViewports < 16)
+      props->limits.maxViewports = 16;
+   if (props->limits.maxFragmentDualSrcAttachments < 1)
+      props->limits.maxFragmentDualSrcAttachments = 1;
+   if (!CHECK_FLAG("DXVM_NO_CLIP_CULL_SPOOF")) {
+      if (props->limits.maxClipDistances < 8)
+         props->limits.maxClipDistances = 8;
+      if (props->limits.maxCullDistances < 8)
+         props->limits.maxCullDistances = 8;
+      if (props->limits.maxCombinedClipAndCullDistances < 8)
+         props->limits.maxCombinedClipAndCullDistances = 8;
+   }
+}
+
 DXVM_GetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
                                   VkPhysicalDeviceFeatures* pFeatures)
 {
@@ -692,6 +740,17 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
    }
 }
 
+/* Legacy query path: identical spoofing to Properties2 via the shared
+ * helper. Without this entrypoint the legacy call reaches the
+ * downstream dispatch directly and exposes raw limits and the bare
+ * driver name. */
+DXVM_GetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
+                                   VkPhysicalDeviceProperties* pProperties)
+{
+   vk_common_GetPhysicalDeviceProperties(physicalDevice, pProperties);
+   dxvm_spoof_core_properties(pProperties);
+}
+
 DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
                                      VkPhysicalDeviceProperties2* pProperties)
 {
@@ -716,21 +775,9 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
    pdevice->dispatch_table.GetPhysicalDeviceProperties2(
       pdevice->dispatch_handle, pProperties);
 
-   /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
-    * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
-   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
-   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
-   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
-            pProperties->properties.deviceName, DXVM_BRAND_VERSION);
-   memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
-
-   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at command
-    * time and approximates dual-source blending, so advertise the values the
-    * app needs to get past device creation. */
-   if (pProperties->properties.limits.maxViewports < 16)
-      pProperties->properties.limits.maxViewports = 16;
-   if (pProperties->properties.limits.maxFragmentDualSrcAttachments < 1)
-      pProperties->properties.limits.maxFragmentDualSrcAttachments = 1;
+   /* Identify this ICD as DXVM(<GPU>) and raise the DXVK-probed limits;
+    * the legacy Properties query applies the same helper below. */
+   dxvm_spoof_core_properties(&pProperties->properties);
 
    vk_foreach_struct(_stype, prop, pProperties->pNext) {
       switch (((const VkBaseInStructure *) prop)->sType) {
@@ -1092,6 +1139,23 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
          targetFormat = dxvm_bcn_to_astc_format(format);
          if (targetFormat != VK_FORMAT_UNDEFINED) {
             PCHECKV(GetPhysicalDeviceFormatProperties(physicalDevice, targetFormat, pFormatProperties));
+            /* Mali does not reliably support storage-image reads of ASTC
+             * (DXVK binds BCn SRVs as storage images when the feature is
+             * advertised, and sampled results come back flat/wrong), so
+             * strip it from the BCn-emulated format features to keep
+             * clients on the sampled-image path. */
+            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+               static unsigned fmt_log_count = 0;
+               if (fmt_log_count++ < 8) {
+                  WLOGM("[BCN-FMT] bc=%d astc=%d optimal=0x%x linear=0x%x buffer=0x%x",
+                        (int)format, (int)targetFormat,
+                        pFormatProperties->optimalTilingFeatures,
+                        pFormatProperties->linearTilingFeatures,
+                        pFormatProperties->bufferFeatures);
+               }
+            }
+            pFormatProperties->optimalTilingFeatures &= ~VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+            pFormatProperties->linearTilingFeatures &= ~VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
             /* Do NOT synthesize STORAGE_IMAGE_BIT, BLIT_SRC, STORAGE_TEXEL_BUFFER_BIT, VERTEX_BUFFER_BIT */
             return;
          }

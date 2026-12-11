@@ -1,0 +1,129 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index 3a757a3..16c5b11 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -175,13 +175,12 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+       }
+    }
+ 
+-   VkWriteDescriptorSet *writes = (VkWriteDescriptorSet *) pDescriptorWrites;
+-   if (need_null || need_convert) {
++   if (need_null) {
+       dxvm_ensure_null_descriptors(wdev);
+       struct temporary_objects temp;
+       list_inithead(&temp.objects);
+-      writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
+-                          descriptorWriteCount, pDescriptorWrites);
++      VkWriteDescriptorSet *writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
++                           descriptorWriteCount, pDescriptorWrites);
+       for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+          VkWriteDescriptorSet *w = &writes[i];
+          if (w->pBufferInfo) {
+@@ -202,7 +201,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+                w->pImageInfo);
+             for (uint32_t j = 0; j < w->descriptorCount; j++) {
+                if (infos[j].sampler == VK_NULL_HANDLE &&
+-                    w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
++                   w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                   infos[j].sampler = wdev->null_sampler;
+                if (infos[j].imageView == VK_NULL_HANDLE) {
+                   infos[j].imageView = wdev->null_image_view;
+@@ -224,6 +223,30 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+       return;
+    }
+ 
++   if (need_convert) {
++      /* Lightweight path: shallow-copy only the writes array (info arrays
++       * are shared read-only) and convert types there. Avoids per-call
++       * allocator churn and null-descriptor ensure work. */
++      VkWriteDescriptorSet stack_writes[32];
++      VkWriteDescriptorSet *writes = stack_writes;
++      struct temporary_objects temp;
++      list_inithead(&temp.objects);
++      if (descriptorWriteCount > 32)
++         writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
++                             descriptorWriteCount, pDescriptorWrites);
++      else
++         memcpy(stack_writes, pDescriptorWrites,
++                sizeof(VkWriteDescriptorSet) * descriptorWriteCount);
++      for (uint32_t i = 0; i < descriptorWriteCount; i++)
++         writes[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)writes[i].descriptorType);
++      CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
++                                  writes, descriptorCopyCount,
++                                  pDescriptorCopies));
++      if (writes != stack_writes)
++         free_temp_objects(&temp);
++      return;
++   }
++
+    CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                pDescriptorWrites, descriptorCopyCount,
+                                pDescriptorCopies));
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 92d82a8..76e95ca 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2802,6 +2802,50 @@ DXVM_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+    free_temp_objects(&temp);
+ }
+ 
++/* Applications use renumbered VkDescriptorType values (see dxvm_private.h);
++ * convert layout/pool descriptor types to standard numbering downstream. */
++DXVM_CreateDescriptorSetLayout(VkDevice device,
++                                 const VkDescriptorSetLayoutCreateInfo* pCreateInfo,
++                                 const VkAllocationCallbacks* pAllocator,
++                                 VkDescriptorSetLayout* pSetLayout)
++{
++   VK_FROM_HANDLE(dxvm_device, wdev, device);
++   struct temporary_objects temp;
++   list_inithead(&temp.objects);
++   VkDescriptorSetLayoutCreateInfo ci = *pCreateInfo;
++   if (pCreateInfo->bindingCount > 0) {
++      VkDescriptorSetLayoutBinding *bindings = TEMP_ARRAY(wdev, &temp, VkDescriptorSetLayoutBinding,
++                                                          pCreateInfo->bindingCount, pCreateInfo->pBindings);
++      for (uint32_t i = 0; i < pCreateInfo->bindingCount; i++)
++         bindings[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)bindings[i].descriptorType);
++      ci.pBindings = bindings;
++   }
++   VkResult result = CHECK(CreateDescriptorSetLayout(device, &ci, pAllocator, pSetLayout));
++   free_temp_objects(&temp);
++   return result;
++}
++
++DXVM_CreateDescriptorPool(VkDevice device,
++                            const VkDescriptorPoolCreateInfo* pCreateInfo,
++                            const VkAllocationCallbacks* pAllocator,
++                            VkDescriptorPool* pDescriptorPool)
++{
++   VK_FROM_HANDLE(dxvm_device, wdev, device);
++   struct temporary_objects temp;
++   list_inithead(&temp.objects);
++   VkDescriptorPoolCreateInfo ci = *pCreateInfo;
++   if (pCreateInfo->poolSizeCount > 0) {
++      VkDescriptorPoolSize *sizes = TEMP_ARRAY(wdev, &temp, VkDescriptorPoolSize,
++                                               pCreateInfo->poolSizeCount, pCreateInfo->pPoolSizes);
++      for (uint32_t i = 0; i < pCreateInfo->poolSizeCount; i++)
++         sizes[i].type = (VkDescriptorType)dxvm_desc_type_to_app((int)sizes[i].type);
++      ci.pPoolSizes = sizes;
++   }
++   VkResult result = CHECK(CreateDescriptorPool(device, &ci, pAllocator, pDescriptorPool));
++   free_temp_objects(&temp);
++   return result;
++}
++
+ DXVM_CreateShaderModule(VkDevice device,
+     const VkShaderModuleCreateInfo* pCreateInfo,
+     const VkAllocationCallbacks* pAllocator,
+diff --git a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+index c06ceb5..a632221 100644
+--- a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
++++ b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+@@ -129,7 +129,7 @@ TRY_${e.name}(FUNC(${e.name}), NOOP); \\
+ 
+ # Entrypoints whose exported wrapper is defined by hand in the DXVM sources.
+ SKIP_WRAPPERS = {
+-    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
++    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateDescriptorPool', 'CreateDescriptorSetLayout', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
+     # WSI is handled by Mesa's wsi_common entrypoints, never forwarded to the
+     # underlying Android driver.
+     'CreateXlibSurfaceKHR', 'DestroySurfaceKHR',

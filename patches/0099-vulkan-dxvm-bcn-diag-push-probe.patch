@@ -1,0 +1,58 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index 28be9db..a4d3ea9 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -153,7 +153,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+       static unsigned buffer_probe_count = 0;
+       for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+          const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+-         if (w->pBufferInfo && buffer_probe_count++ < 30) {
++         if (w->pBufferInfo && w->pBufferInfo[0].buffer != VK_NULL_HANDLE && buffer_probe_count++ < 30) {
+             WLOGM("[BCN-TYPE] buffer-write raw_type=%d binding=%u", (int)w->descriptorType, w->dstBinding);
+          }
+       }
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 92d82a8..1e90a59 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2802,6 +2802,27 @@ DXVM_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
+    free_temp_objects(&temp);
+ }
+ 
++DXVM_CmdPushConstants(VkCommandBuffer commandBuffer,
++                          VkPipelineLayout layout,
++                          VkShaderStageFlags stageFlags,
++                          uint32_t offset,
++                          uint32_t size,
++                          const void* pValues)
++{
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && size >= 16) {
++      static unsigned push_count = 0;
++      if (push_count++ < 30) {
++         char hex[160] = {};
++         uint32_t n = size < 48 ? size : 48;
++         for (uint32_t i = 0; i < n; i++)
++            snprintf(hex + i * 3, sizeof(hex) - i * 3, "%02x ", ((const uint8_t*)pValues)[i]);
++         WLOGM("[BCN-PUSH] stage=0x%x off=%u size=%u data=%s",
++               stageFlags, offset, size, hex);
++      }
++   }
++   CHECKV(CmdPushConstants(commandBuffer, layout, stageFlags, offset, size, pValues));
++}
++
+ DXVM_CreateShaderModule(VkDevice device,
+     const VkShaderModuleCreateInfo* pCreateInfo,
+     const VkAllocationCallbacks* pAllocator,
+diff --git a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+index c06ceb5..bb11694 100644
+--- a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
++++ b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+@@ -129,7 +129,7 @@ TRY_${e.name}(FUNC(${e.name}), NOOP); \\
+ 
+ # Entrypoints whose exported wrapper is defined by hand in the DXVM sources.
+ SKIP_WRAPPERS = {
+-    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
++    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
+     # WSI is handled by Mesa's wsi_common entrypoints, never forwarded to the
+     # underlying Android driver.
+     'CreateXlibSurfaceKHR', 'DestroySurfaceKHR',

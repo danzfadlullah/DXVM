@@ -242,8 +242,11 @@ dxvm_trim_staging_graveyard(struct dxvm_device *device)
 {
    if (device->staging_graveyard_count <= DXVM_STAGING_GRAVEYARD_MAX)
       return;
-   if (device->graphics_queue) {
-      CHECKV(QueueWaitIdle(device->graphics_queue->dispatch_handle));
+   /* Staging copies may be recorded on any queue (graphics, compute,
+    * copy); wait for all of them before destroying tracked resources. */
+   for (uint32_t i = 0; i < device->queueCount; i++) {
+      if (device->queues[i])
+         CHECKV(QueueWaitIdle(device->queues[i]->dispatch_handle));
    }
    dxvm_drain_staging_graveyard(device);
 }

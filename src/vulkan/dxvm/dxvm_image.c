@@ -15,6 +15,94 @@
 #include <drm-uapi/drm_fourcc.h>
 #endif
 
+/* Diag (DXVM_BCN_ASTC_DIAG) registry of views on BCn->ASTC images so
+ * descriptor writes binding them can be recognised downstream. */
+static VkImageView diag_bc_views[128];
+static VkFormat diag_bc_view_fmts[128];
+static unsigned diag_bc_view_count;
+
+void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt)
+{
+   for (unsigned i = 0; i < diag_bc_view_count; i++) {
+      if (diag_bc_views[i] == view) {
+         diag_bc_view_fmts[i] = fmt;
+         return;
+      }
+   }
+   if (diag_bc_view_count < 128) {
+      diag_bc_views[diag_bc_view_count] = view;
+      diag_bc_view_fmts[diag_bc_view_count] = fmt;
+      diag_bc_view_count++;
+   }
+}
+
+static VkFormat dxvm_diag_bc_view_format(VkImageView view)
+{
+   for (unsigned i = 0; i < diag_bc_view_count; i++)
+      if (diag_bc_views[i] == view)
+         return diag_bc_view_fmts[i];
+   return VK_FORMAT_UNDEFINED;
+}
+
+VkFormat dxvm_diag_lookup_bc_view(VkImageView view)
+{
+   return dxvm_diag_bc_view_format(view);
+}
+
+unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
+                              uint32_t descriptorWriteCount, const char *via)
+{
+   if (!CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+      return 0;
+   static unsigned desc_count = 0;
+   unsigned storage_count = 0;
+   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+      const VkWriteDescriptorSet *w = &writes[i];
+      if (!w->pImageInfo)
+         continue;
+      for (uint32_t j = 0; j < w->descriptorCount; j++) {
+         VkFormat fmt = dxvm_diag_bc_view_format(w->pImageInfo[j].imageView);
+         if (fmt != VK_FORMAT_UNDEFINED) {
+            if (w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+               storage_count++;
+            if (desc_count++ < 100) {
+               WLOGM("[BCN-DESC] via=%s set=%p binding=%u+%u type=%d view=%p fmt=%d layout=%d sampler=%p",
+                     via, (void*)w->dstSet, w->dstBinding, w->dstArrayElement + j,
+                     (int)w->descriptorType, (void*)w->pImageInfo[j].imageView,
+                     (int)fmt, (int)w->pImageInfo[j].imageLayout,
+                     (void*)w->pImageInfo[j].sampler);
+            }
+         }
+      }
+   }
+   return storage_count;
+}
+
+/* Experiment (operates on caller-owned copies): force GENERAL layout for
+ * BCn storage-image writes. DXVK binds BCn SRVs as storage images with
+ * SHADER_READ_ONLY layout; Mali ASTC storage reads return flat colors in
+ * that layout. */
+unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
+                              uint32_t descriptorWriteCount)
+{
+   unsigned rewritten = 0;
+   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+      VkWriteDescriptorSet *w = &writes[i];
+      if (!w->pImageInfo || w->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+         continue;
+      VkDescriptorImageInfo *infos = (VkDescriptorImageInfo *)w->pImageInfo;
+      for (uint32_t j = 0; j < w->descriptorCount; j++) {
+         if (dxvm_diag_bc_view_format(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
+            infos[j].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            rewritten++;
+         }
+      }
+   }
+   if (rewritten)
+      WLOGM("[BCN-DESC] rewrote %u BCn storage writes to GENERAL layout", rewritten);
+   return rewritten;
+}
+
 DXVM_CreateImage(VkDevice _device,
                     const VkImageCreateInfo* pCreateInfo,
                     const VkAllocationCallbacks* pAllocator,
@@ -123,6 +211,13 @@ DXVM_CreateImage(VkDevice _device,
             pCreateInfo->extent.width, pCreateInfo->extent.height, original_format, new_format);
       }
       create_info->format = new_format;
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+         WLOGM("[BCN-IMG] fmt=%d->%d extent=%ux%ux%u mips=%u arrays=%u tiling=%d usage=0x%x flags=0x%x samples=%d",
+               (int)original_format, (int)new_format,
+               create_info->extent.width, create_info->extent.height, create_info->extent.depth,
+               create_info->mipLevels, create_info->arrayLayers, (int)create_info->tiling,
+               create_info->usage, create_info->flags, (int)create_info->samples);
+      }
       /* ASTC emulated images support transfer + sampled.  Keep TRANSFER_SRC:
        * callers may still copy from the image (e.g. mip generation). */
       create_info->usage = (create_info->usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -247,6 +342,16 @@ DXVM_CreateImageView(
     VK_FROM_HANDLE(dxvm_device, base, device);
     VkImageViewCreateInfo ci = *pCreateInfo;
     struct dxvm_image* wimg = get_dxvm_image(base, pCreateInfo->image);
+    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") &&
+        (is_bc123_image_format(ci.format) || is_bc4567_image_format(ci.format))) {
+        WLOGM("[BCN-VIEW] found=%d is_astc=%d emu=%d fmt_in=%d img_fmt=%d orig=%d img=%p",
+              wimg ? 1 : 0,
+              (wimg && wimg->is_bcn_astc) ? 1 : 0,
+              (wimg && wimg->is_bcn_emulated) ? 1 : 0,
+              (int)ci.format,
+              wimg ? (int)wimg->format : -1,
+              wimg ? (int)wimg->original_format : -1, (void*)pCreateInfo->image);
+    }
     if (wimg) {
         if ((wimg->is_bcn_emulated || wimg->is_depth_stencil_reduced) && (wimg->format != wimg->original_format)) {
             /* Translate the requested BCn view format instead of pinning it to
@@ -257,6 +362,13 @@ DXVM_CreateImageView(
                dxvm_bcn_to_astc_format(ci.format) : VK_FORMAT_UNDEFINED;
             VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
             WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
+            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg->is_bcn_astc) {
+                WLOGM("[BCN-VIEW2] img=%p fmt_out=%d aspect=%u mip=%u+%u layer=%u+%u comp=%d,%d,%d,%d",
+                      (void*)ci.image, (int)target, ci.subresourceRange.aspectMask,
+                      ci.subresourceRange.baseMipLevel, ci.subresourceRange.levelCount,
+                      ci.subresourceRange.baseArrayLayer, ci.subresourceRange.layerCount,
+                      (int)ci.components.r, (int)ci.components.g, (int)ci.components.b, (int)ci.components.a);
+            }
             ci.format = target;
             // VUID-VkImageViewCreateInfo-subresourceRange-09594
             if (!HAS_STENCIL(wimg->format) && (ci.subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
@@ -264,7 +376,10 @@ DXVM_CreateImageView(
             }
         }
     }
-    return CHECK(CreateImageView(device, &ci, pAllocator, pView));
+    VkResult result = CHECK(CreateImageView(device, &ci, pAllocator, pView));
+    if (result == VK_SUCCESS && CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc)
+        dxvm_diag_track_bc_view(*pView, ci.format);
+    return result;
 }
 
 DXVM_CmdClearDepthStencilImage(

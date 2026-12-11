@@ -1,0 +1,63 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index c3ff17a..1140ad9 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -159,14 +159,6 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+                                    w->pBufferInfo[j].buffer,
+                                    w->pBufferInfo[j].offset,
+                                    w->pBufferInfo[j].range);
+-               static unsigned track_log_count = 0;
+-               if (track_log_count++ < 200) {
+-                  WLOGM("[BCN-TRACK] set=%p binding=%u type=%d buf=%p off=%llu range=%llu",
+-                        (void*)w->dstSet, w->dstBinding + j, (int)w->descriptorType,
+-                        (void*)w->pBufferInfo[j].buffer,
+-                        (unsigned long long)w->pBufferInfo[j].offset,
+-                        (unsigned long long)w->pBufferInfo[j].range);
+-               }
+             }
+       }
+    }
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index e4eb4f1..10e8ff8 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -707,12 +707,6 @@ dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
+       VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+       for (uint32_t i = 0; i < info->descriptorSetCount; i++)
+          dxvm_flush_tracked_ubos((VkDevice)wcb->device, info->pDescriptorSets[i]);
+-   } else {
+-      static bool flush_disabled_logged = false;
+-      if (!flush_disabled_logged) {
+-         flush_disabled_logged = true;
+-         WLOGM("[BCN-BINDFLUSH-DISABLED] DXVM_NO_BINDFLUSH set, skipping flush");
+-      }
+    }
+    VkPipelineBindPoint bindPoint =
+       (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)
+@@ -3001,13 +2995,6 @@ unsigned dxvm_flush_tracked_ubos(VkDevice device, VkDescriptorSet set)
+          (VkDescriptorType)snapshot[i].descriptor_type, NULL, &bufInfo, NULL
+       };
+       CHECKV(UpdateDescriptorSets(device, 1, &write, 0, NULL));
+-      static unsigned flush_log_count = 0;
+-      if (flush_log_count++ < 200) {
+-         WLOGM("[BCN-BINDFLUSH] set=%p binding=%u buf=%p off=%llu range=%llu type=%d",
+-               (void*)set, snapshot[i].binding, (void*)snapshot[i].buffer,
+-               (unsigned long long)snapshot[i].offset,
+-               (unsigned long long)snapshot[i].range, snapshot[i].descriptor_type);
+-      }
+    }
+    return count;
+ }
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index d473c20..c1420e8 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -2,7 +2,7 @@
+ 
+ /* Short release version shown in the physical-device name (DXVK HUD).
+  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
+-#define DXVM_BRAND_VERSION "0.5.13"
++#define DXVM_BRAND_VERSION "0.5.14"
+ #ifndef __ANDROID__
+ #include <errno.h>
+ static inline const char *getprogname(void) { return program_invocation_short_name; }

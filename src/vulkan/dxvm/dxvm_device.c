@@ -20,6 +20,8 @@
 #include "artifacts.h"
 #include "dxvm_astc.h"
 #include "dxvm_bcn_copy.h"
+#include <string.h>
+#include <sys/mman.h>
 #include "dxvm_checks.h"
 
 static const uint32_t s3tc_spv[] = {
@@ -597,6 +599,7 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
       return;
    }
 
+   dxvm_diag_scan_bc_desc(pDescriptorWrites, descriptorWriteCount, "push");
    WCHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                 pDescriptorWrites, 0, NULL));
 
@@ -676,6 +679,35 @@ static VKAPI_ATTR void VKAPI_CALL
 dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
                                     const VkBindDescriptorSetsInfoKHR* info)
 {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      static unsigned bind_log_count = 0;
+      if (bind_log_count++ < 40) {
+         char buf[256] = {};
+         int pos = 0;
+         for (uint32_t i = 0; i < info->descriptorSetCount && pos < 240; i++)
+            pos += snprintf(buf + pos, sizeof(buf) - pos, "%s%p", i ? "," : "", (void*)info->pDescriptorSets[i]);
+         WLOGM("[BCN-BIND2] firstSet=%u count=%u stage=0x%x dynOff=%u sets=%s",
+               info->firstSet, info->descriptorSetCount, info->stageFlags,
+               info->dynamicOffsetCount, buf);
+      }
+   }
+   /* The Mali driver snapshots descriptor sets at bind time. DXVK's
+    * worker applies cbuffer updates after the main thread binds the
+    * set, so the draw would read the stale descriptor. Re-issue the
+    * tracked uniform-buffer descriptors of each set being bound
+    * immediately before forwarding the bind. */
+   /* Graphics binds only: compute dispatches apparently read their
+    * descriptors at execution time (or DXVK orders compute cbuffer
+    * updates before the bind), so flushing there only snapshots the
+    * previous graphics cbuffer into the compute set. On device,
+    * sim_d11_phase2_compute_uav passes with the flush disabled and
+    * fails with it on, while graphics BC sampling needs it. */
+   if (!CHECK_FLAG("DXVM_NO_BINDFLUSH") &&
+       !(info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)) {
+      VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+      for (uint32_t i = 0; i < info->descriptorSetCount; i++)
+         dxvm_flush_tracked_ubos((VkDevice)wcb->device, info->pDescriptorSets[i]);
+   }
    VkPipelineBindPoint bindPoint =
       (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)
          ? VK_PIPELINE_BIND_POINT_COMPUTE
@@ -690,6 +722,17 @@ static VKAPI_ATTR void VKAPI_CALL
 dxvm_emulated_CmdPushConstants2(VkCommandBuffer commandBuffer,
                                 const VkPushConstantsInfoKHR* info)
 {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && info->size >= 16) {
+      static unsigned push2_count = 0;
+      if (push2_count++ < 20) {
+         char hex[160] = {};
+         uint32_t n = info->size < 48 ? info->size : 48;
+         for (uint32_t i = 0; i < n; i++)
+            snprintf(hex + i * 3, sizeof(hex) - i * 3, "%02x ", ((const uint8_t*)info->pValues)[i]);
+         WLOGM("[BCN-PUSH2] stage=0x%x off=%u size=%u data=%s",
+               info->stageFlags, info->offset, info->size, hex);
+      }
+   }
    CHECKV(CmdPushConstants(commandBuffer, info->layout, info->stageFlags,
                            info->offset, info->size, info->pValues));
 }
@@ -822,19 +865,88 @@ DXVM_GetDeviceProcAddr(VkDevice _device, const char* pName) {
       return (PFN_vkVoidFunction) dxvm_emulated_CmdPushConstants2;
    }
 
+   /* VK_KHR_pipeline_library is advertised without downstream support
+    * (see dxvm_setup_device_extensions). Hide its entrypoints unless
+    * the downstream really enumerated it, so apps that probe for them
+    * (vkd3d-proton) fall back cleanly instead of calling a dispatch
+    * entry that downstream vkCreateDevice never enabled. */
+   if (pName && !device->physical->base_supported_extensions.KHR_pipeline_library &&
+       (strcmp(pName, "vkCreatePipelineLibraryKHR") == 0 ||
+        strcmp(pName, "vkDestroyPipelineLibraryKHR") == 0)) {
+      WLOG("DXVM: hiding %s (pipeline library not forwarded)", pName);
+      return NULL;
+   }
+
    return vk_device_get_proc_addr(&device->vk, pName);
+}
+
+/* DXVM_BCN_ASTC_DIAG readback: image->buffer copies recorded right after
+ * each transcoded upload in DXVM_CmdCopyBufferToImage; drained (and logged)
+ * at the next queue submit so the bytes the GPU actually landed in the
+ * image can be compared against the transcoded staging bytes. */
+struct dxvm_bcn_rb_entry {
+   struct dxvm_device *wdev;
+   VkDeviceMemory memory;
+   uint32_t bytes;
+   int fmt;
+   void *dst;
+   char expect16[64];
+};
+static struct dxvm_bcn_rb_entry dxvm_bcn_rb_pending[24];
+static unsigned dxvm_bcn_rb_count;
+
+static void dxvm_bcn_rb_drain(VkQueue queue)
+{
+   if (!dxvm_bcn_rb_count)
+      return;
+   CHECKV(QueueWaitIdle(queue));
+   for (unsigned i = 0; i < dxvm_bcn_rb_count; i++) {
+      struct dxvm_bcn_rb_entry *e = &dxvm_bcn_rb_pending[i];
+      void *data = NULL;
+      VkMemoryMapInfoKHR mapInfo = {
+         .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+         .memory = e->memory,
+         .offset = 0,
+         .size = VK_WHOLE_SIZE,
+      };
+      if (WCHECK(MapMemory2((VkDevice) e->wdev, &mapInfo, &data)) != VK_SUCCESS || !data)
+         continue;
+      WCHECKV(InvalidateMappedMemoryRanges((VkDevice) e->wdev, 1, &(VkMappedMemoryRange){
+         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+         .memory = e->memory,
+         .offset = 0,
+         .size = VK_WHOLE_SIZE,
+      }));
+      char got32[96] = {};
+      uint32_t n = e->bytes < 32 ? e->bytes : 32;
+      for (uint32_t hb = 0; hb < n; hb++)
+         snprintf(got32 + hb * 3, sizeof(got32) - hb * 3, "%02x ", ((const uint8_t *)data)[hb]);
+      WLOGM("[BCN-RB] fmt=%d dst=%p bytes=%u expect16=%s got32=%s",
+            e->fmt, e->dst, e->bytes, e->expect16, got32);
+      WCHECKV(UnmapMemory2((VkDevice) e->wdev, &(VkMemoryUnmapInfoKHR){
+         .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+         .memory = e->memory,
+      }));
+   }
+   dxvm_bcn_rb_count = 0;
 }
 
 DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
                     const VkSubmitInfo* pSubmits, VkFence fence)
 {
-   return CHECK(QueueSubmit(_queue, submitCount, pSubmits, fence));
+   VkResult result = CHECK(QueueSubmit(_queue, submitCount, pSubmits, fence));
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+      dxvm_bcn_rb_drain(_queue);
+   return result;
 }
 
 DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
                      const VkSubmitInfo2* pSubmits, VkFence fence)
 {
-   return CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
+   VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+      dxvm_bcn_rb_drain(_queue);
+   return result;
 }
 
 DXVM_CmdExecuteCommands(VkCommandBuffer commandBuffer,
@@ -1097,15 +1209,15 @@ static VkResult add_new_temp_pool_to_buffer(struct dxvm_buffer *wbuf) {
    VkDescriptorPool new_pool_handle;
    VkDescriptorPoolSize pool_sizes[3] = {
       {
-         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .type = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
          .descriptorCount = 32 // Sufficient for 32 sets, each needing one
       },
       {
-         .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+         .type = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
          .descriptorCount = 32 // Sufficient for 32 sets, each needing one
       },
       {
-         .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+         .type = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
          .descriptorCount = 32 // Sufficient for 32 sets, each needing one
       },
    };
@@ -1285,19 +1397,19 @@ static VkResult InterceptorState_Init(InterceptorState* state, VkDevice device, 
    VkDescriptorSetLayoutBinding setLayoutBinding[3] = {
       {
          .binding = 0,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
          .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
       },
       {
          .binding = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
          .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
       },
       {
          .binding = 2,
-         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
          .descriptorCount = 1,
          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
       }
@@ -1358,7 +1470,7 @@ static VkResult InterceptorState_Init(InterceptorState* state, VkDevice device, 
    }
 
    if (use_image_view) {
-      setLayoutBinding[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+      setLayoutBinding[1].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
    }
 
    VkDescriptorSetLayoutCreateInfo setLayoutCreateInfo = {
@@ -1795,7 +1907,7 @@ static void CmdComputeShaderForDecompression(
          .dstSet = descriptorSet,
          .dstBinding = 0,
          .descriptorCount = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
          .pBufferInfo = &srcBufferInfo,
       },
       {
@@ -1809,7 +1921,7 @@ static void CmdComputeShaderForDecompression(
          .dstSet = descriptorSet,
          .dstBinding = 2,
          .descriptorCount = 1,
-         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
          .pBufferInfo = &uniformConstantBufferInfo,
       }
    };
@@ -1845,13 +1957,13 @@ static void CmdComputeShaderForDecompression(
       dstImageInfo.imageView = dstImageView;
       dstImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
       writeSet[1].pImageInfo = &dstImageInfo;
-      writeSet[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+      writeSet[1].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
    } else {
       dstBufferInfo.buffer = stagingBuffer;
       dstBufferInfo.offset = 0;
       dstBufferInfo.range = VK_WHOLE_SIZE;
       writeSet[1].pBufferInfo = &dstBufferInfo;
-      writeSet[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      writeSet[1].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
    }
 
    int writeSetCount = is_bc6 || is_bc7 ? 3 : 2;
@@ -1958,6 +2070,132 @@ static VkResult CreateBcnCommandBuffer(struct dxvm_device* device, struct dxvm_c
    result = WCHECK(BeginCommandBuffer(bcnBuffer, &beginInfo));
 failure:
    return result;
+}
+
+/* Diag only (DXVM_BCN_ASTC_DIAG): scan small/medium buffer-copy payloads
+ * for the verify shader's constant-buffer signature (texSize.x == texSize.y,
+ * a plausible mode and slice word after it) so a cbuffer buried inside a
+ * coalesced DXVK staging-ring flush is still caught at record time. */
+static void dxvm_diag_hex(const uint8_t *data, uint32_t n, char *out, size_t outsz)
+{
+   size_t pos = 0;
+   if (n > 32) n = 32;
+   for (uint32_t i = 0; i < n && pos + 3 < outsz; i++) {
+      int w = snprintf(out + pos, outsz - pos, "%02x ", data[i]);
+      if (w < 0) break;
+      pos += (size_t)w;
+   }
+   if (outsz) out[outsz - 1] = '\0';
+}
+
+DXVM_CmdUpdateBuffer(VkCommandBuffer commandBuffer,
+                       VkBuffer dstBuffer,
+                       VkDeviceSize dstOffset,
+                       VkDeviceSize dataSize,
+                       const uint32_t* pData)
+{
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && dataSize > 0 && dataSize <= 64) {
+      static unsigned upd_count = 0;
+      if (upd_count++ < 200) {
+         char hex[100] = {};
+         dxvm_diag_hex((const uint8_t*)pData, (uint32_t)dataSize, hex, sizeof(hex));
+         WLOGM("[BCN-CB] via=update dst=%p off=%llu size=%llu data=%s",
+               (void*)dstBuffer, (unsigned long long)dstOffset,
+               (unsigned long long)dataSize, hex);
+      }
+   }
+   CHECKV(CmdUpdateBuffer(commandBuffer, dstBuffer, dstOffset, dataSize, pData));
+}
+
+static void dxvm_diag_cb_scan(struct dxvm_device *wdev, VkBuffer srcBuffer,
+                              VkDeviceSize srcOff, VkBuffer dstBuffer,
+                              VkDeviceSize dstOff, VkDeviceSize size,
+                              const char *via)
+{
+   static unsigned scan_count = 0;
+   struct dxvm_buffer *swbuf = get_dxvm_buffer(wdev, srcBuffer);
+   if (!swbuf || swbuf->memory == VK_NULL_HANDLE)
+      return;
+   uint32_t scan = size < 512 ? (uint32_t)size : 512;
+   if (scan < 32)
+      return;
+   VkDeviceSize off = swbuf->memoryOffset + srcOff;
+   WCHECKV(InvalidateMappedMemoryRanges((VkDevice) wdev, 1, &(VkMappedMemoryRange){
+      .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+      .memory = swbuf->memory, .offset = off, .size = scan }));
+   void *srcData = NULL;
+   VkMemoryMapInfoKHR mapInfo = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+      .memory = swbuf->memory, .offset = off, .size = scan };
+   if (WCHECK(MapMemory2((VkDevice) wdev, &mapInfo, &srcData)) != VK_SUCCESS || !srcData)
+      return;
+   const uint32_t *w = (const uint32_t *)srcData;
+   for (uint32_t i = 0; i + 4 <= scan / 4; i++) {
+      uint32_t a = w[i], b = w[i + 1], mode = w[i + 2], slice = w[i + 3];
+      if (a == b && a >= 1 && a <= 8192 && mode <= 2 && slice <= 4) {
+         if (scan_count++ < 100) {
+            char hex[100] = {};
+            dxvm_diag_hex((const uint8_t*)srcData + i * 4, 32, hex, sizeof(hex));
+            WLOGM("[BCN-CB] via=%s HIT=texsize dst=%p+%llu src=%p+%llu size=%llu at=+%u texsize=%u mode=%u slice=%u data=%s",
+                  via, (void*)dstBuffer, (unsigned long long)(dstOff + i * 4),
+                  (void*)srcBuffer, (unsigned long long)(srcOff + i * 4),
+                  (unsigned long long)size, i * 4, a, mode, slice, hex);
+         }
+         break;
+      }
+   }
+   WCHECKV(UnmapMemory2((VkDevice) wdev, &(VkMemoryUnmapInfoKHR){
+      .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = swbuf->memory }));
+}
+
+DXVM_CmdCopyBuffer(VkCommandBuffer commandBuffer,
+                     VkBuffer srcBuffer,
+                     VkBuffer dstBuffer,
+                     uint32_t regionCount,
+                     const VkBufferCopy* pRegions)
+{
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      static unsigned size_count = 0;
+      VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+      for (uint32_t i = 0; i < regionCount; i++) {
+         if (pRegions[i].size < 32)
+            continue;
+         if (size_count++ < 20) {
+            WLOGM("[BCN-CBSIZE] via=copy src=%p+%llu dst=%p+%llu size=%llu",
+                  (void*)srcBuffer, (unsigned long long)pRegions[i].srcOffset,
+                  (void*)dstBuffer, (unsigned long long)pRegions[i].dstOffset,
+                  (unsigned long long)pRegions[i].size);
+         }
+         if (wcb)
+            dxvm_diag_cb_scan(wcb->device, srcBuffer, pRegions[i].srcOffset,
+                              dstBuffer, pRegions[i].dstOffset, pRegions[i].size, "copy");
+      }
+   }
+   CHECKV(CmdCopyBuffer(commandBuffer, srcBuffer, dstBuffer, regionCount, pRegions));
+}
+
+DXVM_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
+                      const VkCopyBufferInfo2* pCopyBufferInfo)
+{
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      static unsigned size2_count = 0;
+      VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+      for (uint32_t i = 0; i < pCopyBufferInfo->regionCount; i++) {
+         const VkBufferCopy2 *r = &pCopyBufferInfo->pRegions[i];
+         if (r->size < 32)
+            continue;
+         if (size2_count++ < 20) {
+            WLOGM("[BCN-CBSIZE] via=copy2 src=%p+%llu dst=%p+%llu size=%llu",
+                  (void*)pCopyBufferInfo->srcBuffer, (unsigned long long)r->srcOffset,
+                  (void*)pCopyBufferInfo->dstBuffer, (unsigned long long)r->dstOffset,
+                  (unsigned long long)r->size);
+         }
+         if (wcb)
+            dxvm_diag_cb_scan(wcb->device, pCopyBufferInfo->srcBuffer, r->srcOffset,
+                              pCopyBufferInfo->dstBuffer, r->dstOffset, r->size, "copy2");
+      }
+   }
+   CHECKV(CmdCopyBuffer2(commandBuffer, pCopyBufferInfo));
 }
 
 DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
@@ -2085,9 +2323,16 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
 
       /* Read through the wrapper-cached (placed) mapping when present: it is
-       * the alias DXVK wrote through. A second driver-created alias on this
-       * driver can read back stale zeros. Fall back to MapMemory2 otherwise. */
-      void* srcData;
+       * the alias DXVK wrote through. Otherwise mmap the dmabuf ourselves:
+       * a second driver-created alias on this driver can read back stale
+       * zeros (patch 0071), and DXVK 3.x may fill its staging chunk after
+       * recording this copy; only a direct CPU mapping of the same dma-buf
+       * the app wrote through is a coherent source. MapMemory2 remains as
+       * the last-resort fallback. */
+      void* srcData = NULL;
+      const char* src_via = "cached";
+      void* src_own_map = NULL;
+      size_t src_own_size = 0;
       struct dxvm_device_memory *src_mem =
          dxvm_device_memory_from_handle(_device, astc_wbuf->memory);
       const bool src_cached = src_mem && src_mem->map_address != NULL;
@@ -2095,19 +2340,36 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          srcData = (char *) src_mem->map_address +
                    astc_wbuf->memoryOffset + region->bufferOffset;
       } else {
-         VkMemoryMapInfoKHR mapInfoSrc = {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
-            .memory = astc_wbuf->memory,
-            .offset = astc_wbuf->memoryOffset + region->bufferOffset,
-            .size = VK_WHOLE_SIZE,
-         };
-         result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
-         if (result != VK_SUCCESS) {
-            WLOGE("Failed to map srcBuffer memory: %d", result);
-            return;
+         if (src_mem && src_mem->dmabuf_fd >= 0) {
+            off_t src_size = lseek(src_mem->dmabuf_fd, 0, SEEK_END);
+            if (src_size > 0) {
+               src_own_size = (size_t)src_size;
+               src_own_map = mmap(NULL, src_own_size, PROT_READ,
+                                  MAP_SHARED, src_mem->dmabuf_fd, 0);
+               if (src_own_map != MAP_FAILED) {
+                  src_via = "own-mmap";
+                  srcData = (char *) src_own_map +
+                            astc_wbuf->memoryOffset + region->bufferOffset;
+               } else {
+                  src_own_map = NULL;
+               }
+            }
+         }
+         if (!srcData) {
+            src_via = "mapmemory2";
+            VkMemoryMapInfoKHR mapInfoSrc = {
+               .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+               .memory = astc_wbuf->memory,
+               .offset = astc_wbuf->memoryOffset + region->bufferOffset,
+               .size = VK_WHOLE_SIZE,
+            };
+            result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
+            if (result != VK_SUCCESS) {
+               WLOGE("Failed to map srcBuffer memory: %d", result);
+               return;
+            }
          }
       }
-
 
       // Map staging buffer for writing ASTC blocks
       VkMemoryMapInfoKHR mapInfoDst = {
@@ -2120,9 +2382,19 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoDst, &dstData));
       if (result != VK_SUCCESS) {
          WLOGE("Failed to map staging buffer memory: %d", result);
+         if (src_own_map)
+            munmap(src_own_map, src_own_size);
          return;
       }
 
+      /* The source may have been written through the GPU timeline (DXVK
+       * staging ring buffer); make host reads coherent before transcoding. */
+      WCHECKV(InvalidateMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
+         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+         .memory = astc_wbuf->memory,
+         .offset = astc_wbuf->memoryOffset + region->bufferOffset,
+         .size = VK_WHOLE_SIZE,
+      }));
       // Transcode BCn to ASTC for every array layer and depth slice
       bool transcode_ok = true;
       uint32_t slices = layout.layers * layout.depth;
@@ -2135,6 +2407,40 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             wimg->original_format, src_slice, dst_slice,
             layout.blocks_x, layout.blocks_y, layout.row_stride_blocks);
       }
+
+      /* Diag readback eligibility: first two copies per format. */
+      bool bcn_rb_record = false;
+      char bcn_rb_expect16[64] = {};
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && dxvm_bcn_rb_count < 24) {
+         static unsigned rb_per_fmt[32] = {};
+         unsigned rb_fmt = (unsigned)wimg->original_format - 131u;
+         if (rb_fmt < 32 && rb_per_fmt[rb_fmt]++ < 2) {
+            bcn_rb_record = true;
+            for (int hb = 0; hb < 16; hb++)
+               snprintf(bcn_rb_expect16 + hb * 3, sizeof(bcn_rb_expect16) - hb * 3, "%02x ", ((const uint8_t*)dstData)[hb]);
+         }
+      }
+
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+         static unsigned diag_per_fmt[32] = {};
+         unsigned diag_fmt = (unsigned)wimg->original_format - 131u;
+         if (diag_fmt < 32 && diag_per_fmt[diag_fmt]++ < 2) {
+            char src_hex[64] = {};
+            char dst_hex[64] = {};
+            for (int hb = 0; hb < 16; hb++) {
+               snprintf(src_hex + hb * 3, sizeof(src_hex) - hb * 3, "%02x ", ((const uint8_t*)srcData)[hb]);
+               snprintf(dst_hex + hb * 3, sizeof(dst_hex) - hb * 3, "%02x ", ((const uint8_t*)dstData)[hb]);
+            }
+            WLOGM("[BCN-SRC] via=%s fmt=%d dst=%p extent=%ux%ux%u layer=%u bufRowLen=%u src16=%s dst16=%s",
+                  src_via, (int)wimg->original_format, (void*)dstImage,
+                  region->imageExtent.width, region->imageExtent.height, region->imageExtent.depth,
+                  (unsigned)region->imageSubresource.layerCount, (unsigned)region->bufferRowLength,
+                  src_hex, dst_hex);
+         }
+      }
+
+      if (src_own_map)
+         munmap(src_own_map, src_own_size);
 
       // Diagnostic marker
       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
@@ -2175,19 +2481,16 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                transcode_ok ? "ok" : "fail");
       }
 
-      // Check transcode result
+      /* Check transcode result. On failure, zero-fill the staging buffer
+       * and still record the copy below: dropping it silently would leave
+       * the image with stale contents and no trace in the stream.
+       * Staging buffers are tracked via TRACK_STAGING and released by
+       * free_staging_resources_final() when the image is destroyed, so
+       * they must not be destroyed here (would double-free / race). */
       if (!transcode_ok) {
-         WLOGE("dxvm_transcode_bcn_to_astc failed for format=%d", wimg->original_format);
-         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
-            .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
-            .memory = stagingBufferMemory,
-         }));
-         /* Staging buffers are tracked via TRACK_STAGING and released by
-          * free_staging_resources_final() when the image is destroyed.
-          * Destroying them here would double-free and race the recorded copy. */
-         return;
+         WLOGE("dxvm_transcode_bcn_to_astc failed for format=%d (zero-filling staging)", wimg->original_format);
+         memset(dstData, 0, (size_t)layout.staging_bytes);
       }
-
 
       // Flush CPU writes before unmapping so the transfer copy sees the
       // transcoded blocks even on non-coherent memory types.
@@ -2234,6 +2537,66 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       local_region.bufferImageHeight = 0;
       local_region.imageSubresource.layerCount = layer_count;
       CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
+
+      /* Diag only: read the landed bytes back in the same command buffer so
+       * [BCN-RB] (drained at submit) can prove whether the GPU copy landed
+       * ASTC data, raw BCn data, or nothing. Layout is restored before
+       * returning so the caller's own barrier state stays consistent. */
+      if (bcn_rb_record) {
+         VkBuffer rbBuffer;
+         VkDeviceMemory rbMemory;
+         VkResult rb_result = CreateStagingBuffer(
+            _device, staging_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &rbBuffer, &rbMemory);
+         if (rb_result != VK_SUCCESS) {
+            WLOGE("[BCN-RB] readback staging alloc failed %d", rb_result);
+         } else {
+            TRACK_STAGING(_device, BUFFER, rbBuffer, wimg);
+            TRACK_STAGING(_device, DEVICE_MEMORY, rbMemory, wimg);
+
+            VkImageMemoryBarrier to_src = {
+               .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+               .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+               .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+               .oldLayout = dstImageLayout,
+               .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+               .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+               .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+               .image = dstImage,
+               .subresourceRange = {
+                  .aspectMask = local_region.imageSubresource.aspectMask,
+                  .baseMipLevel = local_region.imageSubresource.mipLevel,
+                  .levelCount = 1,
+                  .baseArrayLayer = local_region.imageSubresource.baseArrayLayer,
+                  .layerCount = local_region.imageSubresource.layerCount,
+               },
+            };
+            CHECKV(CmdPipelineBarrier(commandBuffer,
+               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+               0, NULL, 0, NULL, 1, &to_src));
+
+            CHECKV(CmdCopyImageToBuffer(commandBuffer, dstImage,
+               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rbBuffer, 1, &local_region));
+
+            VkImageMemoryBarrier back = to_src;
+            back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            back.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            back.newLayout = dstImageLayout;
+            CHECKV(CmdPipelineBarrier(commandBuffer,
+               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+               0, NULL, 0, NULL, 1, &back));
+
+            struct dxvm_bcn_rb_entry *e = &dxvm_bcn_rb_pending[dxvm_bcn_rb_count++];
+            e->wdev = _device;
+            e->memory = rbMemory;
+            e->bytes = (uint32_t)staging_size;
+            e->fmt = (int)wimg->original_format;
+            e->dst = (void*)dstImage;
+            snprintf(e->expect16, sizeof(e->expect16), "%s", bcn_rb_expect16);
+         }
+      }
 
       // Staging buffer is tracked via TRACK_STAGING and released with the image.
 
@@ -2479,6 +2842,206 @@ DXVM_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
    free_temp_objects(&temp);
 }
 
+DXVM_CmdPushConstants(VkCommandBuffer commandBuffer,
+                          VkPipelineLayout layout,
+                          VkShaderStageFlags stageFlags,
+                          uint32_t offset,
+                          uint32_t size,
+                          const void* pValues)
+{
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && size >= 16) {
+      static unsigned push_count = 0;
+      if (push_count++ < 30) {
+         char hex[160] = {};
+         uint32_t n = size < 48 ? size : 48;
+         for (uint32_t i = 0; i < n; i++)
+            snprintf(hex + i * 3, sizeof(hex) - i * 3, "%02x ", ((const uint8_t*)pValues)[i]);
+         WLOGM("[BCN-PUSH] stage=0x%x off=%u size=%u data=%s",
+               stageFlags, offset, size, hex);
+      }
+   }
+   CHECKV(CmdPushConstants(commandBuffer, layout, stageFlags, offset, size, pValues));
+}
+
+/* Experiment (DXVM_BCN_ASTC_DIAG): convert sampled-image bindings (raw
+ * type 2 in the app's renumbered scheme) to combined-image-sampler (1) in
+ * layouts/pools, matching the combined BCn writes in UpdateDescriptorSets. */
+DXVM_CreateDescriptorSetLayout(VkDevice device,
+                                 const VkDescriptorSetLayoutCreateInfo* pCreateInfo,
+                                 const VkAllocationCallbacks* pAllocator,
+                                 VkDescriptorSetLayout* pSetLayout)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+   VkDescriptorSetLayoutCreateInfo ci = *pCreateInfo;
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && pCreateInfo->bindingCount > 0) {
+      VkDescriptorSetLayoutBinding *bindings = TEMP_ARRAY(wdev, &temp, VkDescriptorSetLayoutBinding,
+                                                          pCreateInfo->bindingCount, pCreateInfo->pBindings);
+      for (uint32_t i = 0; i < pCreateInfo->bindingCount; i++)
+         if ((int)bindings[i].descriptorType == 6)
+            bindings[i].descriptorType = (VkDescriptorType)5;
+      ci.pBindings = bindings;
+   }
+   VkResult result = CHECK(CreateDescriptorSetLayout(device, &ci, pAllocator, pSetLayout));
+   free_temp_objects(&temp);
+   return result;
+}
+
+DXVM_CreateDescriptorPool(VkDevice device,
+                            const VkDescriptorPoolCreateInfo* pCreateInfo,
+                            const VkAllocationCallbacks* pAllocator,
+                            VkDescriptorPool* pDescriptorPool)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+   VkDescriptorPoolCreateInfo ci = *pCreateInfo;
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && pCreateInfo->poolSizeCount > 0) {
+      VkDescriptorPoolSize *sizes = TEMP_ARRAY(wdev, &temp, VkDescriptorPoolSize,
+                                               pCreateInfo->poolSizeCount, pCreateInfo->pPoolSizes);
+      for (uint32_t i = 0; i < pCreateInfo->poolSizeCount; i++)
+         if ((int)sizes[i].type == 6)
+            sizes[i].type = (VkDescriptorType)5;
+      ci.pPoolSizes = sizes;
+   }
+   VkResult result = CHECK(CreateDescriptorPool(device, &ci, pAllocator, pDescriptorPool));
+   free_temp_objects(&temp);
+   return result;
+}
+
+/* Diag: GPU-path sentinel for tracked UBO texSize slots. Written via a
+ * one-time CmdUpdateBuffer submit right before the application's submit,
+ * so the update is guaranteed GPU-visible regardless of CPU alias
+ * coherence. If the sampled result still ignores texSize, the GPU never
+ * reads texSize from this slot (record-time snapshot by DXVK). */
+struct dxvm_ubo_slot {
+   VkBuffer buffer;
+   VkDeviceMemory memory;
+   VkDeviceSize offset;
+};
+static struct dxvm_ubo_slot dxvm_ubo_slots[64];
+static unsigned dxvm_ubo_slots_count = 0;
+static simple_mtx_t dxvm_ubo_mutex = SIMPLE_MTX_INITIALIZER;
+
+void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize buffer_offset)
+{
+   simple_mtx_lock(&dxvm_ubo_mutex);
+   if (dxvm_ubo_slots_count < 64) {
+      dxvm_ubo_slots[dxvm_ubo_slots_count].buffer = buffer;
+      dxvm_ubo_slots[dxvm_ubo_slots_count].memory = memory;
+      dxvm_ubo_slots[dxvm_ubo_slots_count].offset = buffer_offset;
+      dxvm_ubo_slots_count++;
+   }
+   simple_mtx_unlock(&dxvm_ubo_mutex);
+}
+
+/* Uniform-buffer descriptor writes keyed by (set, binding), used by
+ * the CmdBindDescriptorSets2 shim to re-issue descriptors right
+ * before forwarding a bind (the Mali driver snapshots descriptor
+ * sets at bind time, and DXVK updates cbuffer sets asynchronously
+ * after the bind has been recorded). */
+struct dxvm_ubo_desc {
+   VkDescriptorSet set;
+   uint32_t binding;
+   int descriptor_type;
+   VkBuffer buffer;
+   VkDeviceSize offset;
+   VkDeviceSize range;
+};
+static struct dxvm_ubo_desc dxvm_ubo_descs[128];
+static unsigned dxvm_ubo_descs_count = 0;
+
+void dxvm_track_ubo_desc(VkDescriptorSet set, uint32_t binding, int descriptor_type,
+                         VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range)
+{
+   simple_mtx_lock(&dxvm_ubo_mutex);
+   for (unsigned i = 0; i < dxvm_ubo_descs_count; i++) {
+      if (dxvm_ubo_descs[i].set == set && dxvm_ubo_descs[i].binding == binding) {
+         dxvm_ubo_descs[i].descriptor_type = descriptor_type;
+         dxvm_ubo_descs[i].buffer = buffer;
+         dxvm_ubo_descs[i].offset = offset;
+         dxvm_ubo_descs[i].range = range;
+         simple_mtx_unlock(&dxvm_ubo_mutex);
+         return;
+      }
+   }
+   if (dxvm_ubo_descs_count < 128) {
+      struct dxvm_ubo_desc *e = &dxvm_ubo_descs[dxvm_ubo_descs_count++];
+      e->set = set;
+      e->binding = binding;
+      e->descriptor_type = descriptor_type;
+      e->buffer = buffer;
+      e->offset = offset;
+      e->range = range;
+   }
+   simple_mtx_unlock(&dxvm_ubo_mutex);
+}
+
+unsigned dxvm_flush_tracked_ubos(VkDevice device, VkDescriptorSet set)
+{
+   struct dxvm_ubo_desc snapshot[128];
+   unsigned count = 0;
+   simple_mtx_lock(&dxvm_ubo_mutex);
+   for (unsigned i = 0; i < dxvm_ubo_descs_count; i++)
+      if (dxvm_ubo_descs[i].set == set)
+         snapshot[count++] = dxvm_ubo_descs[i];
+   simple_mtx_unlock(&dxvm_ubo_mutex);
+   for (unsigned i = 0; i < count; i++) {
+      VkDescriptorBufferInfo bufInfo = { snapshot[i].buffer, snapshot[i].offset, snapshot[i].range };
+      VkWriteDescriptorSet write = {
+         VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL,
+         set, snapshot[i].binding, 0, 1,
+         (VkDescriptorType)snapshot[i].descriptor_type, NULL, &bufInfo, NULL
+      };
+      CHECKV(UpdateDescriptorSets(device, 1, &write, 0, NULL));
+   }
+   return count;
+}
+
+struct dxvm_ubo_sentinel_args {
+   const struct dxvm_ubo_slot *slots;
+   unsigned count;
+};
+
+static void dxvm_record_sentinel_updates(struct dxvm_command_buffer *cb, void *data)
+{
+   struct dxvm_ubo_sentinel_args *args = (struct dxvm_ubo_sentinel_args*)data;
+   const uint32_t words[2] = { 128, 128 };
+   for (unsigned i = 0; i < args->count; i++) {
+      CHECKV(CmdUpdateBuffer((VkCommandBuffer)cb, args->slots[i].buffer,
+                             args->slots[i].offset, sizeof(words), words));
+   }
+}
+
+void dxvm_diag_apply_ubo_sentinel(struct dxvm_device *wdev, VkCommandPool pool, struct dxvm_queue *queue)
+{
+   struct dxvm_ubo_slot snapshot[64];
+   unsigned count = 0;
+   simple_mtx_lock(&dxvm_ubo_mutex);
+   count = dxvm_ubo_slots_count;
+   memcpy(snapshot, dxvm_ubo_slots, sizeof(snapshot[0]) * count);
+   dxvm_ubo_slots_count = 0;
+   simple_mtx_unlock(&dxvm_ubo_mutex);
+   if (!count)
+      return;
+   static unsigned sentinel_log_count = 0;
+   bool log_it = sentinel_log_count++ < 40;
+   if (log_it) {
+      WLOGM("[BCN-UBO-SENTINEL3] enter count=%u pool=%p queue=%p", count, (void*)pool, (void*)queue);
+   }
+   if (!pool || !queue) {
+      if (log_it) WLOGM("[BCN-UBO-SENTINEL3] missing pool/queue, skipping");
+      return;
+   }
+   struct dxvm_ubo_sentinel_args args = { snapshot, count };
+   VkResult result = SubmitOneTimeCommands(wdev, pool, queue,
+                                           dxvm_record_sentinel_updates, &args);
+   if (log_it) {
+      WLOGM("[BCN-UBO-SENTINEL3] submit result=%d count=%u", (int)result, count);
+   }
+}
+
 DXVM_CreateShaderModule(VkDevice device,
     const VkShaderModuleCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
@@ -2538,7 +3101,153 @@ DXVM_CreateShaderModule(VkDevice device,
       }
    }
 
+       /* Diag experiment: DXVK heap-mode shaders declare sampled textures as
+     * storage images (OpTypeImage Sampled=1) while sampling them with
+     * OpImageSample*. Mesa drivers tolerate the mismatch; the Mali blob
+     * returns flat/black. Rewrite Sampled=1 -> 0 for image types actually
+     * consumed through OpSampledImage. */
+    uint32_t *patched_spirv = NULL;
+    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && ci.codeSize > 20) {
+       uint32_t words = ci.codeSize / 4;
+       uint32_t bound = (words > 3) ? ci.pCode[3] : 0;
+       if (words > 5 && ci.pCode[0] == 0x07230203u && bound > 0 && bound < 1000000) {
+          uint32_t *ptr_base = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+          uint32_t *var_type = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+          uint32_t *load_ptr = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+          uint32_t sampled_img_types[64];
+          unsigned sampled_img_count = 0;
+          if (ptr_base && var_type && load_ptr) {
+             for (uint32_t wi = 5; wi < words;) {
+                uint32_t w0 = ci.pCode[wi];
+                uint32_t wc = w0 >> 16;
+                if (wc == 0) break;
+                uint32_t opc = w0 & 0xFFFF;
+                if (opc == 32 && wc > 3 && ci.pCode[wi + 1] <= bound)
+                   ptr_base[ci.pCode[wi + 1]] = ci.pCode[wi + 3];
+                else if (opc == 59 && wc > 2 && ci.pCode[wi + 2] <= bound)
+                   var_type[ci.pCode[wi + 2]] = ci.pCode[wi + 1];
+                else if (opc == 61 && wc > 3 && ci.pCode[wi + 2] <= bound)
+                   load_ptr[ci.pCode[wi + 2]] = ci.pCode[wi + 3];
+                wi += wc;
+             }
+             for (uint32_t wi = 5; wi < words;) {
+                uint32_t w0 = ci.pCode[wi];
+                uint32_t wc = w0 >> 16;
+                if (wc == 0) break;
+                if ((w0 & 0xFFFF) == 86 && wc > 4) {
+                   uint32_t image_id = ci.pCode[wi + 3];
+                   uint32_t base_type = 0;
+                   if (image_id <= bound && load_ptr[image_id])
+                      image_id = load_ptr[image_id];
+                   if (image_id <= bound && var_type[image_id]) {
+                      uint32_t ptype = var_type[image_id];
+                      if (ptype <= bound)
+                         base_type = ptr_base[ptype];
+                   }
+                   if (base_type && sampled_img_count < 64) {
+                      bool seen = false;
+                      for (unsigned k = 0; k < sampled_img_count; k++)
+                         if (sampled_img_types[k] == base_type) seen = true;
+                      if (!seen) sampled_img_types[sampled_img_count++] = base_type;
+                   }
+                }
+                wi += wc;
+             }
+          }
+          free(ptr_base);
+          free(var_type);
+          free(load_ptr);
+          if (sampled_img_count) {
+             patched_spirv = (uint32_t*)malloc(ci.codeSize);
+             if (patched_spirv) {
+                memcpy(patched_spirv, ci.pCode, ci.codeSize);
+                unsigned patched_count = 0;
+                for (uint32_t wi = 5; wi < words;) {
+                   uint32_t w0 = patched_spirv[wi];
+                   uint32_t wc = w0 >> 16;
+                   if (wc == 0) break;
+                   if ((w0 & 0xFFFF) == 25 && wc > 7) {
+                      for (unsigned k = 0; k < sampled_img_count; k++) {
+                         if (patched_spirv[wi + 1] == sampled_img_types[k] &&
+                             (patched_spirv[wi + 7] & 0xFFFF) == 1) {
+                            patched_spirv[wi + 7] = (patched_spirv[wi + 7] & 0xFFFF0000u);
+                            patched_count++;
+                         }
+                      }
+                   }
+                   wi += wc;
+                }
+                if (patched_count && patched_count <= 64) {
+                   WLOGM("[BCN-SPIRV-PATCH] sampled image types=%u", patched_count);
+                   ci.pCode = patched_spirv;
+                } else {
+                   free(patched_spirv);
+                   patched_spirv = NULL;
+                }
+             }
+          }
+       }
+    }
+
+if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+       static unsigned spirv_log_count = 0;
+       unsigned nSample = 0, nFetch = 0, nRead = 0, nWrite = 0;
+       unsigned nVarUniform = 0, nVarPush = 0, nVarStorage = 0, nVarUniformConst = 0;
+       unsigned nImgSampled = 0, nImgStorage = 0, nImgSampledNoSampler = 0;
+       uint32_t words = ci.codeSize / 4;
+       if (words > 5) {
+          for (uint32_t wi = 5; wi < words;) {
+             uint32_t w0 = ci.pCode[wi];
+             uint32_t wc = w0 >> 16;
+             if (wc == 0) break;
+             switch (w0 & 0xFFFF) {
+                case 87: nSample++; break;
+                case 88: nSample++; break;
+                case 95: nFetch++; break;
+                case 98: nRead++; break;
+                case 99: nWrite++; break;
+                case 59: /* OpVariable: storage class is operand 3 */
+                   if (wc > 3) {
+                      switch (ci.pCode[wi + 3] & 0xFFFF) {
+                         case 0: nVarUniformConst++; break;
+                         case 2: nVarUniform++; break;
+                         case 9: nVarPush++; break;
+                         case 12: nVarStorage++; break;
+                         default: break;
+                      }
+                   }
+                   break;
+                case 19: /* OpTypeImage: Sampled operand is word 7 */
+                   if (wc > 7) {
+                      switch (ci.pCode[wi + 7] & 0xFFFF) {
+                         case 0: nImgSampled++; break;
+                         case 1: nImgStorage++; break;
+                         case 2: nImgSampledNoSampler++; break;
+                         default: break;
+                      }
+                   }
+                   break;
+                default: break;
+             }
+             wi += wc;
+          }
+       }
+       if ((nSample || nFetch || nRead || nWrite) && spirv_log_count++ < 20) {
+          WLOGM("[BCN-SPIRV] sampleImplicitLod=%u fetch=%u read=%u write=%u words=%u",
+                nSample, nFetch, nRead, nWrite, words);
+          WLOGM("[BCN-SPIRV2] vars uniform=%u push=%u storage=%u uniformConst=%u imgSampled=%u imgStorage=%u imgSampledNoSampler=%u",
+                nVarUniform, nVarPush, nVarStorage, nVarUniformConst,
+                nImgSampled, nImgStorage, nImgSampledNoSampler);
+          static bool dumped_ps = false;
+          if (!dumped_ps && nSample > 0) {
+             dumped_ps = true;
+             dxvm_dump_artifact("bcn_verify_ps", ci.pCode, ci.codeSize);
+          }
+       }
+    }
+
    const VkResult result = CHECK(CreateShaderModule(device, &ci, pAllocator, pShaderModule));
+   if (patched_spirv) free(patched_spirv);
 
    if (spirv1) free(spirv1);
    if (spirv2) free(spirv2);
@@ -2980,8 +3689,20 @@ DXVM_CmdPipelineBarrier(
         barriers = TEMP_ARRAY(base->device, &temp, VkImageMemoryBarrier, imageMemoryBarrierCount, pImageMemoryBarriers);
         for (int i = 0; i < imageMemoryBarrierCount; i++) {
             struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
+            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
+                static unsigned bar_count = 0;
+                if (bar_count++ < 300) {
+                    WLOGM("[BCN-BAR] img=%p layout=%d->%d aspect=%u mip=%u+%u layer=%u+%u stages=%u->%u access=0x%x->0x%x",
+                          (void*)barriers[i].image, (int)barriers[i].oldLayout, (int)barriers[i].newLayout,
+                          barriers[i].subresourceRange.aspectMask,
+                          barriers[i].subresourceRange.baseMipLevel, barriers[i].subresourceRange.levelCount,
+                          barriers[i].subresourceRange.baseArrayLayer, barriers[i].subresourceRange.layerCount,
+                          srcStageMask, dstStageMask,
+                          barriers[i].srcAccessMask, barriers[i].dstAccessMask);
+                }
+            }
             // VUID-VkImageMemoryBarrier-subresourceRange-09601
-            if (!HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+            if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
                 barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
             }
         }
@@ -2989,7 +3710,7 @@ DXVM_CmdPipelineBarrier(
     CHECKV(CmdPipelineBarrier(commandBuffer, srcStageMask, dstStageMask, dependencyFlags,
         memoryBarrierCount, pMemoryBarriers,
         bufferMemoryBarrierCount, pBufferMemoryBarriers,
-        imageMemoryBarrierCount, pImageMemoryBarriers));
+        imageMemoryBarrierCount, barriers));
     free_temp_objects(&temp);
 }
 
@@ -3011,6 +3732,18 @@ DXVM_CmdPipelineBarrier2(
         info.pImageMemoryBarriers = barriers;
         for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
             struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
+            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
+                static unsigned bar_count = 0;
+                if (bar_count++ < 300) {
+                    WLOGM("[BCN-BAR2] img=%p layout=%d->%d aspect=%u mip=%u+%u layer=%u+%u stages=%llu->%llu access=0x%llx->0x%llx",
+                          (void*)barriers[i].image, (int)barriers[i].oldLayout, (int)barriers[i].newLayout,
+                          barriers[i].subresourceRange.aspectMask,
+                          barriers[i].subresourceRange.baseMipLevel, barriers[i].subresourceRange.levelCount,
+                          barriers[i].subresourceRange.baseArrayLayer, barriers[i].subresourceRange.layerCount,
+                          (unsigned long long)barriers[i].srcStageMask, (unsigned long long)barriers[i].dstStageMask,
+                          (unsigned long long)barriers[i].srcAccessMask, (unsigned long long)barriers[i].dstAccessMask);
+                }
+            }
             // VUID-VkImageMemoryBarrier2-subresourceRange-09601
             if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
                 barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;

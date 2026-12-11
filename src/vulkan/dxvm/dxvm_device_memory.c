@@ -313,6 +313,7 @@ dxvm_device_memory_from_handle(struct dxvm_device *device,
                        &device->device_memory_list, link) {
       if (data->dispatch_handle == handle) {
          mem = data;
+         break;
       }
    }
 
@@ -386,6 +387,7 @@ DXVM_AllocateMemory(VkDevice _device,
         vk_error(device, result);
         goto out;
     }
+    mem->alloc_size = pAllocateInfo->allocationSize;
 
     if (debug) WLOGD("Trying dmabuf");
     result = dxvm_allocate_memory_dmabuf(device, pAllocateInfo,
@@ -419,6 +421,20 @@ out:
     goto tracking;
 
 fallback:
+    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+       static unsigned fb_log_count = 0;
+       if (fb_log_count++ < 60) {
+          WLOGM("[BCN-ALLOC] fallback size=%llu type=%u hostvis=%d placed=%d/%d export=%d importfd=%d ahb=%d dedicated=%d",
+                (unsigned long long)pAllocateInfo->allocationSize, pAllocateInfo->memoryTypeIndex,
+                (int)(property_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT),
+                (int)device->vk.enabled_features.memoryMapPlaced,
+                (int)device->vk.enabled_extensions.EXT_map_memory_placed,
+                (int)(vk_find_struct_const(pAllocateInfo, EXPORT_MEMORY_ALLOCATE_INFO) != NULL),
+                (int)(vk_find_struct_const(pAllocateInfo, IMPORT_MEMORY_FD_INFO_KHR) != NULL),
+                (int)(vk_find_struct_const(pAllocateInfo, IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID) != NULL),
+                (int)(vk_find_struct_const(pAllocateInfo, MEMORY_DEDICATED_ALLOCATE_INFO) != NULL));
+       }
+    }
     if (debug) WLOGD("Dispatching to vkAllocateMemory (not emulating AllocateMemory)");
     result = CHECK(AllocateMemory(_device, &allocate_info, pAllocator, pMemory));
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
@@ -454,7 +470,6 @@ DXVM_FreeMemory(VkDevice _device, VkDeviceMemory _memory,
 
     mem = dxvm_device_memory_from_handle(device, _memory);
     if (mem) {
-        mem->alloc = pAllocator;
         allocations--;
         return dxvm_device_memory_destroy(mem);
     }
@@ -484,6 +499,13 @@ DXVM_MapMemory2(VkDevice _device,
 
    mem = dxvm_device_memory_from_handle(device, pMemoryMapInfo->memory);
    if (!placed_info || !mem) {
+      if (placed_info && CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+         static unsigned placed_ignored_count = 0;
+         if (placed_ignored_count++ < 20) {
+            WLOGM("[BCN-ALLOC] placed map ignored (not emulated) mem=%p placed=%p",
+                  (void*)pMemoryMapInfo->memory, placed_info->pPlacedAddress);
+         }
+      }
       if (debug) WLOGD("Not emulating MapMemory2");
       return CHECK(MapMemory(_device,
          pMemoryMapInfo->memory, pMemoryMapInfo->offset, pMemoryMapInfo->size,

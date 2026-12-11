@@ -1,0 +1,288 @@
+From f41780c051aa6d30a9ac02cba304360ad4fb38d1 Mon Sep 17 00:00:00 2001
+From: Tartaglia11 <arekwotagei@gmail.com>
+Date: Wed, 9 Dec 2026 06:22:14 +0000
+Subject: [PATCH] fix(dxvm): spoof legacy device properties and clip/cull
+ limits (0.5.11 candidate)
+
+The legacy vkGetPhysicalDeviceProperties query bypassed DXVM
+entirely: mesa vk_common forwards it to the downstream dispatch,
+so legacy callers saw raw driver limits (maxViewports=1,
+clip/cull=0) and the bare device name while Properties2 callers
+saw the spoofed values. clip_cull and multi_viewport failed
+their feature/limits gate on device before drawing anything.
+
+Add DXVM_GetPhysicalDeviceProperties applying the same helper
+as Properties2 (single source of truth): DXVM(<GPU>) naming,
+maxViewports>=16, maxFragmentDualSrcAttachments>=1, and now
+maxClipDistances/maxCullDistances/maxCombined>=8 for the
+emulated clip/cull distances (DXVM_NO_CLIP_CULL_SPOOF=1 restores
+raw values). Brand bumped to 0.5.11.
+
+Candidate build for device validation via WrapProbe import;
+promote to release after on-device proof.
+---
+ ...gacy-properties-and-clip-cull-limits.patch | 133 ++++++++++++++++++
+ src/vulkan/dxvm/dxvm_physical_device.c        |  65 +++++++--
+ src/vulkan/dxvm/dxvm_private.h                |   2 +-
+ src/vulkan/dxvm/vk_dxvm_trampolines_gen.py    |   2 +-
+ 4 files changed, 185 insertions(+), 17 deletions(-)
+ create mode 100644 patches/0075-vulkan-dxvm-spoof-legacy-properties-and-clip-cull-limits.patch
+
+diff --git a/patches/0075-vulkan-dxvm-spoof-legacy-properties-and-clip-cull-limits.patch b/patches/0075-vulkan-dxvm-spoof-legacy-properties-and-clip-cull-limits.patch
+new file mode 100644
+index 0000000..f47b01e
+--- /dev/null
++++ b/patches/0075-vulkan-dxvm-spoof-legacy-properties-and-clip-cull-limits.patch
+@@ -0,0 +1,133 @@
++From c84ea7d28df894c45c019c8df93ba23f2a58aff0 Mon Sep 17 00:00:00 2001
++From: Tartaglia11 <arekwotagei@gmail.com>
++Date: Wed, 9 Dec 2026 06:22:14 +0000
++Subject: [PATCH] fix(dxvm): spoof legacy device properties and clip/cull
++ limits (0.5.11 candidate)
++
++The legacy vkGetPhysicalDeviceProperties query bypassed DXVM
++entirely: mesa vk_common forwards it to the downstream dispatch,
++so legacy callers saw raw driver limits (maxViewports=1,
++clip/cull=0) and the bare device name while Properties2 callers
++saw the spoofed values. clip_cull and multi_viewport failed
++their feature/limits gate on device before drawing anything.
++
++Add DXVM_GetPhysicalDeviceProperties applying the same helper
++as Properties2 (single source of truth): DXVM(<GPU>) naming,
++maxViewports>=16, maxFragmentDualSrcAttachments>=1, and now
++maxClipDistances/maxCullDistances/maxCombined>=8 for the
++emulated clip/cull distances (DXVM_NO_CLIP_CULL_SPOOF=1 restores
++raw values). Brand bumped to 0.5.11.
++
++Candidate build for device validation via WrapProbe import;
++promote to release after on-device proof.
++---
++ src/vulkan/dxvm/dxvm_physical_device.c | 65 ++++++++++++++++++++------
++ src/vulkan/dxvm/dxvm_private.h         |  2 +-
++ 2 files changed, 51 insertions(+), 16 deletions(-)
++
++diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
++index 1a2999a..dd6e0b8 100644
++--- a/src/vulkan/dxvm/dxvm_physical_device.c
+++++ b/src/vulkan/dxvm/dxvm_physical_device.c
++@@ -527,6 +527,42 @@ dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
++ #undef DXVM_SPOOF_CORE
++ }
++ 
+++/* Legacy vkGetPhysicalDeviceProperties bypasses the Properties2 handler
+++ * below (mesa's vk_common forwards it straight to the downstream
+++ * dispatch), so apps using the legacy query saw the raw driver limits
+++ * and bare device name while Properties2 callers saw the spoofed ones
+++ * (device-proven: clip_cull/multi_viewport gates failed on limits=0
+++ * while the spoofed features read true). Apply the identical spoof on
+++ * both paths through this single helper. */
+++static void
+++dxvm_spoof_core_properties(VkPhysicalDeviceProperties *props)
+++{
+++   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+++   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
+++   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
+++            props->deviceName, DXVM_BRAND_VERSION);
+++   memcpy(props->deviceName, dxvm_name, sizeof(dxvm_name));
+++
+++   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at
+++    * command time and approximates dual-source blending, so advertise
+++    * the values the app needs to get past device creation. Clip/cull
+++    * distances are emulated (needs_clip_distance_emulation), so
+++    * advertise the D3D11-sized limits the spoofed features already
+++    * promise; DXVM_NO_CLIP_CULL_SPOOF=1 restores the raw values. */
+++   if (props->limits.maxViewports < 16)
+++      props->limits.maxViewports = 16;
+++   if (props->limits.maxFragmentDualSrcAttachments < 1)
+++      props->limits.maxFragmentDualSrcAttachments = 1;
+++   if (!CHECK_FLAG("DXVM_NO_CLIP_CULL_SPOOF")) {
+++      if (props->limits.maxClipDistances < 8)
+++         props->limits.maxClipDistances = 8;
+++      if (props->limits.maxCullDistances < 8)
+++         props->limits.maxCullDistances = 8;
+++      if (props->limits.maxCombinedClipAndCullDistances < 8)
+++         props->limits.maxCombinedClipAndCullDistances = 8;
+++   }
+++}
+++
++ DXVM_GetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
++                                   VkPhysicalDeviceFeatures* pFeatures)
++ {
++@@ -692,6 +728,17 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
++    }
++ }
++ 
+++/* Legacy query path: identical spoofing to Properties2 via the shared
+++ * helper. Without this entrypoint the legacy call reaches the
+++ * downstream dispatch directly and exposes raw limits and the bare
+++ * driver name. */
+++DXVM_GetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
+++                                   VkPhysicalDeviceProperties* pProperties)
+++{
+++   vk_common_GetPhysicalDeviceProperties(physicalDevice, pProperties);
+++   dxvm_spoof_core_properties(pProperties);
+++}
+++
++ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
++                                      VkPhysicalDeviceProperties2* pProperties)
++ {
++@@ -716,21 +763,9 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
++    pdevice->dispatch_table.GetPhysicalDeviceProperties2(
++       pdevice->dispatch_handle, pProperties);
++ 
++-   /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
++-    * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
++-   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
++-   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
++-   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
++-            pProperties->properties.deviceName, DXVM_BRAND_VERSION);
++-   memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
++-
++-   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at command
++-    * time and approximates dual-source blending, so advertise the values the
++-    * app needs to get past device creation. */
++-   if (pProperties->properties.limits.maxViewports < 16)
++-      pProperties->properties.limits.maxViewports = 16;
++-   if (pProperties->properties.limits.maxFragmentDualSrcAttachments < 1)
++-      pProperties->properties.limits.maxFragmentDualSrcAttachments = 1;
+++   /* Identify this ICD as DXVM(<GPU>) and raise the DXVK-probed limits;
+++    * the legacy Properties query applies the same helper below. */
+++   dxvm_spoof_core_properties(&pProperties->properties);
++ 
++    vk_foreach_struct(_stype, prop, pProperties->pNext) {
++       switch (((const VkBaseInStructure *) prop)->sType) {
++diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
++index 4e4fbbd..b9ccc67 100644
++--- a/src/vulkan/dxvm/dxvm_private.h
+++++ b/src/vulkan/dxvm/dxvm_private.h
++@@ -2,7 +2,7 @@
++ 
++ /* Short release version shown in the physical-device name (DXVK HUD).
++  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
++-#define DXVM_BRAND_VERSION "0.5.10"
+++#define DXVM_BRAND_VERSION "0.5.11"
++ #ifndef __ANDROID__
++ #include <errno.h>
++ static inline const char *getprogname(void) { return program_invocation_short_name; }
++-- 
++2.43.0
++
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index 1a2999a..dd6e0b8 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -527,6 +527,42 @@ dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
+ #undef DXVM_SPOOF_CORE
+ }
+ 
++/* Legacy vkGetPhysicalDeviceProperties bypasses the Properties2 handler
++ * below (mesa's vk_common forwards it straight to the downstream
++ * dispatch), so apps using the legacy query saw the raw driver limits
++ * and bare device name while Properties2 callers saw the spoofed ones
++ * (device-proven: clip_cull/multi_viewport gates failed on limits=0
++ * while the spoofed features read true). Apply the identical spoof on
++ * both paths through this single helper. */
++static void
++dxvm_spoof_core_properties(VkPhysicalDeviceProperties *props)
++{
++   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
++   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
++   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
++            props->deviceName, DXVM_BRAND_VERSION);
++   memcpy(props->deviceName, dxvm_name, sizeof(dxvm_name));
++
++   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at
++    * command time and approximates dual-source blending, so advertise
++    * the values the app needs to get past device creation. Clip/cull
++    * distances are emulated (needs_clip_distance_emulation), so
++    * advertise the D3D11-sized limits the spoofed features already
++    * promise; DXVM_NO_CLIP_CULL_SPOOF=1 restores the raw values. */
++   if (props->limits.maxViewports < 16)
++      props->limits.maxViewports = 16;
++   if (props->limits.maxFragmentDualSrcAttachments < 1)
++      props->limits.maxFragmentDualSrcAttachments = 1;
++   if (!CHECK_FLAG("DXVM_NO_CLIP_CULL_SPOOF")) {
++      if (props->limits.maxClipDistances < 8)
++         props->limits.maxClipDistances = 8;
++      if (props->limits.maxCullDistances < 8)
++         props->limits.maxCullDistances = 8;
++      if (props->limits.maxCombinedClipAndCullDistances < 8)
++         props->limits.maxCombinedClipAndCullDistances = 8;
++   }
++}
++
+ DXVM_GetPhysicalDeviceFeatures(VkPhysicalDevice physicalDevice,
+                                   VkPhysicalDeviceFeatures* pFeatures)
+ {
+@@ -692,6 +728,17 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
+    }
+ }
+ 
++/* Legacy query path: identical spoofing to Properties2 via the shared
++ * helper. Without this entrypoint the legacy call reaches the
++ * downstream dispatch directly and exposes raw limits and the bare
++ * driver name. */
++DXVM_GetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
++                                   VkPhysicalDeviceProperties* pProperties)
++{
++   vk_common_GetPhysicalDeviceProperties(physicalDevice, pProperties);
++   dxvm_spoof_core_properties(pProperties);
++}
++
+ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
+                                      VkPhysicalDeviceProperties2* pProperties)
+ {
+@@ -716,21 +763,9 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
+    pdevice->dispatch_table.GetPhysicalDeviceProperties2(
+       pdevice->dispatch_handle, pProperties);
+ 
+-   /* Identify this ICD to DXVK/HUDs as DXVM(<GPU>) rather than the bare
+-    * driver name, matching the original wrapper's Wrapper(<GPU>) style. */
+-   char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+-   const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
+-   snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
+-            pProperties->properties.deviceName, DXVM_BRAND_VERSION);
+-   memcpy(pProperties->properties.deviceName, dxvm_name, sizeof(dxvm_name));
+-
+-   /* DXVK 3.x probes these limits. DXVM clamps the viewport count at command
+-    * time and approximates dual-source blending, so advertise the values the
+-    * app needs to get past device creation. */
+-   if (pProperties->properties.limits.maxViewports < 16)
+-      pProperties->properties.limits.maxViewports = 16;
+-   if (pProperties->properties.limits.maxFragmentDualSrcAttachments < 1)
+-      pProperties->properties.limits.maxFragmentDualSrcAttachments = 1;
++   /* Identify this ICD as DXVM(<GPU>) and raise the DXVK-probed limits;
++    * the legacy Properties query applies the same helper below. */
++   dxvm_spoof_core_properties(&pProperties->properties);
+ 
+    vk_foreach_struct(_stype, prop, pProperties->pNext) {
+       switch (((const VkBaseInStructure *) prop)->sType) {
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index 4e4fbbd..b9ccc67 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -2,7 +2,7 @@
+ 
+ /* Short release version shown in the physical-device name (DXVK HUD).
+  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
+-#define DXVM_BRAND_VERSION "0.5.10"
++#define DXVM_BRAND_VERSION "0.5.11"
+ #ifndef __ANDROID__
+ #include <errno.h>
+ static inline const char *getprogname(void) { return program_invocation_short_name; }
+diff --git a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+index dc85f35..eb42547 100644
+--- a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
++++ b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+@@ -129,7 +129,7 @@ TRY_${e.name}(FUNC(${e.name}), NOOP); \\
+ 
+ # Entrypoints whose exported wrapper is defined by hand in the DXVM sources.
+ SKIP_WRAPPERS = {
+-    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
++    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
+     # WSI is handled by Mesa's wsi_common entrypoints, never forwarded to the
+     # underlying Android driver.
+     'CreateXlibSurfaceKHR', 'DestroySurfaceKHR',
+-- 
+2.43.0
+

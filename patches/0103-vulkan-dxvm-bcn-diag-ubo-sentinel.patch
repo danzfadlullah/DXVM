@@ -1,0 +1,24 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index 3e23858..981a02f 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -172,6 +172,19 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+                      snprintf(bhex + hb * 3, sizeof(bhex) - hb * 3, "%02x ", ((const uint8_t*)bdata)[hb]);
+                   WLOGM("[BCN-UBO] binding=%u off=%llu data=%s", w->dstBinding,
+                         (unsigned long long)w->pBufferInfo[0].offset, bhex);
++                  /* Experiment: if the first two words are texSize (256,256),
++                   * overwrite with sentinel (128,128). If the sampled image
++                   * changes (2x zoom), texSize reaches the GPU via this UBO;
++                   * if the dump is unchanged, it never does. */
++                  if (((const uint32_t*)bdata)[0] == 256 && ((const uint32_t*)bdata)[1] == 256) {
++                     ((uint32_t*)bdata)[0] = 128;
++                     ((uint32_t*)bdata)[1] = 128;
++                     WLOGM("[BCN-UBO-SENTINEL] binding=%u off=%llu texSize 256->128",
++                           w->dstBinding, (unsigned long long)w->pBufferInfo[0].offset);
++                     WCHECKV(FlushMappedMemoryRanges((VkDevice) wdev, 1, &(VkMappedMemoryRange){
++                        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
++                        .memory = bwbuf->memory, .offset = off, .size = 32 }));
++                  }
+                   WCHECKV(UnmapMemory2((VkDevice) wdev, &(VkMemoryUnmapInfoKHR){
+                      .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = bwbuf->memory }));
+                }

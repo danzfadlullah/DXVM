@@ -1,0 +1,87 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 57feb71..2023f6a 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -822,6 +822,18 @@ DXVM_GetDeviceProcAddr(VkDevice _device, const char* pName) {
+       return (PFN_vkVoidFunction) dxvm_emulated_CmdPushConstants2;
+    }
+ 
++   /* VK_KHR_pipeline_library is advertised without downstream support
++    * (see dxvm_setup_device_extensions). Hide its entrypoints unless
++    * the downstream really enumerated it, so apps that probe for them
++    * (vkd3d-proton) fall back cleanly instead of calling a dispatch
++    * entry that downstream vkCreateDevice never enabled. */
++   if (pName && !device->physical->base_supported_extensions.KHR_pipeline_library &&
++       (strcmp(pName, "vkCreatePipelineLibraryKHR") == 0 ||
++        strcmp(pName, "vkDestroyPipelineLibraryKHR") == 0)) {
++      WLOG("DXVM: hiding %s (pipeline library not forwarded)", pName);
++      return NULL;
++   }
++
+    return vk_device_get_proc_addr(&device->vk, pName);
+ }
+ 
+diff --git a/src/vulkan/dxvm/dxvm_device_memory.c b/src/vulkan/dxvm/dxvm_device_memory.c
+index dfd2630..db39a6f 100644
+--- a/src/vulkan/dxvm/dxvm_device_memory.c
++++ b/src/vulkan/dxvm/dxvm_device_memory.c
+@@ -313,6 +313,7 @@ dxvm_device_memory_from_handle(struct dxvm_device *device,
+                        &device->device_memory_list, link) {
+       if (data->dispatch_handle == handle) {
+          mem = data;
++         break;
+       }
+    }
+ 
+@@ -386,6 +387,7 @@ DXVM_AllocateMemory(VkDevice _device,
+         vk_error(device, result);
+         goto out;
+     }
++    mem->alloc_size = pAllocateInfo->allocationSize;
+ 
+     if (debug) WLOGD("Trying dmabuf");
+     result = dxvm_allocate_memory_dmabuf(device, pAllocateInfo,
+@@ -454,7 +456,6 @@ DXVM_FreeMemory(VkDevice _device, VkDeviceMemory _memory,
+ 
+     mem = dxvm_device_memory_from_handle(device, _memory);
+     if (mem) {
+-        mem->alloc = pAllocator;
+         allocations--;
+         return dxvm_device_memory_destroy(mem);
+     }
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index dd6e0b8..68e0e15 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -108,6 +108,18 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
+    exts->KHR_push_descriptor = !CHECK_FLAG("DXVM_NO_PUSH_DESCRIPTOR");
+    exts->KHR_maintenance5 = true;
+    exts->KHR_maintenance6 = true;
++   /* DXVK 2.7.1 refuses the adapter outright ("Device does not support
++    * required feature 'khrPipelineLibrary'") when VK_KHR_pipeline_library
++    * is not enumerated, even with dxvk.enableGraphicsPipelineLibrary=False:
++    * the extension is a hard requirement in its device feature list,
++    * while actual GPL use is gated separately on the
++    * VK_EXT_graphics_pipeline_library feature. Advertise only the KHR
++    * extension, and keep it out of base_supported_extensions (set above
++    * only from downstream enumeration) so the device-create filter never
++    * forwards it to the Mali blob. The EXT feature stays hidden, which
++    * keeps DXVK on the classic pipeline path. DXVM_NO_PIPELINE_LIBRARY=1
++    * hides it again for diagnostics. */
++   exts->KHR_pipeline_library = !CHECK_FLAG("DXVM_NO_PIPELINE_LIBRARY");
+    if (CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE")) {
+       exts->EXT_depth_clip_enable = false;
+       WLOG("DXVM_NO_DEPTH_CLIP_ENABLE: hiding VK_EXT_depth_clip_enable");
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index b9ccc67..166855f 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -2,7 +2,7 @@
+ 
+ /* Short release version shown in the physical-device name (DXVK HUD).
+  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
+-#define DXVM_BRAND_VERSION "0.5.11"
++#define DXVM_BRAND_VERSION "0.5.12"
+ #ifndef __ANDROID__
+ #include <errno.h>
+ static inline const char *getprogname(void) { return program_invocation_short_name; }

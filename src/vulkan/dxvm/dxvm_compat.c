@@ -136,13 +136,108 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                           const VkCopyDescriptorSet *pDescriptorCopies)
 {
    VK_FROM_HANDLE(dxvm_device, wdev, device);
+   unsigned bc_storage = dxvm_diag_scan_bc_desc(pDescriptorWrites, descriptorWriteCount, "update");
+   /* Track uniform-buffer descriptor writes per set so the bind shim
+    * can re-issue them immediately before forwarding a bind (see
+    * dxvm_flush_tracked_ubos). Unconditional: the flush is permanent
+    * behavior, not a diagnostic. No memory access happens here.
+    * Match both numberings: this build's headers (and DXVK/Mali)
+    * use the renumbered type value 6 == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+    * symbolically, while standard-numbering apps send 5, which
+    * dxvm_desc_type_from_app maps to the symbolic value. (Diag38
+    * only checked the mapped form, and DXVK's raw 6 maps to SAMPLER,
+    * so nothing was ever tracked on device.) */
+   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+      const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+      if (w->pBufferInfo && w->descriptorCount > 0 &&
+          ((int)w->descriptorType == (int)VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+           dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)) {
+         for (uint32_t j = 0; j < w->descriptorCount; j++)
+            if (w->pBufferInfo[j].buffer != VK_NULL_HANDLE) {
+               dxvm_track_ubo_desc(w->dstSet, w->dstBinding + j,
+                                   (int)w->descriptorType,
+                                   w->pBufferInfo[j].buffer,
+                                   w->pBufferInfo[j].offset,
+                                   w->pBufferInfo[j].range);
+            }
+      }
+   }
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      static unsigned sampler_probe_count = 0;
+      for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+         const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+         if (w->pImageInfo && w->descriptorCount > 0 &&
+             w->pImageInfo[0].imageView == VK_NULL_HANDLE &&
+             w->pImageInfo[0].sampler != VK_NULL_HANDLE &&
+             sampler_probe_count++ < 30) {
+            WLOGM("[BCN-TYPE] sampler-write raw_type=%d binding=%u", (int)w->descriptorType, w->dstBinding);
+         }
+      }
+   }
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      static unsigned buffer_probe_count = 0;
+      for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+         const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+         if (w->pBufferInfo && w->pBufferInfo[0].buffer != VK_NULL_HANDLE && buffer_probe_count++ < 30) {
+            WLOGM("[BCN-TYPE] buffer-write raw_type=%d binding=%u", (int)w->descriptorType, w->dstBinding);
+            struct dxvm_buffer *bwbuf = get_dxvm_buffer(wdev, w->pBufferInfo[0].buffer);
+            if (bwbuf && bwbuf->memory != VK_NULL_HANDLE &&
+                w->pBufferInfo[0].offset + 32 <= bwbuf->vk.size) {
+               VkDeviceSize off = bwbuf->memoryOffset + w->pBufferInfo[0].offset;
+               WCHECKV(InvalidateMappedMemoryRanges((VkDevice) wdev, 1, &(VkMappedMemoryRange){
+                  .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                  .memory = bwbuf->memory, .offset = off, .size = 32 }));
+               void *bdata = NULL;
+               VkMemoryMapInfoKHR bmi = {
+                  .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+                  .memory = bwbuf->memory, .offset = off, .size = 32 };
+               if (WCHECK(MapMemory2((VkDevice) wdev, &bmi, &bdata)) == VK_SUCCESS && bdata) {
+                  char bhex[100] = {};
+                  for (int hb = 0; hb < 32; hb++)
+                     snprintf(bhex + hb * 3, sizeof(bhex) - hb * 3, "%02x ", ((const uint8_t*)bdata)[hb]);
+                  WLOGM("[BCN-UBO] set=%p binding=%u off=%llu range=%llu buf=%p data=%s", (void*)w->dstSet, w->dstBinding,
+                        (unsigned long long)w->pBufferInfo[0].offset,
+                        (unsigned long long)w->pBufferInfo[0].range,
+                        (void*)w->pBufferInfo[0].buffer, bhex);
+                  /* Alias comparison: downstream mapping (bdata, above) vs
+                   * the wrapper placed dmabuf mapping for the same slot. */
+                  if (((const uint32_t*)bdata)[0] == 256 && ((const uint32_t*)bdata)[1] == 256) {
+                     static unsigned alias_log_count = 0;
+                     struct dxvm_device_memory *mem =
+                        dxvm_device_memory_from_handle(wdev, bwbuf->memory);
+                     if (alias_log_count++ < 20) {
+                        if (mem && mem->map_address) {
+                           const uint32_t *placed = (const uint32_t*)((const char*)mem->map_address + off);
+                           WLOGM("[BCN-UBO-ALIAS] off=%llu downstream=(%u,%u) placed=(%u,%u) emulated=1 fd=%d",
+                                 (unsigned long long)off,
+                                 ((const uint32_t*)bdata)[0], ((const uint32_t*)bdata)[1],
+                                 placed[0], placed[1], mem->dmabuf_fd);
+                        } else {
+                           WLOGM("[BCN-UBO-ALIAS] off=%llu downstream=(%u,%u) emulated=0",
+                                 (unsigned long long)off,
+                                 ((const uint32_t*)bdata)[0], ((const uint32_t*)bdata)[1]);
+                        }
+                     }
+                  }
+                  /* Track slots holding texSize (256,256); the sentinel
+                   * overwrite itself happens at QueueSubmit time so a
+                   * later DXVK refill of the slot cannot race it. */
+                  if (((const uint32_t*)bdata)[0] == 256 && ((const uint32_t*)bdata)[1] == 256)
+                     dxvm_diag_track_ubo_slot(w->pBufferInfo[0].buffer, bwbuf->memory, w->pBufferInfo[0].offset);
+                  WCHECKV(UnmapMemory2((VkDevice) wdev, &(VkMemoryUnmapInfoKHR){
+                     .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = bwbuf->memory }));
+               }
+            }
+         }
+      }
+   }
    bool need_null = false;
    for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
-      if (w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-          w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
-          w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
-          w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+      if (dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
          for (uint32_t j = 0; j < w->descriptorCount; j++)
             if (w->pBufferInfo && w->pBufferInfo[j].buffer == VK_NULL_HANDLE)
                need_null = true;
@@ -155,7 +250,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
    }
 
    VkWriteDescriptorSet *writes = (VkWriteDescriptorSet *) pDescriptorWrites;
-   if (need_null) {
+   if (need_null || bc_storage) {
       dxvm_ensure_null_descriptors(wdev);
       struct temporary_objects temp;
       list_inithead(&temp.objects);
@@ -180,22 +275,65 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                wdev, &temp, VkDescriptorImageInfo, w->descriptorCount,
                w->pImageInfo);
             for (uint32_t j = 0; j < w->descriptorCount; j++) {
-               if (infos[j].sampler == VK_NULL_HANDLE)
+               if (infos[j].sampler == VK_NULL_HANDLE &&
+                   (int)w->descriptorType == 1)
                   infos[j].sampler = wdev->null_sampler;
                if (infos[j].imageView == VK_NULL_HANDLE) {
                   infos[j].imageView = wdev->null_image_view;
                   if (infos[j].imageLayout == VK_IMAGE_LAYOUT_UNDEFINED)
                      infos[j].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                }
+               /* Experiment: BCn sampled writes become combined-image-sampler
+                * with the wrapper point/clamp sampler (separate-sampler
+                * sampled ASTC reads return a flat corner on this driver). */
+               if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG") && (int)w->descriptorType == 2 &&
+                   dxvm_diag_lookup_bc_view(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
+                  infos[j].sampler = wdev->null_sampler;
+                  infos[j].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+               }
             }
             w->pImageInfo = infos;
          }
+      }
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+         for (uint32_t i = 0; i < descriptorWriteCount; i++)
+            if ((int)writes[i].descriptorType == 6)
+               writes[i].descriptorType = (VkDescriptorType)5;
       }
       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                   writes, descriptorCopyCount,
                                   pDescriptorCopies));
       free_temp_objects(&temp);
       return;
+   }
+
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      bool need_convert = false;
+      for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+         int t = (int)pDescriptorWrites[i].descriptorType;
+         if (t == 6) { need_convert = true; break; }
+      }
+      if (need_convert) {
+         VkWriteDescriptorSet stack_writes[32];
+         VkWriteDescriptorSet *writes = stack_writes;
+         struct temporary_objects temp;
+         list_inithead(&temp.objects);
+         if (descriptorWriteCount > 32)
+            writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
+                                descriptorWriteCount, pDescriptorWrites);
+         else
+            memcpy(stack_writes, pDescriptorWrites,
+                   sizeof(VkWriteDescriptorSet) * descriptorWriteCount);
+         for (uint32_t i = 0; i < descriptorWriteCount; i++)
+            if ((int)writes[i].descriptorType == 6)
+               writes[i].descriptorType = (VkDescriptorType)5;
+         CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                     writes, descriptorCopyCount,
+                                     pDescriptorCopies));
+         if (writes != stack_writes)
+            free_temp_objects(&temp);
+         return;
+      }
    }
 
    CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,

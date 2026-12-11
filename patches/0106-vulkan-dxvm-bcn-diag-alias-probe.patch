@@ -1,0 +1,31 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index ef68a7f..e7317a8 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -216,6 +216,26 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+                      snprintf(bhex + hb * 3, sizeof(bhex) - hb * 3, "%02x ", ((const uint8_t*)bdata)[hb]);
+                   WLOGM("[BCN-UBO] binding=%u off=%llu data=%s", w->dstBinding,
+                         (unsigned long long)w->pBufferInfo[0].offset, bhex);
++                  /* Alias comparison: downstream mapping (bdata, above) vs
++                   * the wrapper placed dmabuf mapping for the same slot. */
++                  if (((const uint32_t*)bdata)[0] == 256 && ((const uint32_t*)bdata)[1] == 256) {
++                     static unsigned alias_log_count = 0;
++                     struct dxvm_device_memory *mem =
++                        dxvm_device_memory_from_handle(wdev, bwbuf->memory);
++                     if (alias_log_count++ < 20) {
++                        if (mem && mem->map_address) {
++                           const uint32_t *placed = (const uint32_t*)((const char*)mem->map_address + off);
++                           WLOGM("[BCN-UBO-ALIAS] off=%llu downstream=(%u,%u) placed=(%u,%u) emulated=1 fd=%d",
++                                 (unsigned long long)off,
++                                 ((const uint32_t*)bdata)[0], ((const uint32_t*)bdata)[1],
++                                 placed[0], placed[1], mem->dmabuf_fd);
++                        } else {
++                           WLOGM("[BCN-UBO-ALIAS] off=%llu downstream=(%u,%u) emulated=0",
++                                 (unsigned long long)off,
++                                 ((const uint32_t*)bdata)[0], ((const uint32_t*)bdata)[1]);
++                        }
++                     }
++                  }
+                   /* Track slots holding texSize (256,256); the sentinel
+                    * overwrite itself happens at QueueSubmit time so a
+                    * later DXVK refill of the slot cannot race it. */

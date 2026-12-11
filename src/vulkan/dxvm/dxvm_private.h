@@ -2,7 +2,7 @@
 
 /* Short release version shown in the physical-device name (DXVK HUD).
  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
-#define DXVM_BRAND_VERSION "0.5.10"
+#define DXVM_BRAND_VERSION "0.5.14"
 #ifndef __ANDROID__
 #include <errno.h>
 static inline const char *getprogname(void) { return program_invocation_short_name; }
@@ -317,6 +317,39 @@ static inline VkFormat dxvm_astc_srgb_counterpart(VkFormat format) {
     default:
         return VK_FORMAT_UNDEFINED;
     }
+}
+
+/* Diag (DXVM_BCN_ASTC_DIAG): registry of image views created on BCn->ASTC
+ * images, plus a descriptor-write logger used by the update/push paths. */
+void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt);
+VkFormat dxvm_diag_lookup_bc_view(VkImageView view);
+void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize buffer_offset);
+void dxvm_track_ubo_desc(VkDescriptorSet set, uint32_t binding, int descriptor_type,
+                         VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range);
+unsigned dxvm_flush_tracked_ubos(VkDevice device, VkDescriptorSet set);
+void dxvm_diag_apply_ubo_sentinel(struct dxvm_device *wdev, VkCommandPool pool, struct dxvm_queue *queue);
+unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
+                              uint32_t descriptorWriteCount, const char *via);
+unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
+                              uint32_t descriptorWriteCount);
+/* Mesa 27 headers renumber VkDescriptorType (SAMPLER inserted at 0, shifting
+ * the standard types by +1). Applications and the downstream driver use the
+ * standard numbering (COMBINED=0, SAMPLED=1, STORAGE=2, ..., SAMPLER=6), so
+ * app-provided descriptorType values must be converted into this build's
+ * symbolic domain for comparisons, and wrapper-constructed values must be
+ * converted back to standard numbering before being sent downstream. */
+static inline int dxvm_desc_type_from_app(int app_type)
+{
+   if (app_type >= 0 && app_type <= 9)
+      return app_type == 6 ? 0 : app_type + 1;
+   return app_type;
+}
+
+static inline int dxvm_desc_type_to_app(int mesa_type)
+{
+   if (mesa_type >= 0 && mesa_type <= 10)
+      return mesa_type == 0 ? 6 : mesa_type - 1;
+   return mesa_type;
 }
 
 static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height) {

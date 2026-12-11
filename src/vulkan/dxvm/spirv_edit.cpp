@@ -29,7 +29,9 @@ dxvm_validator_options()
 }
 
 
-/* Termux builds link leegao's patched SPIRV-Tools which provides three
+/* DXVM builds link SPIRV-Tools with the Mali pass set ported onto upstream
+ * v2026.5 (fork branch upstream-port-2026 of danzfadlullah/SPIRV-Tools,
+ * originally leegao's patched tree based on v2025.3). It provides three
  * Mali-specific passes.  Distribution SPIRV-Tools does not, so fall back to
  * passing the module through unchanged and record the limitation. */
 static int

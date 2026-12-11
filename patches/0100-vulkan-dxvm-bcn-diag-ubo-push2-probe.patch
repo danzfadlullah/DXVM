@@ -1,0 +1,54 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index a4d3ea9..c97dcb7 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -155,6 +155,27 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+          const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+          if (w->pBufferInfo && w->pBufferInfo[0].buffer != VK_NULL_HANDLE && buffer_probe_count++ < 30) {
+             WLOGM("[BCN-TYPE] buffer-write raw_type=%d binding=%u", (int)w->descriptorType, w->dstBinding);
++            struct dxvm_buffer *bwbuf = get_dxvm_buffer(wdev, w->pBufferInfo[0].buffer);
++            if (bwbuf && bwbuf->memory != VK_NULL_HANDLE &&
++                w->pBufferInfo[0].offset + 32 <= bwbuf->vk.size) {
++               VkDeviceSize off = bwbuf->memoryOffset + w->pBufferInfo[0].offset;
++               WCHECKV(InvalidateMappedMemoryRanges((VkDevice) wdev, 1, &(VkMappedMemoryRange){
++                  .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
++                  .memory = bwbuf->memory, .offset = off, .size = 32 }));
++               void *bdata = NULL;
++               VkMemoryMapInfoKHR bmi = {
++                  .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
++                  .memory = bwbuf->memory, .offset = off, .size = 32 };
++               if (WCHECK(MapMemory2((VkDevice) wdev, &bmi, &bdata)) == VK_SUCCESS && bdata) {
++                  char bhex[100] = {};
++                  for (int hb = 0; hb < 32; hb++)
++                     snprintf(bhex + hb * 3, sizeof(bhex) - hb * 3, "%02x ", ((const uint8_t*)bdata)[hb]);
++                  WLOGM("[BCN-UBO] binding=%u off=%llu data=%s", w->dstBinding,
++                        (unsigned long long)w->pBufferInfo[0].offset, bhex);
++                  WCHECKV(UnmapMemory2((VkDevice) wdev, &(VkMemoryUnmapInfoKHR){
++                     .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = bwbuf->memory }));
++               }
++            }
+          }
+       }
+    }
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 1e90a59..6a0e3da 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -693,6 +693,17 @@ static VKAPI_ATTR void VKAPI_CALL
+ dxvm_emulated_CmdPushConstants2(VkCommandBuffer commandBuffer,
+                                 const VkPushConstantsInfoKHR* info)
+ {
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && info->size >= 16) {
++      static unsigned push2_count = 0;
++      if (push2_count++ < 20) {
++         char hex[160] = {};
++         uint32_t n = info->size < 48 ? info->size : 48;
++         for (uint32_t i = 0; i < n; i++)
++            snprintf(hex + i * 3, sizeof(hex) - i * 3, "%02x ", ((const uint8_t*)info->pValues)[i]);
++         WLOGM("[BCN-PUSH2] stage=0x%x off=%u size=%u data=%s",
++               info->stageFlags, info->offset, info->size, hex);
++      }
++   }
+    CHECKV(CmdPushConstants(commandBuffer, info->layout, info->stageFlags,
+                            info->offset, info->size, info->pValues));
+ }

@@ -1,0 +1,134 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index 9081258..4aac8aa 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -136,7 +136,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+                           const VkCopyDescriptorSet *pDescriptorCopies)
+ {
+    VK_FROM_HANDLE(dxvm_device, wdev, device);
+-   dxvm_diag_log_desc_writes((VkWriteDescriptorSet *)pDescriptorWrites, descriptorWriteCount, "update");
++   unsigned bc_storage = dxvm_diag_scan_bc_desc(pDescriptorWrites, descriptorWriteCount, "update");
+    bool need_null = false;
+    for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
+       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+@@ -156,7 +156,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+    }
+ 
+    VkWriteDescriptorSet *writes = (VkWriteDescriptorSet *) pDescriptorWrites;
+-   if (need_null) {
++   if (need_null || bc_storage) {
+       dxvm_ensure_null_descriptors(wdev);
+       struct temporary_objects temp;
+       list_inithead(&temp.objects);
+@@ -192,6 +192,8 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+             w->pImageInfo = infos;
+          }
+       }
++      if (bc_storage)
++         dxvm_diag_rewrite_bc_storage(writes, descriptorWriteCount);
+       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                   writes, descriptorCopyCount,
+                                   pDescriptorCopies));
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 6f8a59e..8c9496e 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -599,7 +599,7 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
+       return;
+    }
+ 
+-   dxvm_diag_log_desc_writes((VkWriteDescriptorSet *)pDescriptorWrites, descriptorWriteCount, "push");
++   dxvm_diag_scan_bc_desc(pDescriptorWrites, descriptorWriteCount, "push");
+    WCHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                 pDescriptorWrites, 0, NULL));
+ 
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index 1b2ca72..8b7ade2 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -44,36 +44,58 @@ static VkFormat dxvm_diag_bc_view_format(VkImageView view)
+    return VK_FORMAT_UNDEFINED;
+ }
+ 
+-void dxvm_diag_log_desc_writes(VkWriteDescriptorSet *writes,
++unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
+                               uint32_t descriptorWriteCount, const char *via)
+ {
+    if (!CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+-      return;
++      return 0;
+    static unsigned desc_count = 0;
++   unsigned storage_count = 0;
+    for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+-      VkWriteDescriptorSet *w = &writes[i];
++      const VkWriteDescriptorSet *w = &writes[i];
+       if (!w->pImageInfo)
+          continue;
+       for (uint32_t j = 0; j < w->descriptorCount; j++) {
+          VkFormat fmt = dxvm_diag_bc_view_format(w->pImageInfo[j].imageView);
+          if (fmt != VK_FORMAT_UNDEFINED) {
+-            /* Experiment: DXVK binds BCn SRVs as storage images with
+-             * SHADER_READ_ONLY layout; Mali ASTC storage reads return
+-             * flat colors in that layout. Force GENERAL (the canonical
+-             * storage-image layout) for BCn storage writes. */
+-            VkImageLayout orig_layout = w->pImageInfo[j].imageLayout;
+             if (w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+-               ((VkDescriptorImageInfo *)w->pImageInfo)[j].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
++               storage_count++;
+             if (desc_count++ < 100) {
+-               WLOGM("[BCN-DESC] via=%s set=%p binding=%u+%u type=%d view=%p fmt=%d layout=%d->%d sampler=%p",
++               WLOGM("[BCN-DESC] via=%s set=%p binding=%u+%u type=%d view=%p fmt=%d layout=%d sampler=%p",
+                      via, (void*)w->dstSet, w->dstBinding, w->dstArrayElement + j,
+                      (int)w->descriptorType, (void*)w->pImageInfo[j].imageView,
+-                     (int)fmt, (int)orig_layout, (int)w->pImageInfo[j].imageLayout,
++                     (int)fmt, (int)w->pImageInfo[j].imageLayout,
+                      (void*)w->pImageInfo[j].sampler);
+             }
+          }
+       }
+    }
++   return storage_count;
++}
++
++/* Experiment (operates on caller-owned copies): force GENERAL layout for
++ * BCn storage-image writes. DXVK binds BCn SRVs as storage images with
++ * SHADER_READ_ONLY layout; Mali ASTC storage reads return flat colors in
++ * that layout. */
++unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
++                              uint32_t descriptorWriteCount)
++{
++   unsigned rewritten = 0;
++   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
++      VkWriteDescriptorSet *w = &writes[i];
++      if (!w->pImageInfo || w->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
++         continue;
++      VkDescriptorImageInfo *infos = (VkDescriptorImageInfo *)w->pImageInfo;
++      for (uint32_t j = 0; j < w->descriptorCount; j++) {
++         if (dxvm_diag_bc_view_format(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
++            infos[j].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
++            rewritten++;
++         }
++      }
++   }
++   if (rewritten)
++      WLOGM("[BCN-DESC] rewrote %u BCn storage writes to GENERAL layout", rewritten);
++   return rewritten;
+ }
+ 
+ DXVM_CreateImage(VkDevice _device,
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index 6d005fd..4ac9b8a 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -322,8 +322,10 @@ static inline VkFormat dxvm_astc_srgb_counterpart(VkFormat format) {
+ /* Diag (DXVM_BCN_ASTC_DIAG): registry of image views created on BCn->ASTC
+  * images, plus a descriptor-write logger used by the update/push paths. */
+ void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt);
+-void dxvm_diag_log_desc_writes(VkWriteDescriptorSet *writes,
++unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
+                               uint32_t descriptorWriteCount, const char *via);
++unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
++                              uint32_t descriptorWriteCount);
+ 
+ static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height) {
+     /* ASTC 4x4 blocks: each block is 4x4 texels */

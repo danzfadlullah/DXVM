@@ -1,0 +1,42 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index beb871a..a55e5ef 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -140,18 +140,34 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+    /* Track uniform-buffer descriptor writes per set so the bind shim
+     * can re-issue them immediately before forwarding a bind (see
+     * dxvm_flush_tracked_ubos). Unconditional: the flush is permanent
+-    * behavior, not a diagnostic. No memory access happens here. */
++    * behavior, not a diagnostic. No memory access happens here.
++    * Match both numberings: this build's headers (and DXVK/Mali)
++    * use the renumbered type value 6 == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
++    * symbolically, while standard-numbering apps send 5, which
++    * dxvm_desc_type_from_app maps to the symbolic value. (Diag38
++    * only checked the mapped form, and DXVK's raw 6 maps to SAMPLER,
++    * so nothing was ever tracked on device.) */
+    for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+       if (w->pBufferInfo && w->descriptorCount > 0 &&
+-          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
++          ((int)w->descriptorType == (int)VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
++           dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)) {
+          for (uint32_t j = 0; j < w->descriptorCount; j++)
+-            if (w->pBufferInfo[j].buffer != VK_NULL_HANDLE)
++            if (w->pBufferInfo[j].buffer != VK_NULL_HANDLE) {
+                dxvm_track_ubo_desc(w->dstSet, w->dstBinding + j,
+                                    (int)w->descriptorType,
+                                    w->pBufferInfo[j].buffer,
+                                    w->pBufferInfo[j].offset,
+                                    w->pBufferInfo[j].range);
++               static unsigned track_log_count = 0;
++               if (track_log_count++ < 20) {
++                  WLOGM("[BCN-TRACK] set=%p binding=%u type=%d buf=%p off=%llu range=%llu",
++                        (void*)w->dstSet, w->dstBinding + j, (int)w->descriptorType,
++                        (void*)w->pBufferInfo[j].buffer,
++                        (unsigned long long)w->pBufferInfo[j].offset,
++                        (unsigned long long)w->pBufferInfo[j].range);
++               }
++            }
+       }
+    }
+    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {

@@ -1,0 +1,192 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index d49de6f..b959cdc 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -140,10 +140,10 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+    bool need_null = false;
+    for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
+       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+-      if (w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+-          w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+-          w->descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
+-          w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
++      if (dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
++          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
++          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
++          dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC) {
+          for (uint32_t j = 0; j < w->descriptorCount; j++)
+             if (w->pBufferInfo && w->pBufferInfo[j].buffer == VK_NULL_HANDLE)
+                need_null = true;
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 1f48a7a..76491ba 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -1169,15 +1169,15 @@ static VkResult add_new_temp_pool_to_buffer(struct dxvm_buffer *wbuf) {
+    VkDescriptorPool new_pool_handle;
+    VkDescriptorPoolSize pool_sizes[3] = {
+       {
+-         .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
++         .type = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+          .descriptorCount = 32 // Sufficient for 32 sets, each needing one
+       },
+       {
+-         .type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
++         .type = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
+          .descriptorCount = 32 // Sufficient for 32 sets, each needing one
+       },
+       {
+-         .type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
++         .type = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
+          .descriptorCount = 32 // Sufficient for 32 sets, each needing one
+       },
+    };
+@@ -1357,19 +1357,19 @@ static VkResult InterceptorState_Init(InterceptorState* state, VkDevice device,
+    VkDescriptorSetLayoutBinding setLayoutBinding[3] = {
+       {
+          .binding = 0,
+-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
++         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+          .descriptorCount = 1,
+          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+       },
+       {
+          .binding = 1,
+-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
++         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+          .descriptorCount = 1,
+          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+       },
+       {
+          .binding = 2,
+-         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
++         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
+          .descriptorCount = 1,
+          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+       }
+@@ -1430,7 +1430,7 @@ static VkResult InterceptorState_Init(InterceptorState* state, VkDevice device,
+    }
+ 
+    if (use_image_view) {
+-      setLayoutBinding[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++      setLayoutBinding[1].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    }
+ 
+    VkDescriptorSetLayoutCreateInfo setLayoutCreateInfo = {
+@@ -1867,7 +1867,7 @@ static void CmdComputeShaderForDecompression(
+          .dstSet = descriptorSet,
+          .dstBinding = 0,
+          .descriptorCount = 1,
+-         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
++         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+          .pBufferInfo = &srcBufferInfo,
+       },
+       {
+@@ -1881,7 +1881,7 @@ static void CmdComputeShaderForDecompression(
+          .dstSet = descriptorSet,
+          .dstBinding = 2,
+          .descriptorCount = 1,
+-         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
++         .descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
+          .pBufferInfo = &uniformConstantBufferInfo,
+       }
+    };
+@@ -1917,13 +1917,13 @@ static void CmdComputeShaderForDecompression(
+       dstImageInfo.imageView = dstImageView;
+       dstImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+       writeSet[1].pImageInfo = &dstImageInfo;
+-      writeSet[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++      writeSet[1].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    } else {
+       dstBufferInfo.buffer = stagingBuffer;
+       dstBufferInfo.offset = 0;
+       dstBufferInfo.range = VK_WHOLE_SIZE;
+       writeSet[1].pBufferInfo = &dstBufferInfo;
+-      writeSet[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++      writeSet[1].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    }
+ 
+    int writeSetCount = is_bc6 || is_bc7 ? 3 : 2;
+@@ -3346,6 +3346,15 @@ DXVM_CmdPipelineBarrier2(
+         info.pImageMemoryBarriers = barriers;
+         for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
+             struct dxvm_image* wimg = get_dxvm_image(base->device, barriers[i].image);
++            /* Experiment: keep BCn images in GENERAL downstream so ASTC
++             * storage-image reads (DXVK binds BCn SRVs as storage) use
++             * the canonical storage layout. */
++            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
++                if (barriers[i].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
++                    barriers[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
++                if (barriers[i].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
++                    barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
++            }
+             if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
+                 static unsigned bar_count = 0;
+                 if (bar_count++ < 300) {
+@@ -3358,15 +3367,6 @@ DXVM_CmdPipelineBarrier2(
+                           (unsigned long long)barriers[i].srcAccessMask, (unsigned long long)barriers[i].dstAccessMask);
+                 }
+             }
+-            /* Experiment: keep BCn images in GENERAL downstream so ASTC
+-             * storage-image reads (DXVK binds BCn SRVs as storage) use
+-             * the canonical storage layout. */
+-            if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc) {
+-                if (barriers[i].oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+-                    barriers[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+-                if (barriers[i].newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+-                    barriers[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+-            }
+             // VUID-VkImageMemoryBarrier2-subresourceRange-09601
+             if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
+                 barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index 8b7ade2..c805f4d 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -58,7 +58,7 @@ unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
+       for (uint32_t j = 0; j < w->descriptorCount; j++) {
+          VkFormat fmt = dxvm_diag_bc_view_format(w->pImageInfo[j].imageView);
+          if (fmt != VK_FORMAT_UNDEFINED) {
+-            if (w->descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
++            if (dxvm_desc_type_from_app((int)w->descriptorType) == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+                storage_count++;
+             if (desc_count++ < 100) {
+                WLOGM("[BCN-DESC] via=%s set=%p binding=%u+%u type=%d view=%p fmt=%d layout=%d sampler=%p",
+@@ -83,7 +83,7 @@ unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
+    unsigned rewritten = 0;
+    for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+       VkWriteDescriptorSet *w = &writes[i];
+-      if (!w->pImageInfo || w->descriptorType != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
++      if (!w->pImageInfo || dxvm_desc_type_from_app((int)w->descriptorType) != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+          continue;
+       VkDescriptorImageInfo *infos = (VkDescriptorImageInfo *)w->pImageInfo;
+       for (uint32_t j = 0; j < w->descriptorCount; j++) {
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index 4ac9b8a..e75b960 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -326,6 +326,25 @@ unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
+                               uint32_t descriptorWriteCount, const char *via);
+ unsigned dxvm_diag_rewrite_bc_storage(VkWriteDescriptorSet *writes,
+                               uint32_t descriptorWriteCount);
++/* Mesa 27 headers renumber VkDescriptorType (SAMPLER inserted at 0, shifting
++ * the standard types by +1). Applications and the downstream driver use the
++ * standard numbering (COMBINED=0, SAMPLED=1, STORAGE=2, ..., SAMPLER=6), so
++ * app-provided descriptorType values must be converted into this build's
++ * symbolic domain for comparisons, and wrapper-constructed values must be
++ * converted back to standard numbering before being sent downstream. */
++static inline int dxvm_desc_type_from_app(int app_type)
++{
++   if (app_type >= 0 && app_type <= 9)
++      return app_type == 6 ? 0 : app_type + 1;
++   return app_type;
++}
++
++static inline int dxvm_desc_type_to_app(int mesa_type)
++{
++   if (mesa_type >= 0 && mesa_type <= 10)
++      return mesa_type == 0 ? 6 : mesa_type - 1;
++   return mesa_type;
++}
+ 
+ static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height) {
+     /* ASTC 4x4 blocks: each block is 4x4 texels */
