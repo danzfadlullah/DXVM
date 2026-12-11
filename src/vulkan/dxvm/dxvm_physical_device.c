@@ -549,6 +549,11 @@ dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
 static void
 dxvm_spoof_core_properties(VkPhysicalDeviceProperties *props)
 {
+   if (CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG")) {
+      static unsigned lim_logged;
+      if (lim_logged++ < 4)
+         WLOGM("[DX9PIPE] limits maxVertexInputAttributes=%u maxVertexInputBindings=%u", props->limits.maxVertexInputAttributes, props->limits.maxVertexInputBindings);
+   }
    char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
    const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
    snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,

@@ -3585,8 +3585,11 @@ dxvm_patch_pipeline_dxvk3(struct dxvm_device *wdev,
    VkBaseInStructure *tail = NULL;
    for (const VkBaseInStructure *item = ci->pNext; item; item = item->pNext) {
       size_t item_size = vk_structure_type_size(item->sType);
-      if (item_size == 0)
+      if (item_size == 0) {
+         if (CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG"))
+            WLOGM("[DX9PIPE] DROP sType=%d (vk_structure_type_size=0)", (int)item->sType);
          continue;
+      }
       VkBaseInStructure *copy =
          TEMP_ALLOC(wdev, temp, VkBaseInStructure, item_size);
       if (!copy)
@@ -3714,6 +3717,14 @@ DXVM_CreateGraphicsPipelines(
    VkGraphicsPipelineCreateInfo* create_infos = TEMP_ARRAY(wdev, &temp, VkGraphicsPipelineCreateInfo, createInfoCount, pCreateInfos);
 
    for (uint32_t i = 0; i < createInfoCount; i++) {
+      if (CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG")) {
+         char pre[512];
+         int ppos = snprintf(pre, sizeof(pre), "prepipe%u chain:", i);
+         int pn = 0;
+         for (const VkBaseInStructure *item = create_infos[i].pNext; item && pn < 24; item = item->pNext, pn++)
+            ppos += snprintf(pre + ppos, sizeof(pre) - ppos, " %d(sz%zu)", (int)item->sType, vk_structure_type_size(item->sType));
+         WLOGM("[DX9PIPE] %s", pre);
+      }
       dxvm_patch_pipeline_dxvk3(wdev, &temp, &create_infos[i]);
       if (CHECK_FLAG("DXVM_STRIP_M5_PIPELINE_STRUCTS"))
          dxvm_strip_pipeline_flags2(wdev, &temp, (VkBaseInStructure **) &create_infos[i].pNext);
