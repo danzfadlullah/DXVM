@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-Android%20arm64-555)](docs/device-probe.txt)
 [![DXVK](https://img.shields.io/badge/DXVK-3.1.1-478AD6)](https://github.com/doitsujin/dxvk)
 
-**English** · [Bahasa Indonesia](README.id.md) · [中文](README.zh.md) · [العربية](README.ar.md) · [Русский](README.ru.md)
+**English** · [Bahasa Indonesia](README.id.md) · [中文](README.zh.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
 
 [What it is](#what-it-is) · [Status](#status) · [Install](#quick-start) · [Supported](#supported) · [Covers](#what-it-covers) · [Limitations](#known-limitations)
 
@@ -21,9 +21,10 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 
 ## Status
 
-**v0.5.10** is the current release (DXVK 2.x/3.x support line).
+**v0.5.14** is the current release (DXVK 2.x/3.x support line).
 
 - **DXVK 3.1.1 runs on Mali.** D3D11 and D3D9 titles start, render, and present. Validated with [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 and DX9) and Need for Speed Most Wanted Black Edition (D3D9).
+- **BCn textures now sample correctly on Mali (v0.5.14).** End-to-end BC-to-ASTC sampling validated with BCnBench DX11 (BC1/2/3/4/6H/7). Fix: the wrapper re-issues tracked uniform-buffer descriptors right before graphics binds, compensating for the Mali driver's bind-time descriptor snapshot.
 - **BCn capability is reported through `vkGetPhysicalDeviceFormatProperties2`**, which is where DXVK 2.x/3.x queries block-compressed support.
 - **sRGB BCn views are preserved.** D3D9 enables sRGB with a sampler state on a UNORM resource. The ASTC rewrite now keeps the UNORM and sRGB view formats and translates the requested view, restoring the sRGB decode.
 - **Maintenance5 layout queries are emulated.** The Mali blob lacks `vkGetDeviceImageSubresourceLayoutKHR`, which DXVK 3.x calls unchecked for DIRECT-map textures; the wrapper now answers it from a temporary image. This fixed a crash in Naruto Storm 3 (DX11). The release package is also stripped and built with `-Os` (~4.9 MB).
@@ -34,13 +35,13 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 - **BCn upload reads go through the app's own mapping**, and staging buffers are destroyed only after the queue drains. That removed intermittent texture corruption and flicker under DXVK 3.1.1.
 - The validated DXVK 1.10.3 path still works.
 
-Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.10`.
+Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.14`.
 
 *DXVM is currently validated only on the device above. Results on other Mali GPUs or driver versions may differ and should be treated as experimental; please report what you observe.*
 
 ## Quick start
 
-1. Download `dxvm-v0.5.10.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Download `dxvm-v0.5.14.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the container imagefs root.
 3. Select **DXVM** as the Vulkan wrapper for the container or game.
 
@@ -75,10 +76,11 @@ DXVK 3.1.1 is validated with [BCnBench](https://github.com/danzfadlullah/BCnBenc
 | BC1 to BC7 | BCn to ASTC transcode at 4x4 via the basisu path; the legacy compute-shader path is opt-in with `DXVM_BCN_LEGACY=1` |
 | BCn capability query | `vkGetPhysicalDeviceFormatProperties2` translated from BCn to ASTC, so DXVK 2.x/3.x sees support |
 | sRGB BCn views | ASTC sRGB view over a UNORM image kept as a compatible view format |
+| Cbuffer descriptors (DXVK 3.x) | Tracked per set and re-issued right before graphics `CmdBindDescriptorSets2` (the Mali driver snapshots descriptor sets at bind time) |
 | `dualSrcBlend` | Rewritten to single-source factors with deep-copied state |
 | `fillModeNonSolid` | Line and point modes map to fill |
 | `multiViewport` | Clamped at command time |
-| `shaderClipDistance` / `shaderCullDistance` | Advertised to DXVK 1.10.3 (required) and lowered with patched SPIRV-Tools |
+| `shaderClipDistance` / `shaderCullDistance` | Advertised to DXVK 1.10.3 (required) and lowered with SPIRV-Tools (Mali passes ported to upstream v2026.5) |
 | `VK_EXT_robustness2` | Core robustness plus dummy-resource substitution |
 | `VK_KHR_load_store_op_none` | `NONE` translated to `DONT_CARE` |
 | `VK_KHR_maintenance5/6` | Forwarded to core equivalents |
@@ -99,6 +101,7 @@ Mesa software WSI is on by default; no `DXVM_WSI_AHB` entry is required. Set `DX
 |---|---|
 | `DXVM_WSI_AHB` | `1` forces native AHB WSI (opt-in); `0` (default) uses Mesa software WSI |
 | `DXVM_BCN_LEGACY` | `1` uses the legacy compute-shader BCn path instead of the ASTC transcode |
+| `DXVM_NO_BINDFLUSH` | `1` disables the pre-bind uniform-buffer descriptor flush (troubleshooting kill-switch) |
 | `DXVM_BCN_ASTC_DIAG` | `1` prints `[BCN-ASTC]` transcode markers |
 | `DXVM_BCN_ARTIFACTS` | `1` dumps transcode artifacts |
 | `ADRENOTOOLS_DRIVER_PATH` | Directory or file of the real Vulkan driver |
@@ -134,7 +137,7 @@ git clone https://github.com/danzfadlullah/DXVM
 cd mesa
 git checkout 681b4df9a55dd94315f87011ea9a6ec27d3a96bb
 git am ../DXVM/patches/mesa-681b4df9/*.patch
-# place the patched SPIRV-Tools static libs in src/vulkan/dxvm/lib/
+# place the SPIRV-Tools static libs (upstream v2026.5 + Mali passes) in src/vulkan/dxvm/lib/
 # (see docs/build.md for prerequisites)
 
 meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch64.txt \
@@ -145,7 +148,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.10.tzst
+  --out dxvm-v0.5.14.tzst
 ```
 
 Host smoke builds and the entrypoint, dispatch, and contract tests live in `tests/dxvm/` and `scripts/verify_dxvm.sh`.
@@ -155,6 +158,8 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 ## Known limitations
 
 - BC4 and BC5 (ATI1/ATI2) verification on D3D9 still reports a mismatch. The BCn to ASTC transcode itself is verified correct; the difference is in the D3D9 sampling and readback path.
+- BCn texture-array and 3D views (BCnBench `BC3_array2`, `BC1_3d2`) still render black on the transcode path; 2D BCn sampling is correct. Pre-existing gap, unrelated to the v0.5.14 fix.
+- BC5 on the ASTC transcode path has a small edge artifact (a few edge pixels off by up to ~9/255), marginally above the BCnBench tolerance; sampled averages are otherwise exact.
 - Native AHB present (`DXVM_WSI_AHB=1`) can freeze Need for Speed Most Wanted under DXVK 3.1.1. Leave the default software WSI for that title.
 - D3D12 needs vkd3d-proton, not DXVK.
 
@@ -164,7 +169,7 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 - `mesa`: full Mesa tree with the DXVM patches applied; this builds the wrapper.
 - `0.2.x`: previous v0.2.30 line.
 - `v0.1-line`: historical v0.1 line.
-- Release tag `dxvm-v0.5.10` is the current release.
+- Release tag `dxvm-v0.5.14` is the current release.
 
 ## Credits and license
 
