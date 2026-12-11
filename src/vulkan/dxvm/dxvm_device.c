@@ -3662,6 +3662,45 @@ dxvm_patch_pipeline_dxvk3(struct dxvm_device *wdev,
    }
 }
 
+static void
+dxvm_diag_log_graphics_pipeline(const VkGraphicsPipelineCreateInfo *ci, uint32_t idx)
+{
+   static unsigned dump_count;
+   if (dump_count++ >= 80)
+      return;
+   char chain[512];
+   int pos = snprintf(chain, sizeof(chain), "pipe%u flags=0x%x stages=%u chain:", idx, ci->flags, ci->stageCount);
+   int n = 0;
+   for (const VkBaseInStructure *item = ci->pNext; item && n < 24; item = item->pNext, n++)
+      pos += snprintf(chain + pos, sizeof(chain) - pos, " %d", (int)item->sType);
+   WLOGM("[DX9PIPE] %s", chain);
+   for (uint32_t j = 0; j < ci->stageCount; j++)
+      WLOGM("[DX9PIPE]  stage%u stageFlags=0x%x mod=%p", j, ci->pStages[j].stage, (void *)ci->pStages[j].module);
+   if (ci->pInputAssemblyState)
+      WLOGM("[DX9PIPE]  topo=%d primRestart=%d", (int)ci->pInputAssemblyState->topology, (int)ci->pInputAssemblyState->primitiveRestartEnable);
+   if (ci->pRasterizationState)
+      WLOGM("[DX9PIPE]  raster poly=%d depthClamp=%d discard=%d cull=0x%x", (int)ci->pRasterizationState->polygonMode, (int)ci->pRasterizationState->depthClampEnable, (int)ci->pRasterizationState->rasterizerDiscardEnable, ci->pRasterizationState->cullMode);
+   if (ci->pMultisampleState)
+      WLOGM("[DX9PIPE]  samples=%d", (int)ci->pMultisampleState->rasterizationSamples);
+   if (ci->pVertexInputState)
+      WLOGM("[DX9PIPE]  vtxBind=%u vtxAttr=%u", ci->pVertexInputState->vertexBindingDescriptionCount, ci->pVertexInputState->vertexAttributeDescriptionCount);
+   for (const VkBaseInStructure *item = ci->pNext; item; item = item->pNext) {
+      if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) {
+         const VkPipelineCreateFlags2CreateInfo *f2 = (const VkPipelineCreateFlags2CreateInfo *)item;
+         WLOGM("[DX9PIPE]  flags2=0x%llx", (unsigned long long)f2->flags);
+      } else if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) {
+         const VkPipelineRenderingCreateInfo *ri = (const VkPipelineRenderingCreateInfo *)item;
+         WLOGM("[DX9PIPE]  rendering colors=%u fmt0=%d depth=%d stencil=%d", ri->colorAttachmentCount, ri->colorAttachmentCount ? (int)ri->pColorAttachmentFormats[0] : -1, (int)ri->depthAttachmentFormat, (int)ri->stencilAttachmentFormat);
+      } else if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT) {
+         const VkPipelineRasterizationDepthClipStateCreateInfoEXT *dc = (const VkPipelineRasterizationDepthClipStateCreateInfoEXT *)item;
+         WLOGM("[DX9PIPE]  depthClipEnable=%d", (int)dc->depthClipEnable);
+      } else if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT) {
+         const VkPipelineVertexInputDivisorStateCreateInfoEXT *dv = (const VkPipelineVertexInputDivisorStateCreateInfoEXT *)item;
+         WLOGM("[DX9PIPE]  vertexDivisors=%u firstDiv=%u", dv->vertexBindingDivisorCount, dv->vertexBindingDivisorCount ? dv->pVertexBindingDivisors[0].divisor : 0);
+      }
+   }
+}
+
 DXVM_CreateGraphicsPipelines(
     VkDevice device,
     VkPipelineCache pipelineCache,
@@ -3748,8 +3787,11 @@ DXVM_CreateGraphicsPipelines(
    }
 
    if (result == VK_SUCCESS) {
-      for (uint32_t i = 0; i < createInfoCount; i++)
-      result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+      for (uint32_t i = 0; i < createInfoCount; i++) {
+         if (CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG"))
+            dxvm_diag_log_graphics_pipeline(&create_infos[i], i);
+         result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+      }
    }
 
    for (uint32_t i = 0; i < chained_module_count; i++)
