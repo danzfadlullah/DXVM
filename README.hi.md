@@ -1,0 +1,176 @@
+# DXVM
+
+**Mali के लिए DirectX से Vulkan तक।** एक Vulkan-on-Vulkan ICD जो Mali GPU पर DXVK को चलने देता है, Winlator और Bannerlator के लिए बनाया गया।
+
+[![Release](https://img.shields.io/github/v/release/danzfadlullah/DXVM?label=release)](https://github.com/danzfadlullah/DXVM/releases)
+[![License](https://img.shields.io/github/license/danzfadlullah/DXVM?label=license)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Android%20arm64-555)](docs/device-probe.txt)
+[![DXVK](https://img.shields.io/badge/DXVK-3.1.1-478AD6)](https://github.com/doitsujin/dxvk)
+
+**English** · [Bahasa Indonesia](README.id.md) · [中文](README.zh.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
+
+[यह क्या है](#यह-क्या-है) · [स्थिति](#स्थिति) · [इंस्टॉल](#त्वरित-शुरुआत) · [समर्थित](#समर्थित) · [कवरेज](#यह-क्या-कवर-करता-है) · [सीमाएँ](#ज्ञात-सीमाएँ)
+
+## यह क्या है
+
+DXVM, DXVK और असली Mali ड्राइवर के बीच बैठता है। यह Mali द्वारा उजागर न की गई Vulkan सुविधाएँ — जैसे block-compressed टेक्सचर, clip और cull दूरी, dual-source blend, और multi-viewport — कवर करता है, फिर बाकी ड्राइवर को फ़ॉरवर्ड करता है। यह Mesa के X11 WSI के माध्यम से प्रस्तुत करता है (डिफ़ॉल्ट रूप से software; native AHardwareBuffer WSI `DXVM_WSI_AHB=1` के साथ opt-in है)।
+
+DXVM Vulkan layer नहीं है। Loader इसे ICD के रूप में देखता है, और DXVM काम असली ड्राइवर को फ़ॉरवर्ड करता है।
+
+![How DXVM fits between a game and the Mali driver](docs/how-it-works.svg)
+
+## स्थिति
+
+**v0.5.14** वर्तमान रिलीज़ है (DXVK 2.x/3.x समर्थन लाइन)।
+
+- **DXVK 3.1.1 Mali पर चलता है।** D3D11 और D3D9 शीर्षक शुरू होते हैं, रेंडर होते हैं, और प्रस्तुत होते हैं। [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 और DX9) और Need for Speed Most Wanted Black Edition (D3D9) के साथ सत्यापित।
+- **BCn टेक्सचर अब Mali पर सही ढंग से सैंपल होते हैं (v0.5.14)।** BC से ASTC तक एंड-टू-एंड सैंपलिंग BCnBench DX11 (BC1/2/3/4/6H/7) के साथ सत्यापित। फ़िक्स: wrapper, graphics bind से ठीक पहले ट्रैक किए गए uniform-buffer डिस्क्रिप्टर दोबारा जारी करता है, जिससे Mali ड्राइवर के bind-समय डिस्क्रिप्टर स्नैपशॉट की भरपाई होती है।
+- **BCn क्षमता `vkGetPhysicalDeviceFormatProperties2` के माध्यम से रिपोर्ट की जाती है**, जहाँ DXVK 2.x/3.x block-compressed समर्थन पूछता है।
+- **sRGB BCn व्यू संरक्षित रहते हैं।** D3D9, UNORM रिसोर्स पर sampler state के साथ sRGB सक्षम करता है। ASTC री-राइट अब UNORM और sRGB व्यू फ़ॉर्मेट रखता है और माँगा गया व्यू अनुवाद करता है, जिससे sRGB डीकोड पुनः सही हो जाता है।
+- **Maintenance5 layout क्वेरीज़ एमुलेट की जाती हैं।** Mali blob में `vkGetDeviceImageSubresourceLayoutKHR` नहीं है, जिसे DXVK 3.x DIRECT-map टेक्सचर के लिए बिना जाँच के बुलाता है; wrapper अब इसका उत्तर एक अस्थायी इमेज से देता है। इससे Naruto Storm 3 (DX11) में एक क्रैश ठीक हुआ। रिलीज़ पैकेज भी stripped है और `-Os` (~4.9 MB) के साथ बनाया गया है।
+- **Direct3D 12 vkd3d-proton के माध्यम से काम करता है।** Mali पर FL 12.1 पर डिवाइस निर्माण सफल होता है: wrapper वह सतह प्रस्तुत करता है जिसकी vkd3d-proton को सख़्त आवश्यकता है (vertex attribute divisor, push descriptors, 1M update-after-bind सीमाओं के साथ descriptor indexing) और push descriptors एमुलेट करता है। BCnBench DX12 सूट के साथ सत्यापित; mesh shaders और ray tracing इस GPU पर समर्थित नहीं हैं।
+- **स्वयं सत्यापित करना चाहते हैं?** [BCnBench](https://github.com/danzfadlullah/BCnBench) लें, वही BCn टेक्सचर बेंचमार्क जो ऊपर DX9/DX11 जाँचों में इस्तेमाल हुआ है।
+- **`VK_KHR_present_wait` डिफ़ॉल्ट रूप से बंद है** क्योंकि Mali blob `vkWaitForPresentKHR` में फ़ॉल्ट करता है। पुनः सक्षम करने के लिए `NO_PRESENT_WAIT=0` सेट करें।
+- **`vkCmdPipelineBarrier2` stencil-aspect फ़िक्सअप**, साथ ही DXVK 2.x/3.x के लिए ज़रूरी व्यापक maintenance5/6 फ़ॉरवर्डिंग।
+- **BCn अपलोड रीड ऐप के अपने मैपिंग के माध्यम से जाते हैं**, और staging buffers केवल तभी नष्ट होते हैं जब queue खाली हो जाए। इससे DXVK 3.1.1 के तहत रुक-रुक कर टेक्सचर भ्रष्टाचार और झिलमिलाहट दूर हुई।
+- सत्यापित DXVK 1.10.3 पथ अभी भी काम करता है।
+
+सत्यापित डिवाइस: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), ड्राइवर `v1.r44p1-01eac0...`, WineVulkan के माध्यम से Vulkan 1.3.247। DXVK और HUD डिवाइस को `DXVM(Mali-G615 MC2) 0.5.14` के रूप में देखते हैं।
+
+*DXVM वर्तमान में केवल ऊपर दिए डिवाइस पर सत्यापित है। अन्य Mali GPU या ड्राइवर संस्करणों पर परिणाम भिन्न हो सकते हैं और इन्हें प्रयोगात्मक माना जाना चाहिए; कृपया जो आप देखते हैं उसकी रिपोर्ट करें।*
+
+## त्वरित शुरुआत
+
+1. [Releases](https://github.com/danzfadlullah/DXVM/releases) से `dxvm-v0.5.14.tzst` डाउनलोड करें।
+2. ऐप-इन Wrapper Manager में इंपोर्ट करें, या `usr/` को container imagefs रूट में एक्सट्रैक्ट करें।
+3. container या गेम के लिए Vulkan wrapper के रूप में **DXVM** चुनें।
+
+<details>
+<summary>पैकेज सामग्री</summary>
+
+```text
+usr/lib/libvulkan_wrapper.so
+usr/lib/libdxvm_wsi_layer.so        # inert; no layer env vars needed
+usr/lib/libadrenotools.so
+usr/lib/lib{file_redirect_hook,hook_impl,main_hook,gsl_alloc_hook}.so
+usr/lib/libc++_shared.so
+usr/share/vulkan/icd.d/wrapper_icd.aarch64.json
+usr/share/vulkan/explicit_layer.d/VkLayer_DXVM_WSI.json
+```
+
+</details>
+
+## समर्थित
+
+| DXVK | D3D9 | D3D11 | D3D12 |
+|---|---|---|---|
+| 3.1.1 | सत्यापित | सत्यापित | सत्यापित (vkd3d) |
+| 1.10.3 | सत्यापित | सत्यापित | समर्थित नहीं |
+
+DXVK 3.1.1 [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 और NFS Most Wanted के साथ सत्यापित है। DXVK 1.10.3 अपने सत्यापित पथ पर बना रहता है।
+
+## यह क्या कवर करता है
+
+| क्षेत्र | रणनीति |
+|---|---|
+| BC1 से BC7 | basisu पथ के माध्यम से 4x4 पर BCn से ASTC ट्रांसकोड; legacy compute-shader पथ `DXVM_BCN_LEGACY=1` के साथ opt-in है |
+| BCn क्षमता क्वेरी | `vkGetPhysicalDeviceFormatProperties2` को BCn से ASTC में अनुवादित किया जाता है, ताकि DXVK 2.x/3.x को समर्थन दिखाई दे |
+| sRGB BCn व्यू | UNORM इमेज पर ASTC sRGB व्यू, संगत व्यू फ़ॉर्मेट के रूप में रखा गया |
+| Cbuffer डिस्क्रिप्टर (DXVK 3.x) | प्रति set ट्रैक किए जाते हैं और graphics `CmdBindDescriptorSets2` से ठीक पहले दोबारा जारी किए जाते हैं (Mali ड्राइवर bind समय पर डिस्क्रिप्टर set स्नैपशॉट करता है) |
+| `dualSrcBlend` | deep-copied स्टेट के साथ single-source फ़ैक्टरों में दोबारा लिखा गया |
+| `fillModeNonSolid` | Line और point मोड fill में मैप होते हैं |
+| `multiViewport` | कमांड समय पर क्लैंप किया गया |
+| `shaderClipDistance` / `shaderCullDistance` | DXVK 1.10.3 को विज्ञापित (आवश्यक) और SPIRV-Tools से लोअर किया गया (Mali passes upstream v2026.5 पर पोर्ट किए गए) |
+| `VK_EXT_robustness2` | कोर robustness और dummy-resource प्रतिस्थापन |
+| `VK_KHR_load_store_op_none` | `NONE` का `DONT_CARE` में अनुवाद |
+| `VK_KHR_maintenance5/6` | कोर समकक्षों को फ़ॉरवर्ड किया गया |
+| `VK_KHR_present_wait` | डिफ़ॉल्ट रूप से अक्षम; Mali blob `vkWaitForPresentKHR` में फ़ॉल्ट करता है |
+| प्रस्तुति | डिफ़ॉल्ट रूप से Mesa software WSI; native AHB WSI `DXVM_WSI_AHB=1` के साथ opt-in (DXVK 3.1.1 पर NFS MW फ़्रीज़ कर सकता है) |
+| Depth clip | केवल DXVK 3.x के लिए एमुलेटेड; मूल wrapper से मेल खाने के लिए DXVK 1.10.3 से छिपाया गया |
+
+DXVK 1.10.3 से clip/cull सुविधाएँ कभी न छिपाएँ: जब ये false होती हैं तो यह FL 11_0, 10_1, और 10_0 अस्वीकार कर देता है। Mali के लिए फ़िक्स हटाना नहीं, लोअर करना है।
+
+[gap matrix](docs/gap-matrix.md) और [device probe](docs/device-probe.txt) देखें।
+
+<details>
+<summary>पर्यावरण चर</summary>
+
+Mesa software WSI डिफ़ॉल्ट रूप से चालू है; किसी `DXVM_WSI_AHB` प्रविष्टि की आवश्यकता नहीं है। `DXVM_WSI_AHB=1` केवल native AHB present पथ के लिए सेट करें।
+
+| चर | अर्थ |
+|---|---|
+| `DXVM_WSI_AHB` | `1` native AHB WSI लागू करता है (opt-in); `0` (डिफ़ॉल्ट) Mesa software WSI उपयोग करता है |
+| `DXVM_BCN_LEGACY` | `1` ASTC ट्रांसकोड के बजाय legacy compute-shader BCn पथ उपयोग करता है |
+| `DXVM_NO_BINDFLUSH` | `1` bind-पूर्व uniform-buffer डिस्क्रिप्टर फ़्लश अक्षम करता है (ट्रबलशूटिंग किल-स्विच) |
+| `DXVM_BCN_ASTC_DIAG` | `1` `[BCN-ASTC]` ट्रांसकोड मार्कर छापता है |
+| `DXVM_BCN_ARTIFACTS` | `1` ट्रांसकोड आर्टिफ़ैक्ट डंप करता है |
+| `ADRENOTOOLS_DRIVER_PATH` | असली Vulkan ड्राइवर की निर्देशिका या फ़ाइल |
+| `ADRENOTOOLS_DRIVER_NAME` | उस निर्देशिका में ड्राइवर फ़ाइलनाम |
+| `ADRENOTOOLS_HOOKS_PATH` | adrenotools हुक लाइब्रेरीज़ की निर्देशिका |
+| `USE_VVL` | इंटरसेप्टेड Vulkan Validation Layers पथ सक्षम करें |
+| `DXVM_LOG_LEVEL` / `DXVM_CMD_LOG_LEVEL` | केवल डिबग लॉगिंग; अधिकतम FPS के लिए अनसेट छोड़ें |
+| `DXVK_LOG_LEVEL` / `DXVK_HUD` | केवल डिबग और HUD; अधिकतम FPS के लिए अनसेट छोड़ें |
+| `MESA_LOG` / `MESA_LOG_FILE` | वैकल्पिक Mesa WSI डायग्नोस्टिक्स |
+
+साफ़ रन के लिए, Environment Variables खाली छोड़ें। `DXVK_HUD`, `DXVK_LOG_LEVEL`, `DXVM_LOG_LEVEL`, और `DXVM_CMD_LOG_LEVEL` अनसेट करें।
+
+`VK_INSTANCE_LAYERS`, `VK_LOADER_LAYERS_ENABLE`, `VK_LOADER_LAYERS_ALLOW`, `VK_LOADER_LAYERS_DISABLE`, या `MESA_VK_WSI_DEBUG` सेट न करें। यह बिल्ड इन्हें आंतरिक रूप से संभालता है।
+
+Mali स्थिरता के लिए अनुशंसित `dxvk.conf`:
+
+```ini
+dxvk.numCompilerThreads = 1
+dxvk.numAsyncThreads = 1
+dxvk.enableStateCache = True
+```
+
+</details>
+
+<details>
+<summary>स्रोत से बिल्ड करें</summary>
+
+रिपॉजिटरी में DXVM ICD मॉड्यूल, Mesa पैच, पैकेजिंग स्क्रिप्ट्स, और सत्यापन परीक्षण हैं। इसे `patches/mesa-revision.txt` में दिए Mesa रिवीज़न पर लागू करें:
+
+```sh
+git clone https://gitlab.freedesktop.org/mesa/mesa
+git clone https://github.com/danzfadlullah/DXVM
+cd mesa
+git checkout 681b4df9a55dd94315f87011ea9a6ec27d3a96bb
+git am ../DXVM/patches/mesa-681b4df9/*.patch
+# SPIRV-Tools स्टैटिक लाइब्रेरीज़ (upstream v2026.5 + Mali passes) src/vulkan/dxvm/lib/ में रखें
+# (आवश्यकताओं के लिए docs/build.md देखें)
+
+meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch64.txt \
+  -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
+  -Dgles1=false -Dgles2=false -Dvulkan-layers= -Dtools= \
+  -Dplatforms=android,x11 -Dandroid-stub=true -Dllvm=false \
+  -Dplatform-sdk-version=35 -Ddxvm-patched-spirv-tools=true
+ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
+python3 ../DXVM/scripts/package_dxvm.py \
+  --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
+  --out dxvm-v0.5.14.tzst
+```
+
+होस्ट स्मोक बिल्ड और entrypoint, dispatch, और contract परीक्षण `tests/dxvm/` और `scripts/verify_dxvm.sh` में रहते हैं।
+
+</details>
+
+## ज्ञात सीमाएँ
+
+- D3D9 पर BC4 और BC5 (ATI1/ATI2) सत्यापन में अभी भी बेमेल रिपोर्ट होता है। BCn से ASTC ट्रांसकोड स्वयं सही सत्यापित है; अंतर D3D9 सैंपलिंग और रीडबैक पथ में है।
+- BCn टेक्सचर-array और 3D व्यू (BCnBench `BC3_array2`, `BC1_3d2`) ट्रांसकोड पथ पर अभी भी काले रेंडर होते हैं; 2D BCn सैंपलिंग सही है। यह पूर्व-मौजूद अंतर है, v0.5.14 फ़िक्स से असंबंधित।
+- ASTC ट्रांसकोड पथ पर BC5 में एक छोटा किनारा आर्टिफ़ैक्ट है (कुछ किनारा पिक्सेल ~9/255 तक भटके हुए), BCnBench टॉलरेंस से थोड़ा ऊपर; सैंपल किए गए औसत अन्यथा सटीक हैं।
+- Native AHB present (`DXVM_WSI_AHB=1`) DXVK 3.1.1 के तहत Need for Speed Most Wanted को फ़्रीज़ कर सकता है। उस शीर्षक के लिए डिफ़ॉल्ट software WSI छोड़ें।
+- D3D12 के लिए DXVK नहीं, vkd3d-proton आवश्यक है।
+
+## शाखाएँ और रिलीज़
+
+- `main`: v0.5.10, DXVK 2.x/3.x स्रोत लाइन।
+- `mesa`: DXVM पैच लागू सहित पूर्ण Mesa ट्री; यही wrapper बिल्ड करता है।
+- `0.2.x`: पिछली v0.2.30 लाइन।
+- `v0.1-line`: ऐतिहासिक v0.1 लाइन।
+- रिलीज़ टैग `dxvm-v0.5.14` वर्तमान रिलीज़ है।
+
+## क्रेडिट और लाइसेंस
+
+[Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools, और Vulkan Loader से पोर्ट किया गया। AI-जनित भाग Mesa के `AGENTS.md` द्वारा आवश्यक `Generated-by: LLM` कमिट ट्रेलर धारण करते हैं। DXVM अपने अपस्ट्रीम स्रोतों के लाइसेंसों का पालन करता है; व्यक्तिगत फ़ाइलों में SPDX हेडर और [LICENSE](LICENSE) देखें।

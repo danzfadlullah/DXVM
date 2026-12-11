@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-Android%20arm64-555)](docs/device-probe.txt)
 [![DXVK](https://img.shields.io/badge/DXVK-3.1.1-478AD6)](https://github.com/doitsujin/dxvk)
 
-[English](README.md) · **Bahasa Indonesia** · [中文](README.zh.md) · [العربية](README.ar.md) · [Русский](README.ru.md)
+[English](README.md) · **Bahasa Indonesia** · [中文](README.zh.md) · [العربية](README.ar.md) · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
 
 [Apa ini](#apa-ini) · [Status](#status) · [Pasang](#pasang-cepat) · [Dukungan](#dukungan) · [Cakupan](#yang-ditangani) · [Batasan](#batasan-yang-diketahui)
 
@@ -21,9 +21,10 @@ DXVM bukan Vulkan layer. Loader melihatnya sebagai ICD, dan DXVM meneruskan kerj
 
 ## Status
 
-`v0.5.10` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
+`v0.5.14` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
 
 - **DXVK 3.1.1 jalan di Mali.** Game D3D11 dan D3D9 terbuka, render, dan present. Tervalidasi dengan [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 dan DX9) dan Need for Speed Most Wanted Black Edition (D3D9).
+- **Tekstur BCn kini tersampling dengan benar di Mali (v0.5.14).** Sampling BC-ke-ASTC tervalidasi end-to-end dengan BCnBench DX11 (BC1/2/3/4/6H/7). Perbaikan: wrapper menerbitkan ulang descriptor uniform-buffer yang terlacak tepat sebelum bind graphics, mengompensasi snapshot descriptor driver Mali saat bind.
 - **Dukungan BCn dilaporkan lewat `vkGetPhysicalDeviceFormatProperties2`**, tempat DXVK 2.x/3.x menanyakan dukungan block-compressed.
 - **View sRGB BCn dipertahankan.** D3D9 mengaktifkan sRGB lewat sampler state pada resource UNORM. Rewrite ASTC kini menyimpan format view UNORM dan sRGB sekaligus menerjemahkan view yang diminta, sehingga decode sRGB kembali benar.
 - **Query layout maintenance5 diemulasi.** Blob Mali tidak memiliki `vkGetDeviceImageSubresourceLayoutKHR`, yang dipanggil DXVK 3.x tanpa cek NULL untuk tekstur DIRECT-map; wrapper kini menjawabnya dari image temporer. Ini memperbaiki crash di Naruto Storm 3 (DX11). Paket rilis juga di-strip dan dibangun dengan `-Os` (~4,9 MB).
@@ -34,13 +35,13 @@ DXVM bukan Vulkan layer. Loader melihatnya sebagai ICD, dan DXVM meneruskan kerj
 - **Pembacaan upload BCn melewati mapping aplikasi itu sendiri**, dan buffer staging hanya dihancurkan setelah antrian GPU selesai. Itu menghilangkan kerusakan tekstur sesekali pada DXVK 3.1.1.
 - Jalur DXVK 1.10.3 yang sudah tervalidasi tetap berjalan.
 
-Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2) 0.5.10`.
+Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2) 0.5.14`.
 
 *DXVM saat ini hanya tervalidasi di perangkat di atas. Hasil di GPU Mali atau versi driver lain mungkin berbeda dan harus dianggap eksperimental; silakan laporkan apa yang kamu amati.*
 
 ## Pasang cepat
 
-1. Unduh `dxvm-v0.5.10.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Unduh `dxvm-v0.5.14.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Impor lewat Wrapper Manager di aplikasi, atau ekstrak `usr/` ke root imagefs container.
 3. Pilih **DXVM** sebagai Vulkan wrapper untuk container atau game.
 
@@ -75,6 +76,7 @@ DXVK 3.1.1 tervalidasi dengan [BCnBench](https://github.com/danzfadlullah/BCnBen
 | BC1 sampai BC7 | Transcode BCn ke ASTC 4x4 lewat jalur basisu; jalur compute shader lama opsional dengan `DXVM_BCN_LEGACY=1` |
 | Query dukungan BCn | `vkGetPhysicalDeviceFormatProperties2` diterjemahkan dari BCn ke ASTC, agar DXVK 2.x/3.x melihat dukungan |
 | View sRGB BCn | View ASTC sRGB di atas image UNORM disimpan sebagai format view yang kompatibel |
+| Descriptor cbuffer (DXVK 3.x) | Dilacak per set dan diterbitkan ulang tepat sebelum `CmdBindDescriptorSets2` graphics (driver Mali men-snapshot descriptor set saat bind) |
 | `dualSrcBlend` | Faktor dual-source ditulis ulang jadi single-source dengan state deep-copy |
 | `fillModeNonSolid` | Mode line dan point dipetakan ke fill |
 | `multiViewport` | Jumlah viewport dibatasi saat command |
@@ -99,6 +101,7 @@ WSI software Mesa aktif secara default; tidak perlu menambahkan `DXVM_WSI_AHB`. 
 |---|---|
 | `DXVM_WSI_AHB` | `1` memaksa WSI AHB native (opt-in); `0` (default) memakai WSI software Mesa |
 | `DXVM_BCN_LEGACY` | `1` memakai jalur BCn compute shader lama, bukan transcode ASTC |
+| `DXVM_NO_BINDFLUSH` | `1` menonaktifkan flush descriptor uniform-buffer sebelum bind (kill-switch troubleshooting) |
 | `DXVM_BCN_ASTC_DIAG` | `1` mencetak penanda transcode `[BCN-ASTC]` |
 | `DXVM_BCN_ARTIFACTS` | `1` men-dump artifact transcode |
 | `ADRENOTOOLS_DRIVER_PATH` | Direktori atau file driver Vulkan asli |
@@ -145,7 +148,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.10.tzst
+  --out dxvm-v0.5.14.tzst
 ```
 
 Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/dxvm/` dan `scripts/verify_dxvm.sh`.
@@ -155,6 +158,8 @@ Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/d
 ## Batasan yang diketahui
 
 - Verifikasi BC4 dan BC5 (ATI1/ATI2) di D3D9 masih melaporkan selisih. Transcode BCn ke ASTC-nya sendiri terverifikasi benar; bedanya ada di jalur sampling dan readback D3D9.
+- View tekstur-array dan 3D BCn (BCnBench `BC3_array2`, `BC1_3d2`) masih hitam pada jalur transcode; sampling BCn 2D sudah benar. Gap lama, tidak terkait perbaikan v0.5.14.
+- BC5 pada jalur transcode ASTC memiliki artefak tepi kecil (beberapa piksel tepi meleset hingga ~9/255), sedikit di atas toleransi BCnBench; rata-rata hasil sampling tetap eksak.
 - Present AHB native (`DXVM_WSI_AHB=1`) dapat membekukan Need for Speed Most Wanted di DXVK 3.1.1. Biarkan software WSI default untuk game tersebut.
 - D3D12 butuh vkd3d-proton, bukan DXVK.
 
@@ -164,7 +169,7 @@ Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/d
 - `mesa`: pohon Mesa lengkap dengan patch DXVM; dipakai membangun wrapper.
 - `0.2.x`: jalur v0.2.30 sebelumnya.
 - `v0.1-line`: jalur v0.1 historis.
-- Tag rilis `dxvm-v0.5.10` adalah rilis saat ini.
+- Tag rilis `dxvm-v0.5.14` adalah rilis saat ini.
 
 ## Kredit dan lisensi
 

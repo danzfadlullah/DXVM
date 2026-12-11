@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-Android%20arm64-555)](docs/device-probe.txt)
 [![DXVK](https://img.shields.io/badge/DXVK-3.1.1-478AD6)](https://github.com/doitsujin/dxvk)
 
-[English](README.md) · [Bahasa Indonesia](README.id.md) · [中文](README.zh.md) · **العربية** · [Русский](README.ru.md)
+[English](README.md) · [Bahasa Indonesia](README.id.md) · [中文](README.zh.md) · **العربية** · [Русский](README.ru.md) · [हिन्दी](README.hi.md)
 
 [ما هو](#ما-هو) · [الحالة](#الحالة) · [البدء السريع](#البدء-السريع) · [الدعم](#الدعم) · [ما يغطيه](#ما-يغطيه) · [القيود المعروفة](#القيود-المعروفة)
 
@@ -21,9 +21,10 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 
 ## الحالة
 
-`v0.5.10` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
+`v0.5.14` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
 
 - **DXVK 3.1.1 يعمل على Mali.** ألعاب D3D11 وD3D9 تبدأ وتعرض وتُقدَّم. تم التحقق بواسطة [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 وDX9) وNeed for Speed Most Wanted Black Edition (D3D9).
+- **أصبحت نسيجات BCn تُعايَن بشكل صحيح على Mali (v0.5.14).** تم التحقق من معاينة BC إلى ASTC من البداية إلى النهاية باستخدام BCnBench DX11 ‏(BC1/2/3/4/6H/7). الإصلاح: يعيد الغلاف إصدار واصفات uniform-buffer المتتبعة فورًا قبل ربط الرسوميات، لتعويض لقطة واصفات برنامج تشغيل Mali عند الربط.
 - **دعم BCn يُبلَّغ عبر `vkGetPhysicalDeviceFormatProperties2`**، وهو المكان الذي يسأل فيه DXVK 2.x/3.x عن دعم الضغط بالكتل.
 - **يتم الحفاظ على views sRGB لـ BCn.** يفعّل D3D9 وضع sRGB عبر sampler state على resource من نوع UNORM. أصبحت إعادة كتابة ASTC تحتفظ بصيغتي view من نوع UNORM وsRGB وتترجم الـ view المطلوب، فتعود عملية فك ترميز sRGB صحيحة.
 - **يتم محاكاة استعلامات تخطيط maintenance5.** يفتقر Mali blob إلى `vkGetDeviceImageSubresourceLayoutKHR` الذي يستدعيه DXVK 3.x دون فحص NULL لخرائط DIRECT؛ أصبح الـ wrapper يجيب الآن من صورة مؤقتة. أصلح هذا تعطل لعبة Naruto Storm 3 (DX11). كما يتم تجريد حزمة الإصدار وبناؤها بـ `-Os` (نحو 4.9 MB).
@@ -34,13 +35,13 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 - **تتم قراءة تحميلات BCn عبر خريطة التطبيق نفسه**، ولا تُدمَّر مخازن staging إلا بعد تصريف قائمة الانتظار. أزال ذلك تلف النسيج المتقطع تحت DXVK 3.1.1.
 - مسار DXVK 1.10.3 الذي تم التحقق منه ما زال يعمل.
 
-الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.5.10`.
+الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.5.14`.
 
 *تم التحقق من DXVM حاليًا على الجهاز أعلاه فقط. قد تختلف النتائج على وحدات معالجة Mali الأخرى أو إصدارات برامج تشغيل أخرى ويجب اعتبارها تجريبية؛ يرجى الإبلاغ عما تلاحظه.*
 
 ## البدء السريع
 
-1. نزّل `dxvm-v0.5.10.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. نزّل `dxvm-v0.5.14.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. استورده عبر Wrapper Manager داخل التطبيق، أو فك ضغط `usr/` إلى جذر imagefs للحاوية.
 3. اختر **DXVM** كـ Vulkan wrapper للحاوية أو اللعبة.
 
@@ -99,6 +100,7 @@ WSI البرمجي من Mesa مفعّل افتراضيًا؛ لا حاجة إل�
 |---|---|
 | `DXVM_WSI_AHB` | `1` يفرض AHB WSI الأصلي (اختياري)؛ `0` (افتراضي) يستخدم WSI برمجي من Mesa |
 | `DXVM_BCN_LEGACY` | `1` يستخدم مسار BCn compute shader القديم بدل تحويل ASTC |
+| `DXVM_NO_BINDFLUSH` | `1` يعطل تفريغ واصف uniform-buffer قبل الربط (مفتاح إيقاف للتشخيص) |
 | `DXVM_BCN_ASTC_DIAG` | `1` يطبع علامات تحويل `[BCN-ASTC]` |
 | `DXVM_BCN_ARTIFACTS` | `1` يُخرج artifact التحويل |
 | `ADRENOTOOLS_DRIVER_PATH` | مجلد أو ملف برنامج تشغيل Vulkan الحقيقي |
@@ -145,7 +147,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.10.tzst
+  --out dxvm-v0.5.14.tzst
 ```
 
 توجد اختبارات smoke على المضيف واختبارات entrypoint وdispatch وcontract في `tests/dxvm/` و`scripts/verify_dxvm.sh`.
@@ -155,6 +157,8 @@ python3 ../DXVM/scripts/package_dxvm.py \
 ## القيود المعروفة
 
 - ما زال التحقق من BC4 وBC5 (ATI1/ATI2) على D3D9 يُبلغ عن اختلاف. تحويل BCn إلى ASTC نفسه تم التحقق من صحته؛ والفرق في مسار sampling وإعادة القراءة على D3D9.
+- لا تزال عروض مصفوفة نسيج BCn و3D ‏(BCnBench `BC3_array2` و`BC1_3d2`) تظهر سوداء على مسار التحويل؛ معاينة BCn ثنائية الأبعاد صحيحة. فجوة سابقة لا علاقة لها بإصلاح v0.5.14.
+- يحتوي BC5 على مسار تحويل ASTC على عيب حافة صغير (بكسلات حافة تنحرف حتى ~9/255)، أعلى قليلًا من تسامح BCnBench؛ متوسطات المعاينة دقيقة بخلاف ذلك.
 - قد يتجمد عرض AHB الأصلي (`DXVM_WSI_AHB=1`) في Need for Speed Most Wanted تحت DXVK 3.1.1. اترك WSI البرمجي الافتراضي لتلك اللعبة.
 - D3D12 يحتاج vkd3d-proton، لا DXVK.
 
@@ -164,7 +168,7 @@ python3 ../DXVM/scripts/package_dxvm.py \
 - `mesa`: شجرة Mesa كاملة مع patches DXVM؛ تُستخدم لبناء wrapper.
 - `0.2.x`: خط v0.2.30 السابق.
 - `v0.1-line`: خط v0.1 التاريخي.
-- وسم الإصدار `dxvm-v0.5.10` هو الإصدار الحالي.
+- وسم الإصدار `dxvm-v0.5.14` هو الإصدار الحالي.
 
 ## الشكر والترخيص
 

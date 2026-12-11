@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-Android%20arm64-555)](docs/device-probe.txt)
 [![DXVK](https://img.shields.io/badge/DXVK-3.1.1-478AD6)](https://github.com/doitsujin/dxvk)
 
-[English](README.md) · [Bahasa Indonesia](README.id.md) · [中文](README.zh.md) · [العربية](README.ar.md) · **Русский**
+[English](README.md) · [Bahasa Indonesia](README.id.md) · [中文](README.zh.md) · [العربية](README.ar.md) · **Русский** · [हिन्दी](README.hi.md)
 
 [Что это](#что-это) · [Статус](#статус) · [Быстрый старт](#быстрый-старт) · [Поддержка](#поддержка) · [Что покрывается](#что-покрывается) · [Известные ограничения](#известные-ограничения)
 
@@ -21,9 +21,10 @@ DXVM не является Vulkan layer. Loader видит его как ICD, а
 
 ## Статус
 
-**v0.5.10**: текущий релиз (линия поддержки DXVK 2.x/3.x).
+**v0.5.14**: текущий релиз (линия поддержки DXVK 2.x/3.x).
 
 - **DXVK 3.1.1 работает на Mali.** Игры D3D11 и D3D9 запускаются, рисуются и выводятся на экран. Проверено с [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 и DX9) и Need for Speed Most Wanted Black Edition (D3D9).
+- **Текстуры BCn теперь корректно сэмплируются на Mali (v0.5.14).** Сквозное сэмплирование BC в ASTC проверено через BCnBench DX11 (BC1/2/3/4/6H/7). Исправление: обёртка заново издаёт отслеживаемые дескрипторы uniform-buffer непосредственно перед графическими bind, компенсируя снимок дескрипторов драйвера Mali при bind.
 - **Поддержка BCn сообщается через `vkGetPhysicalDeviceFormatProperties2`**, где DXVK 2.x/3.x спрашивает поддержку блочно-сжатых форматов.
 - **sRGB-views для BCn сохраняются.** D3D9 включает sRGB через sampler state на ресурсе UNORM. Перезапись ASTC теперь хранит форматы view UNORM и sRGB и переводит запрошенный view, поэтому декодирование sRGB снова работает.
 - **Запросы раскладки maintenance5 эмулируются.** В блобе Mali отсутствует `vkGetDeviceImageSubresourceLayoutKHR`, который DXVK 3.x вызывает без проверки на NULL для DIRECT-текстур; теперь wrapper отвечает на него через временное изображение. Это исправило крэш в Naruto Storm 3 (DX11). Релизный пакет также проходит strip и собирается с `-Os` (около 4.9 MB).
@@ -34,13 +35,13 @@ DXVM не является Vulkan layer. Loader видит его как ICD, а
 - **Чтение загрузок BCn идёт через собственную карту приложения**, а staging-буферы уничтожаются только после опустошения очереди. Это убрало периодическое повреждение текстур под DXVK 3.1.1.
 - Проверенный путь DXVK 1.10.3 по-прежнему работает.
 
-Проверенное устройство: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), драйвер `v1.r44p1-01eac0...`, Vulkan 1.3.247 через WineVulkan. DXVK и HUD видят устройство как `DXVM(Mali-G615 MC2) 0.5.10`.
+Проверенное устройство: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), драйвер `v1.r44p1-01eac0...`, Vulkan 1.3.247 через WineVulkan. DXVK и HUD видят устройство как `DXVM(Mali-G615 MC2) 0.5.14`.
 
 *DXVM в настоящее время протестирован только на устройстве, указанном выше. Результаты на других ГП Mali или версиях драйверов могут отличаться и их следует считать экспериментальными; сообщайте о своих наблюдениях.*
 
 ## Быстрый старт
 
-1. Скачайте `dxvm-v0.5.10.tzst` со страницы [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Скачайте `dxvm-v0.5.14.tzst` со страницы [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Импортируйте его в Wrapper Manager приложения или распакуйте `usr/` в корень imagefs контейнера.
 3. Выберите **DXVM** как Vulkan wrapper для контейнера или игры.
 
@@ -99,6 +100,7 @@ DXVK 3.1.1 проверен с [BCnBench](https://github.com/danzfadlullah/BCnBe
 |---|---|
 | `DXVM_WSI_AHB` | `1` включает нативный AHB WSI (по выбору); `0` (по умолчанию) использует программный WSI Mesa |
 | `DXVM_BCN_LEGACY` | `1` использует старый путь BCn compute shader вместо перекодирования в ASTC |
+| `DXVM_NO_BINDFLUSH` | `1` отключает сброс дескрипторов uniform-buffer перед bind (аварийный выключатель для диагностики) |
 | `DXVM_BCN_ASTC_DIAG` | `1` печатает маркеры перекодирования `[BCN-ASTC]` |
 | `DXVM_BCN_ARTIFACTS` | `1` выгружает artifact перекодирования |
 | `ADRENOTOOLS_DRIVER_PATH` | Каталог или файл настоящего драйвера Vulkan |
@@ -145,7 +147,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.10.tzst
+  --out dxvm-v0.5.14.tzst
 ```
 
 Хостовые smoke-сборки и тесты entrypoint, dispatch и contract находятся в `tests/dxvm/` и `scripts/verify_dxvm.sh`.
@@ -155,6 +157,8 @@ python3 ../DXVM/scripts/package_dxvm.py \
 ## Известные ограничения
 
 - Проверка BC4 и BC5 (ATI1/ATI2) в D3D9 всё ещё сообщает о расхождении. Само перекодирование BCn в ASTC проверено как корректное; разница в пути sampling и чтения обратно в D3D9.
+- Представления текстурных массивов и 3D BCn (BCnBench `BC3_array2`, `BC1_3d2`) по-прежнему отображаются чёрным на пути перекодирования; 2D-сэмплирование BCn корректно. Предсуществующий пробел, не связан с исправлением v0.5.14.
+- У BC5 на пути перекодирования в ASTC есть небольшой краевой артефакт (несколько краевых пикселей с отклонением до ~9/255), чуть выше допуска BCnBench; в остальном средние значения сэмплирования точны.
 - Нативная презентация AHB (`DXVM_WSI_AHB=1`) может зависать в Need for Speed Most Wanted под DXVK 3.1.1. Для этой игры оставляйте программный WSI по умолчанию.
 - D3D12 требует vkd3d-proton, а не DXVK.
 
@@ -164,7 +168,7 @@ python3 ../DXVM/scripts/package_dxvm.py \
 - `mesa`: полное дерево Mesa с применёнными патчами DXVM; используется для сборки wrapper.
 - `0.2.x`: предыдущая линия v0.2.30.
 - `v0.1-line`: историческая линия v0.1.
-- Тег релиза `dxvm-v0.5.10` это текущий релиз.
+- Тег релиза `dxvm-v0.5.14` это текущий релиз.
 
 ## Благодарности и лицензия
 
