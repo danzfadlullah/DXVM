@@ -170,7 +170,8 @@ DXVM_UpdateDescriptorSets(VkDevice device,
       } else if (w->pImageInfo) {
          for (uint32_t j = 0; j < w->descriptorCount; j++)
             if (w->pImageInfo[j].imageView == VK_NULL_HANDLE ||
-                w->pImageInfo[j].sampler == VK_NULL_HANDLE)
+                (w->pImageInfo[j].sampler == VK_NULL_HANDLE &&
+                 w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER))
                need_null = true;
       }
    }

@@ -2816,8 +2816,17 @@ DXVM_CreateDescriptorSetLayout(VkDevice device,
    if (pCreateInfo->bindingCount > 0) {
       VkDescriptorSetLayoutBinding *bindings = TEMP_ARRAY(wdev, &temp, VkDescriptorSetLayoutBinding,
                                                           pCreateInfo->bindingCount, pCreateInfo->pBindings);
-      for (uint32_t i = 0; i < pCreateInfo->bindingCount; i++)
-         bindings[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)bindings[i].descriptorType);
+      for (uint32_t i = 0; i < pCreateInfo->bindingCount; i++) {
+         int raw = (int)bindings[i].descriptorType;
+         bindings[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app(raw);
+         if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+            static unsigned layout_log_count = 0;
+            if (layout_log_count++ < 40)
+               WLOGM("[BCN-LAYOUT] binding=%u raw_type=%d converted=%d stage=0x%x count=%u",
+                     bindings[i].binding, raw, (int)bindings[i].descriptorType,
+                     bindings[i].stageFlags, bindings[i].descriptorCount);
+         }
+      }
       ci.pBindings = bindings;
    }
    VkResult result = CHECK(CreateDescriptorSetLayout(device, &ci, pAllocator, pSetLayout));
@@ -2837,12 +2846,35 @@ DXVM_CreateDescriptorPool(VkDevice device,
    if (pCreateInfo->poolSizeCount > 0) {
       VkDescriptorPoolSize *sizes = TEMP_ARRAY(wdev, &temp, VkDescriptorPoolSize,
                                                pCreateInfo->poolSizeCount, pCreateInfo->pPoolSizes);
-      for (uint32_t i = 0; i < pCreateInfo->poolSizeCount; i++)
-         sizes[i].type = (VkDescriptorType)dxvm_desc_type_to_app((int)sizes[i].type);
+      for (uint32_t i = 0; i < pCreateInfo->poolSizeCount; i++) {
+         int raw = (int)sizes[i].type;
+         sizes[i].type = (VkDescriptorType)dxvm_desc_type_to_app(raw);
+         if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+            static unsigned pool_log_count = 0;
+            if (pool_log_count++ < 40)
+               WLOGM("[BCN-POOL] raw_type=%d converted=%d count=%u",
+                     raw, (int)sizes[i].type, sizes[i].descriptorCount);
+         }
+      }
       ci.pPoolSizes = sizes;
    }
    VkResult result = CHECK(CreateDescriptorPool(device, &ci, pAllocator, pDescriptorPool));
    free_temp_objects(&temp);
+   return result;
+}
+
+DXVM_AllocateDescriptorSets(VkDevice device,
+                               const VkDescriptorSetAllocateInfo* pAllocateInfo,
+                               VkDescriptorSet* pDescriptorSets)
+{
+   VkResult result = CHECK(AllocateDescriptorSets(device, pAllocateInfo, pDescriptorSets));
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && result != VK_SUCCESS) {
+      static unsigned alloc_fail_count = 0;
+      if (alloc_fail_count++ < 50) {
+         WLOGM("[BCN-ALLOC] AllocateDescriptorSets failed result=%d setCount=%u pool=%p",
+               (int)result, pAllocateInfo->descriptorSetCount, (void*)pAllocateInfo->descriptorPool);
+      }
+   }
    return result;
 }
 
