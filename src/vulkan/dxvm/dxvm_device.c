@@ -2802,6 +2802,50 @@ DXVM_CmdCopyBufferToImage2(VkCommandBuffer commandBuffer,
    free_temp_objects(&temp);
 }
 
+/* Applications use renumbered VkDescriptorType values (see dxvm_private.h);
+ * convert layout/pool descriptor types to standard numbering downstream. */
+DXVM_CreateDescriptorSetLayout(VkDevice device,
+                                 const VkDescriptorSetLayoutCreateInfo* pCreateInfo,
+                                 const VkAllocationCallbacks* pAllocator,
+                                 VkDescriptorSetLayout* pSetLayout)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+   VkDescriptorSetLayoutCreateInfo ci = *pCreateInfo;
+   if (pCreateInfo->bindingCount > 0) {
+      VkDescriptorSetLayoutBinding *bindings = TEMP_ARRAY(wdev, &temp, VkDescriptorSetLayoutBinding,
+                                                          pCreateInfo->bindingCount, pCreateInfo->pBindings);
+      for (uint32_t i = 0; i < pCreateInfo->bindingCount; i++)
+         bindings[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)bindings[i].descriptorType);
+      ci.pBindings = bindings;
+   }
+   VkResult result = CHECK(CreateDescriptorSetLayout(device, &ci, pAllocator, pSetLayout));
+   free_temp_objects(&temp);
+   return result;
+}
+
+DXVM_CreateDescriptorPool(VkDevice device,
+                            const VkDescriptorPoolCreateInfo* pCreateInfo,
+                            const VkAllocationCallbacks* pAllocator,
+                            VkDescriptorPool* pDescriptorPool)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+   VkDescriptorPoolCreateInfo ci = *pCreateInfo;
+   if (pCreateInfo->poolSizeCount > 0) {
+      VkDescriptorPoolSize *sizes = TEMP_ARRAY(wdev, &temp, VkDescriptorPoolSize,
+                                               pCreateInfo->poolSizeCount, pCreateInfo->pPoolSizes);
+      for (uint32_t i = 0; i < pCreateInfo->poolSizeCount; i++)
+         sizes[i].type = (VkDescriptorType)dxvm_desc_type_to_app((int)sizes[i].type);
+      ci.pPoolSizes = sizes;
+   }
+   VkResult result = CHECK(CreateDescriptorPool(device, &ci, pAllocator, pDescriptorPool));
+   free_temp_objects(&temp);
+   return result;
+}
+
 DXVM_CreateShaderModule(VkDevice device,
     const VkShaderModuleCreateInfo* pCreateInfo,
     const VkAllocationCallbacks* pAllocator,
@@ -2872,7 +2916,8 @@ DXVM_CreateShaderModule(VkDevice device,
              if (wc == 0) break;
              switch (w0 & 0xFFFF) {
                 case 87: nSample++; break;
-                case 97: nFetch++; break;
+                case 88: nSample++; break;
+                case 95: nFetch++; break;
                 case 98: nRead++; break;
                 case 99: nWrite++; break;
                 default: break;
