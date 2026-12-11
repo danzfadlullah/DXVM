@@ -391,6 +391,19 @@ DXVM_CreateImageView(
                WLOGM("[BCN-VIEW2D] img=%p layer=%u -> 2D view", (void*)ci.image,
                      ci.subresourceRange.baseArrayLayer);
             }
+            /* Diag experiment (DXVM_BCN_ARRAYVIEW_DIAG): present every
+             * subset array view as a full-array view. Mali sampled reads
+             * through per-layer views return zero even though per-layer
+             * transcode data is proven present; the replacement image
+             * carries the app's full arrayLayers, so widening base/layer
+             * count here is construction-safe as a probe. */
+            if (CHECK_FLAG("DXVM_BCN_ARRAYVIEW_DIAG") && wimg->is_bcn_astc &&
+                ci.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
+                ci.subresourceRange.layerCount != VK_REMAINING_ARRAY_LAYERS) {
+               ci.subresourceRange.baseArrayLayer = 0;
+               ci.subresourceRange.layerCount = VK_REMAINING_ARRAY_LAYERS;
+               WLOGM("[BCN-ARRAYVIEW] img=%p -> full-array view", (void*)ci.image);
+            }
             // VUID-VkImageViewCreateInfo-subresourceRange-09594
             if (!HAS_STENCIL(wimg->format) && (ci.subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
                 ci.subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
