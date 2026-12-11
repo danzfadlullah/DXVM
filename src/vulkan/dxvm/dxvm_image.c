@@ -382,6 +382,15 @@ DXVM_CreateImageView(
                       (int)ci.components.r, (int)ci.components.g, (int)ci.components.b, (int)ci.components.a);
             }
             ci.format = target;
+            /* Diag experiment: present single-layer array views as
+             * plain 2D views (paired with the Arrayed shader patch). */
+            if (CHECK_FLAG("DXVM_BCN_DIMPS_DIAG") && wimg->is_bcn_astc &&
+                ci.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
+                ci.subresourceRange.layerCount == 1) {
+               ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+               WLOGM("[BCN-VIEW2D] img=%p layer=%u -> 2D view", (void*)ci.image,
+                     ci.subresourceRange.baseArrayLayer);
+            }
             // VUID-VkImageViewCreateInfo-subresourceRange-09594
             if (!HAS_STENCIL(wimg->format) && (ci.subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
                 ci.subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;

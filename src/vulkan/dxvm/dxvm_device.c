@@ -3230,6 +3230,132 @@ DXVM_CreateShaderModule(VkDevice device,
        }
     }
 
+   /* Diag experiment (DXVM_BCN_DIMPS_DIAG): Mali sampled reads of
+    * arrayed ASTC images return zero. Downgrade arrayed sampled image
+    * types to plain 2D (Arrayed=0) and rewrite sample coordinates
+    * from vec3 to vec2 via OpCompositeExtract; paired with the
+    * 2D_ARRAY->2D view downgrade in CreateImageView. */
+   uint32_t *dimps_spirv = NULL;
+   if (CHECK_FLAG("DXVM_BCN_DIMPS_DIAG") && ci.codeSize > 20) {
+      uint32_t words = ci.codeSize / 4;
+      uint32_t bound = (words > 3) ? ci.pCode[3] : 0;
+      if (words > 5 && ci.pCode[0] == 0x07230203u && bound > 0 && bound < 1000000) {
+         uint32_t *ptr_base = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+         uint32_t *var_type = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+         uint32_t *load_ptr = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+         uint32_t *samp_img = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+         uint32_t *samp_res = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+         uint8_t *is_f32 = (uint8_t*)calloc(bound + 1, 1);
+         uint32_t arr_types[64];
+         unsigned arr_count = 0;
+         uint32_t vec2_type = 0;
+         if (ptr_base && var_type && load_ptr && samp_img && samp_res && is_f32) {
+            for (uint32_t wi = 5; wi < words;) {
+               uint32_t w0 = ci.pCode[wi];
+               uint32_t wc = w0 >> 16;
+               if (wc == 0) break;
+               uint32_t opc = w0 & 0xFFFF;
+               if (opc == 22 && wc > 2 && ci.pCode[wi + 1] <= bound && ci.pCode[wi + 2] == 32)
+                  is_f32[ci.pCode[wi + 1]] = 1;
+               else if (opc == 32 && wc > 3 && ci.pCode[wi + 1] <= bound)
+                  ptr_base[ci.pCode[wi + 1]] = ci.pCode[wi + 3];
+               else if (opc == 59 && wc > 2 && ci.pCode[wi + 2] <= bound)
+                  var_type[ci.pCode[wi + 2]] = ci.pCode[wi + 1];
+               else if (opc == 61 && wc > 3 && ci.pCode[wi + 2] <= bound)
+                  load_ptr[ci.pCode[wi + 2]] = ci.pCode[wi + 3];
+               else if (opc == 27 && wc > 2 && ci.pCode[wi + 1] <= bound && ci.pCode[wi + 2] <= bound)
+                  samp_img[ci.pCode[wi + 1]] = ci.pCode[wi + 2];
+               else if (opc == 86 && wc > 2 && ci.pCode[wi + 1] <= bound)
+                  samp_res[ci.pCode[wi + 1]] = ci.pCode[wi + 2];
+               else if (opc == 25 && wc > 7 && ci.pCode[wi + 1] <= bound) {
+                  if ((ci.pCode[wi + 3] & 0xFFFF) == 1 && (ci.pCode[wi + 5] & 0xFFFF) == 1 &&
+                      arr_count < 64)
+                     arr_types[arr_count++] = ci.pCode[wi + 1];
+               }
+               else if (opc == 20 && wc > 3 && !vec2_type &&
+                        ci.pCode[wi + 2] <= bound && is_f32[ci.pCode[wi + 2]] &&
+                        (ci.pCode[wi + 3] & 0xFFFF) == 2)
+                  vec2_type = ci.pCode[wi + 1];
+               wi += wc;
+            }
+         }
+         if (arr_count && vec2_type) {
+            uint32_t cap_words = words + 1024;
+            dimps_spirv = (uint32_t*)malloc((size_t)cap_words * 4);
+            if (dimps_spirv) {
+               uint32_t next_id = bound;
+               uint32_t out = 0;
+               unsigned patched_samples = 0;
+               for (uint32_t h = 0; h < 5 && h < words; h++)
+                  dimps_spirv[out++] = ci.pCode[h];
+               for (uint32_t wi = 5; wi < words;) {
+                  uint32_t w0 = ci.pCode[wi];
+                  uint32_t wc = w0 >> 16;
+                  if (wc == 0) break;
+                  uint32_t opc = w0 & 0xFFFF;
+                  bool is_sample = (opc == 87 || opc == 88 || opc == 95) && wc > 4;
+                  uint32_t itype = 0;
+                  if (is_sample) {
+                     uint32_t sid = ci.pCode[wi + 3];
+                     uint32_t stype = (sid <= bound) ? samp_res[sid] : 0;
+                     itype = (stype && stype <= bound) ? samp_img[stype] : 0;
+                  }
+                  bool patched_type = false;
+                  for (unsigned k = 0; itype && k < arr_count; k++)
+                     if (arr_types[k] == itype) patched_type = true;
+                  if (patched_type) {
+                     if (out + 6 + wc > cap_words) {
+                        uint32_t *nb = (uint32_t*)realloc(dimps_spirv, (size_t)(cap_words + words + 6) * 4);
+                        if (!nb) break;
+                        dimps_spirv = nb;
+                        cap_words += words + 6;
+                     }
+                     uint32_t new_id = next_id++;
+                     dimps_spirv[out++] = (6u << 16) | 81u;
+                     dimps_spirv[out++] = new_id;
+                     dimps_spirv[out++] = vec2_type;
+                     dimps_spirv[out++] = ci.pCode[wi + 4];
+                     dimps_spirv[out++] = 0;
+                     dimps_spirv[out++] = 1;
+                     for (uint32_t k = 0; k < wc; k++)
+                        dimps_spirv[out++] = (k == 4) ? new_id : ci.pCode[wi + k];
+                     patched_samples++;
+                  } else if (opc == 25 && wc > 7) {
+                     bool is_arr = false;
+                     for (unsigned k = 0; k < arr_count; k++)
+                        if (arr_types[k] == ci.pCode[wi + 1]) is_arr = true;
+                     for (uint32_t k = 0; k < wc; k++) {
+                        uint32_t wv = ci.pCode[wi + k];
+                        if (is_arr && k == 5)
+                           wv &= 0xFFFF0000u;
+                        dimps_spirv[out++] = wv;
+                     }
+                  } else {
+                     for (uint32_t k = 0; k < wc; k++)
+                        dimps_spirv[out++] = ci.pCode[wi + k];
+                  }
+                  wi += wc;
+               }
+               dimps_spirv[3] = next_id;
+               if (patched_samples) {
+                  WLOGM("[BCN-DIMPS] arrayed types=%u samples=%u vec2type=%u", arr_count, patched_samples, vec2_type);
+                  ci.pCode = dimps_spirv;
+                  ci.codeSize = out * 4;
+               } else {
+                  free(dimps_spirv);
+                  dimps_spirv = NULL;
+               }
+            }
+         }
+         free(ptr_base);
+         free(var_type);
+         free(load_ptr);
+         free(samp_img);
+         free(samp_res);
+         free(is_f32);
+      }
+   }
+
 if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
        static unsigned spirv_log_count = 0;
        unsigned nSample = 0, nFetch = 0, nRead = 0, nWrite = 0;
@@ -3289,6 +3415,7 @@ if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
 
    const VkResult result = CHECK(CreateShaderModule(device, &ci, pAllocator, pShaderModule));
    if (patched_spirv) free(patched_spirv);
+   if (dimps_spirv) free(dimps_spirv);
 
    if (spirv1) free(spirv1);
    if (spirv2) free(spirv2);
