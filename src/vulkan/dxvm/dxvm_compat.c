@@ -201,7 +201,8 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                wdev, &temp, VkDescriptorImageInfo, w->descriptorCount,
                w->pImageInfo);
             for (uint32_t j = 0; j < w->descriptorCount; j++) {
-               if (infos[j].sampler == VK_NULL_HANDLE)
+               if (infos[j].sampler == VK_NULL_HANDLE &&
+                    w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                   infos[j].sampler = wdev->null_sampler;
                if (infos[j].imageView == VK_NULL_HANDLE) {
                   infos[j].imageView = wdev->null_image_view;
