@@ -3687,6 +3687,16 @@ dxvm_diag_log_graphics_pipeline(const VkGraphicsPipelineCreateInfo *ci, uint32_t
       WLOGM("[DX9PIPE]  samples=%d", (int)ci->pMultisampleState->rasterizationSamples);
    if (ci->pVertexInputState)
       WLOGM("[DX9PIPE]  vtxBind=%u vtxAttr=%u", ci->pVertexInputState->vertexBindingDescriptionCount, ci->pVertexInputState->vertexAttributeDescriptionCount);
+   if (ci->pVertexInputState && ci->pVertexInputState->vertexAttributeDescriptionCount > 4) {
+      for (uint32_t a = 0; a < ci->pVertexInputState->vertexAttributeDescriptionCount; a++) {
+         const VkVertexInputAttributeDescription *at = &ci->pVertexInputState->pVertexAttributeDescriptions[a];
+         WLOGM("[DX9PIPE]  attr%u loc=%u bind=%u fmt=%d off=%u", a, at->location, at->binding, (int)at->format, at->offset);
+      }
+      for (uint32_t b = 0; b < ci->pVertexInputState->vertexBindingDescriptionCount; b++) {
+         const VkVertexInputBindingDescription *bd = &ci->pVertexInputState->pVertexBindingDescriptions[b];
+         WLOGM("[DX9PIPE]  bind%u stride=%u rate=%d", b, bd->stride, (int)bd->inputRate);
+      }
+   }
    for (const VkBaseInStructure *item = ci->pNext; item; item = item->pNext) {
       if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) {
          const VkPipelineCreateFlags2CreateInfo *f2 = (const VkPipelineCreateFlags2CreateInfo *)item;
