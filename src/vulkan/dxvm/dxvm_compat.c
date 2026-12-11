@@ -268,7 +268,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
             w->pImageInfo = infos;
          }
       }
-      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG")) {
          for (uint32_t i = 0; i < descriptorWriteCount; i++)
             writes[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)writes[i].descriptorType);
       }
@@ -279,7 +279,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
       return;
    }
 
-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG")) {
       bool need_convert = false;
       for (uint32_t i = 0; i < descriptorWriteCount; i++) {
          int t = (int)pDescriptorWrites[i].descriptorType;
