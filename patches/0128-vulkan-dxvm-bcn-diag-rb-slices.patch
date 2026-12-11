@@ -1,0 +1,77 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 02a1182..bc6fa2e 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -891,6 +891,11 @@ struct dxvm_bcn_rb_entry {
+    int fmt;
+    void *dst;
+    char expect16[64];
++   uint32_t base_layer;
++   uint32_t layers;
++   uint32_t depth;
++   uint32_t slice_bytes;
++   char expect16_slice1[64];
+ };
+ static struct dxvm_bcn_rb_entry dxvm_bcn_rb_pending[24];
+ static unsigned dxvm_bcn_rb_count;
+@@ -921,8 +926,16 @@ static void dxvm_bcn_rb_drain(VkQueue queue)
+       uint32_t n = e->bytes < 32 ? e->bytes : 32;
+       for (uint32_t hb = 0; hb < n; hb++)
+          snprintf(got32 + hb * 3, sizeof(got32) - hb * 3, "%02x ", ((const uint8_t *)data)[hb]);
+-      WLOGM("[BCN-RB] fmt=%d dst=%p bytes=%u expect16=%s got32=%s",
+-            e->fmt, e->dst, e->bytes, e->expect16, got32);
++      WLOGM("[BCN-RB] fmt=%d dst=%p bytes=%u base=%u layers=%u depth=%u expect16=%s got32=%s",
++            e->fmt, e->dst, e->bytes, e->base_layer, e->layers, e->depth, e->expect16, got32);
++      if (e->depth > 1 && e->slice_bytes && e->bytes > e->slice_bytes) {
++         char got16s1[64] = {};
++         uint32_t n1 = e->bytes - e->slice_bytes < 16 ? e->bytes - e->slice_bytes : 16;
++         for (uint32_t hb = 0; hb < n1; hb++)
++            snprintf(got16s1 + hb * 3, sizeof(got16s1) - hb * 3, "%02x ", ((const uint8_t *)data)[e->slice_bytes + hb]);
++         WLOGM("[BCN-RB] fmt=%d dst=%p slice1 expect16=%s got16=%s",
++               e->fmt, e->dst, e->expect16_slice1, got16s1);
++      }
+       WCHECKV(UnmapMemory2((VkDevice) e->wdev, &(VkMemoryUnmapInfoKHR){
+          .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+          .memory = e->memory,
+@@ -2421,16 +2434,26 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+                 transcode_ok ? "ok" : "fail");
+        }
+ 
+-      /* Diag readback eligibility: first two copies per format. */
++      /* Diag readback eligibility: first two copies per format, plus
++       * every multi-slice copy (base layer > 0, layerCount > 1 or
++       * depth > 1) whose per-format cap was long exhausted. */
+       bool bcn_rb_record = false;
+       char bcn_rb_expect16[64] = {};
++      char bcn_rb_expect16_s1[64] = {};
+       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && dxvm_bcn_rb_count < 24) {
+          static unsigned rb_per_fmt[32] = {};
+          unsigned rb_fmt = (unsigned)wimg->original_format - 131u;
+-         if (rb_fmt < 32 && rb_per_fmt[rb_fmt]++ < 2) {
++         bool rb_multi = region->imageSubresource.baseArrayLayer > 0 ||
++                         layer_count > 1 || region->imageExtent.depth > 1;
++         if (rb_fmt < 32 && (rb_multi || rb_per_fmt[rb_fmt]++ < 2)) {
+             bcn_rb_record = true;
+             for (int hb = 0; hb < 16; hb++)
+                snprintf(bcn_rb_expect16 + hb * 3, sizeof(bcn_rb_expect16) - hb * 3, "%02x ", ((const uint8_t*)dstData)[hb]);
++            if (slices > 1) {
++               const uint8_t *s1 = (const uint8_t*)dstData + (uint64_t)layout.blocks_x * layout.blocks_y * 16;
++               for (int hb = 0; hb < 16; hb++)
++                  snprintf(bcn_rb_expect16_s1 + hb * 3, sizeof(bcn_rb_expect16_s1) - hb * 3, "%02x ", s1[hb]);
++            }
+          }
+       }
+ 
+@@ -2607,7 +2630,12 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+             e->bytes = (uint32_t)staging_size;
+             e->fmt = (int)wimg->original_format;
+             e->dst = (void*)dstImage;
++            e->base_layer = region->imageSubresource.baseArrayLayer;
++            e->layers = layer_count;
++            e->depth = region->imageExtent.depth;
++            e->slice_bytes = slices > 1 ? (uint32_t)((uint64_t)layout.blocks_x * layout.blocks_y * 16) : 0;
+             snprintf(e->expect16, sizeof(e->expect16), "%s", bcn_rb_expect16);
++            snprintf(e->expect16_slice1, sizeof(e->expect16_slice1), "%s", bcn_rb_expect16_s1);
+          }
+       }
+ 
