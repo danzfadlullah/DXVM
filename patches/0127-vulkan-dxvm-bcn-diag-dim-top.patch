@@ -1,0 +1,85 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index edca899..c9e8f05 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -162,6 +162,53 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+             }
+       }
+    }
++   /* Diag experiment (top-level): present arrayed/3D BC views
++    * as storage images regardless of which forwarding path
++    * below would otherwise handle the write. */
++   if (CHECK_FLAG("DXVM_BCN_DIM_DIAG")) {
++      bool has_dim = false;
++      for (uint32_t i = 0; i < descriptorWriteCount && !has_dim; i++) {
++         const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
++         if (!w->pImageInfo || (int)w->descriptorType != (int)VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
++            continue;
++         for (uint32_t j = 0; j < w->descriptorCount; j++) {
++            int vt = dxvm_diag_lookup_bc_view_type(w->pImageInfo[j].imageView);
++            if (vt == VK_IMAGE_VIEW_TYPE_2D_ARRAY || vt == VK_IMAGE_VIEW_TYPE_3D ||
++                vt == VK_IMAGE_VIEW_TYPE_CUBE || vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) {
++               has_dim = true;
++               break;
++            }
++         }
++      }
++      if (has_dim) {
++         struct temporary_objects temp;
++         list_inithead(&temp.objects);
++         VkWriteDescriptorSet *writes2 = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
++                                                    descriptorWriteCount, pDescriptorWrites);
++         for (uint32_t i = 0; i < descriptorWriteCount; i++) {
++            VkWriteDescriptorSet *w = &writes2[i];
++            if (!w->pImageInfo || (int)w->descriptorType != (int)VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
++               continue;
++            VkDescriptorImageInfo *infos2 = TEMP_ARRAY(wdev, &temp, VkDescriptorImageInfo,
++                                                       w->descriptorCount, w->pImageInfo);
++            for (uint32_t j = 0; j < w->descriptorCount; j++) {
++               int vt = dxvm_diag_lookup_bc_view_type(infos2[j].imageView);
++               if (vt == VK_IMAGE_VIEW_TYPE_2D_ARRAY || vt == VK_IMAGE_VIEW_TYPE_3D ||
++                   vt == VK_IMAGE_VIEW_TYPE_CUBE || vt == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) {
++                  w->descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
++                  static unsigned dim2_log_count = 0;
++                  if (dim2_log_count++ < 20)
++                     WLOGM("[BCN-DIM2] view=%p viewType=%d -> STORAGE_IMAGE", (void*)infos2[j].imageView, vt);
++               }
++            }
++            w->pImageInfo = infos2;
++         }
++         CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
++                                     writes2, descriptorCopyCount, pDescriptorCopies));
++         free_temp_objects(&temp);
++         return;
++      }
++   }
+    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+       static unsigned sampler_probe_count = 0;
+       for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+@@ -249,6 +296,26 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+       }
+    }
+ 
++   /* Diag: which forwarding path do BC texture writes take? */
++   {
++      static unsigned path_log_count = 0;
++      bool has_bc = false;
++      int first_bc_type = -1;
++      for (uint32_t i = 0; i < descriptorWriteCount && !has_bc; i++) {
++         const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
++         if (!w->pImageInfo) continue;
++         for (uint32_t j = 0; j < w->descriptorCount; j++) {
++            if (dxvm_diag_lookup_bc_view(w->pImageInfo[j].imageView) != VK_FORMAT_UNDEFINED) {
++               has_bc = true;
++               first_bc_type = (int)w->descriptorType;
++               break;
++            }
++         }
++      }
++      if (has_bc && path_log_count++ < 60)
++         WLOGM("[BCN-PATH] need_null=%d bc_storage=%u count=%u bc_type=%d",
++               need_null ? 1 : 0, bc_storage, descriptorWriteCount, first_bc_type);
++   }
+    VkWriteDescriptorSet *writes = (VkWriteDescriptorSet *) pDescriptorWrites;
+    if (need_null || bc_storage) {
+       dxvm_ensure_null_descriptors(wdev);
