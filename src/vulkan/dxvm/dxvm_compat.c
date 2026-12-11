@@ -175,13 +175,12 @@ DXVM_UpdateDescriptorSets(VkDevice device,
       }
    }
 
-   VkWriteDescriptorSet *writes = (VkWriteDescriptorSet *) pDescriptorWrites;
-   if (need_null || need_convert) {
+   if (need_null) {
       dxvm_ensure_null_descriptors(wdev);
       struct temporary_objects temp;
       list_inithead(&temp.objects);
-      writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
-                          descriptorWriteCount, pDescriptorWrites);
+      VkWriteDescriptorSet *writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
+                           descriptorWriteCount, pDescriptorWrites);
       for (uint32_t i = 0; i < descriptorWriteCount; i++) {
          VkWriteDescriptorSet *w = &writes[i];
          if (w->pBufferInfo) {
@@ -202,7 +201,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                w->pImageInfo);
             for (uint32_t j = 0; j < w->descriptorCount; j++) {
                if (infos[j].sampler == VK_NULL_HANDLE &&
-                    w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                   w->descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                   infos[j].sampler = wdev->null_sampler;
                if (infos[j].imageView == VK_NULL_HANDLE) {
                   infos[j].imageView = wdev->null_image_view;
@@ -221,6 +220,30 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                                   writes, descriptorCopyCount,
                                   pDescriptorCopies));
       free_temp_objects(&temp);
+      return;
+   }
+
+   if (need_convert) {
+      /* Lightweight path: shallow-copy only the writes array (info arrays
+       * are shared read-only) and convert types there. Avoids per-call
+       * allocator churn and null-descriptor ensure work. */
+      VkWriteDescriptorSet stack_writes[32];
+      VkWriteDescriptorSet *writes = stack_writes;
+      struct temporary_objects temp;
+      list_inithead(&temp.objects);
+      if (descriptorWriteCount > 32)
+         writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
+                             descriptorWriteCount, pDescriptorWrites);
+      else
+         memcpy(stack_writes, pDescriptorWrites,
+                sizeof(VkWriteDescriptorSet) * descriptorWriteCount);
+      for (uint32_t i = 0; i < descriptorWriteCount; i++)
+         writes[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)writes[i].descriptorType);
+      CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                  writes, descriptorCopyCount,
+                                  pDescriptorCopies));
+      if (writes != stack_writes)
+         free_temp_objects(&temp);
       return;
    }
 
