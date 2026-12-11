@@ -136,6 +136,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                           const VkCopyDescriptorSet *pDescriptorCopies)
 {
    VK_FROM_HANDLE(dxvm_device, wdev, device);
+   dxvm_diag_log_desc_writes(pDescriptorWrites, descriptorWriteCount, "update");
    bool need_null = false;
    for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];

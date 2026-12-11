@@ -15,6 +15,58 @@
 #include <drm-uapi/drm_fourcc.h>
 #endif
 
+/* Diag (DXVM_BCN_ASTC_DIAG) registry of views on BCn->ASTC images so
+ * descriptor writes binding them can be recognised downstream. */
+static VkImageView diag_bc_views[128];
+static VkFormat diag_bc_view_fmts[128];
+static unsigned diag_bc_view_count;
+
+void dxvm_diag_track_bc_view(VkImageView view, VkFormat fmt)
+{
+   for (unsigned i = 0; i < diag_bc_view_count; i++) {
+      if (diag_bc_views[i] == view) {
+         diag_bc_view_fmts[i] = fmt;
+         return;
+      }
+   }
+   if (diag_bc_view_count < 128) {
+      diag_bc_views[diag_bc_view_count] = view;
+      diag_bc_view_fmts[diag_bc_view_count] = fmt;
+      diag_bc_view_count++;
+   }
+}
+
+static VkFormat dxvm_diag_bc_view_format(VkImageView view)
+{
+   for (unsigned i = 0; i < diag_bc_view_count; i++)
+      if (diag_bc_views[i] == view)
+         return diag_bc_view_fmts[i];
+   return VK_FORMAT_UNDEFINED;
+}
+
+void dxvm_diag_log_desc_writes(const VkWriteDescriptorSet *writes,
+                              uint32_t descriptorWriteCount, const char *via)
+{
+   if (!CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+      return;
+   static unsigned desc_count = 0;
+   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+      const VkWriteDescriptorSet *w = &writes[i];
+      if (!w->pImageInfo)
+         continue;
+      for (uint32_t j = 0; j < w->descriptorCount; j++) {
+         VkFormat fmt = dxvm_diag_bc_view_format(w->pImageInfo[j].imageView);
+         if (fmt != VK_FORMAT_UNDEFINED && desc_count++ < 100) {
+            WLOGM("[BCN-DESC] via=%s set=%p binding=%u+%u type=%d view=%p fmt=%d layout=%d sampler=%p",
+                  via, (void*)w->dstSet, w->dstBinding, w->dstArrayElement + j,
+                  (int)w->descriptorType, (void*)w->pImageInfo[j].imageView,
+                  (int)fmt, (int)w->pImageInfo[j].imageLayout,
+                  (void*)w->pImageInfo[j].sampler);
+         }
+      }
+   }
+}
+
 DXVM_CreateImage(VkDevice _device,
                     const VkImageCreateInfo* pCreateInfo,
                     const VkAllocationCallbacks* pAllocator,
@@ -288,7 +340,10 @@ DXVM_CreateImageView(
             }
         }
     }
-    return CHECK(CreateImageView(device, &ci, pAllocator, pView));
+    VkResult result = CHECK(CreateImageView(device, &ci, pAllocator, pView));
+    if (result == VK_SUCCESS && CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg && wimg->is_bcn_astc)
+        dxvm_diag_track_bc_view(*pView, ci.format);
+    return result;
 }
 
 DXVM_CmdClearDepthStencilImage(
