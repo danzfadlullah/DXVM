@@ -1,0 +1,64 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 3441740..12d3142 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -3245,11 +3245,12 @@ DXVM_CreateShaderModule(VkDevice device,
+          uint32_t *load_ptr = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+          uint32_t *samp_img = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+          uint32_t *samp_res = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
++         uint32_t *samp_imgop = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
+          uint8_t *is_f32 = (uint8_t*)calloc(bound + 1, 1);
+          uint32_t arr_types[64];
+          unsigned arr_count = 0;
+          uint32_t vec2_type = 0;
+-         if (ptr_base && var_type && load_ptr && samp_img && samp_res && is_f32) {
++         if (ptr_base && var_type && load_ptr && samp_img && samp_res && samp_imgop && is_f32) {
+             for (uint32_t wi = 5; wi < words;) {
+                uint32_t w0 = ci.pCode[wi];
+                uint32_t wc = w0 >> 16;
+@@ -3265,8 +3266,10 @@ DXVM_CreateShaderModule(VkDevice device,
+                   load_ptr[ci.pCode[wi + 2]] = ci.pCode[wi + 3];
+                else if (opc == 27 && wc > 2 && ci.pCode[wi + 1] <= bound && ci.pCode[wi + 2] <= bound)
+                   samp_img[ci.pCode[wi + 1]] = ci.pCode[wi + 2];
+-               else if (opc == 86 && wc > 2 && ci.pCode[wi + 2] <= bound)
++               else if (opc == 86 && wc > 3 && ci.pCode[wi + 2] <= bound) {
+                   samp_res[ci.pCode[wi + 2]] = ci.pCode[wi + 1];
++                  samp_imgop[ci.pCode[wi + 2]] = ci.pCode[wi + 3];
++               }
+                else if (opc == 25 && wc > 7 && ci.pCode[wi + 1] <= bound) {
+                   if ((ci.pCode[wi + 3] & 0xFFFF) == 1 && (ci.pCode[wi + 5] & 0xFFFF) == 1 &&
+                       arr_count < 64)
+@@ -3299,6 +3302,14 @@ DXVM_CreateShaderModule(VkDevice device,
+                      uint32_t sid = ci.pCode[wi + 3];
+                      uint32_t stype = (sid <= bound) ? samp_res[sid] : 0;
+                      itype = (stype && stype <= bound) ? samp_img[stype] : 0;
++                     if (!itype && sid <= bound) {
++                        uint32_t imgop = samp_imgop[sid];
++                        uint32_t var = (imgop && imgop <= bound) ? load_ptr[imgop] : load_ptr[sid];
++                        if (var && var <= bound) {
++                           uint32_t ptype = var_type[var];
++                           if (ptype && ptype <= bound) itype = ptr_base[ptype];
++                        }
++                     }
+                   }
+                   bool patched_type = false;
+                   for (unsigned k = 0; itype && k < arr_count; k++)
+@@ -3337,8 +3348,9 @@ DXVM_CreateShaderModule(VkDevice device,
+                   wi += wc;
+                }
+                dimps_spirv[3] = next_id;
++               if (arr_count)
++                  WLOGM("[BCN-DIMPS] arr=%u vec2=%u patched=%u", arr_count, vec2_type ? 1u : 0u, patched_samples);
+                if (patched_samples) {
+-                  WLOGM("[BCN-DIMPS] arrayed types=%u samples=%u vec2type=%u", arr_count, patched_samples, vec2_type);
+                   ci.pCode = dimps_spirv;
+                   ci.codeSize = out * 4;
+                } else {
+@@ -3352,6 +3364,7 @@ DXVM_CreateShaderModule(VkDevice device,
+          free(load_ptr);
+          free(samp_img);
+          free(samp_res);
++         free(samp_imgop);
+          free(is_f32);
+       }
+    }
