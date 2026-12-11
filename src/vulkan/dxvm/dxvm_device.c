@@ -693,6 +693,17 @@ static VKAPI_ATTR void VKAPI_CALL
 dxvm_emulated_CmdPushConstants2(VkCommandBuffer commandBuffer,
                                 const VkPushConstantsInfoKHR* info)
 {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && info->size >= 16) {
+      static unsigned push2_count = 0;
+      if (push2_count++ < 20) {
+         char hex[160] = {};
+         uint32_t n = info->size < 48 ? info->size : 48;
+         for (uint32_t i = 0; i < n; i++)
+            snprintf(hex + i * 3, sizeof(hex) - i * 3, "%02x ", ((const uint8_t*)info->pValues)[i]);
+         WLOGM("[BCN-PUSH2] stage=0x%x off=%u size=%u data=%s",
+               info->stageFlags, info->offset, info->size, hex);
+      }
+   }
    CHECKV(CmdPushConstants(commandBuffer, info->layout, info->stageFlags,
                            info->offset, info->size, info->pValues));
 }

@@ -155,6 +155,27 @@ DXVM_UpdateDescriptorSets(VkDevice device,
          const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
          if (w->pBufferInfo && w->pBufferInfo[0].buffer != VK_NULL_HANDLE && buffer_probe_count++ < 30) {
             WLOGM("[BCN-TYPE] buffer-write raw_type=%d binding=%u", (int)w->descriptorType, w->dstBinding);
+            struct dxvm_buffer *bwbuf = get_dxvm_buffer(wdev, w->pBufferInfo[0].buffer);
+            if (bwbuf && bwbuf->memory != VK_NULL_HANDLE &&
+                w->pBufferInfo[0].offset + 32 <= bwbuf->vk.size) {
+               VkDeviceSize off = bwbuf->memoryOffset + w->pBufferInfo[0].offset;
+               WCHECKV(InvalidateMappedMemoryRanges((VkDevice) wdev, 1, &(VkMappedMemoryRange){
+                  .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+                  .memory = bwbuf->memory, .offset = off, .size = 32 }));
+               void *bdata = NULL;
+               VkMemoryMapInfoKHR bmi = {
+                  .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+                  .memory = bwbuf->memory, .offset = off, .size = 32 };
+               if (WCHECK(MapMemory2((VkDevice) wdev, &bmi, &bdata)) == VK_SUCCESS && bdata) {
+                  char bhex[100] = {};
+                  for (int hb = 0; hb < 32; hb++)
+                     snprintf(bhex + hb * 3, sizeof(bhex) - hb * 3, "%02x ", ((const uint8_t*)bdata)[hb]);
+                  WLOGM("[BCN-UBO] binding=%u off=%llu data=%s", w->dstBinding,
+                        (unsigned long long)w->pBufferInfo[0].offset, bhex);
+                  WCHECKV(UnmapMemory2((VkDevice) wdev, &(VkMemoryUnmapInfoKHR){
+                     .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = bwbuf->memory }));
+               }
+            }
          }
       }
    }
