@@ -1,0 +1,205 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index 59b9cda..b68e901 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -248,7 +248,8 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+                wdev, &temp, VkDescriptorImageInfo, w->descriptorCount,
+                w->pImageInfo);
+             for (uint32_t j = 0; j < w->descriptorCount; j++) {
+-               if (infos[j].sampler == VK_NULL_HANDLE)
++               if (infos[j].sampler == VK_NULL_HANDLE &&
++                   (int)w->descriptorType == 1)
+                   infos[j].sampler = wdev->null_sampler;
+                if (infos[j].imageView == VK_NULL_HANDLE) {
+                   infos[j].imageView = wdev->null_image_view;
+@@ -267,13 +268,9 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+             w->pImageInfo = infos;
+          }
+       }
+-      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG")) {
+-         for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+-            VkWriteDescriptorSet *w = &writes[i];
+-            if ((int)w->descriptorType == 2 && w->pImageInfo &&
+-                dxvm_diag_lookup_bc_view(w->pImageInfo[0].imageView) != VK_FORMAT_UNDEFINED)
+-               w->descriptorType = (VkDescriptorType)1;
+-         }
++      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
++         for (uint32_t i = 0; i < descriptorWriteCount; i++)
++            writes[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)writes[i].descriptorType);
+       }
+       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                   writes, descriptorCopyCount,
+@@ -282,6 +279,34 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+       return;
+    }
+ 
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
++      bool need_convert = false;
++      for (uint32_t i = 0; i < descriptorWriteCount; i++) {
++         int t = (int)pDescriptorWrites[i].descriptorType;
++         if (t >= 0 && t <= 10) { need_convert = true; break; }
++      }
++      if (need_convert) {
++         VkWriteDescriptorSet stack_writes[32];
++         VkWriteDescriptorSet *writes = stack_writes;
++         struct temporary_objects temp;
++         list_inithead(&temp.objects);
++         if (descriptorWriteCount > 32)
++            writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
++                                descriptorWriteCount, pDescriptorWrites);
++         else
++            memcpy(stack_writes, pDescriptorWrites,
++                   sizeof(VkWriteDescriptorSet) * descriptorWriteCount);
++         for (uint32_t i = 0; i < descriptorWriteCount; i++)
++            writes[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)writes[i].descriptorType);
++         CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
++                                     writes, descriptorCopyCount,
++                                     pDescriptorCopies));
++         if (writes != stack_writes)
++            free_temp_objects(&temp);
++         return;
++      }
++   }
++
+    CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                pDescriptorWrites, descriptorCopyCount,
+                                pDescriptorCopies));
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 8cc476e..3d307f4 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2871,12 +2871,11 @@ DXVM_CreateDescriptorSetLayout(VkDevice device,
+    struct temporary_objects temp;
+    list_inithead(&temp.objects);
+    VkDescriptorSetLayoutCreateInfo ci = *pCreateInfo;
+-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG") && pCreateInfo->bindingCount > 0) {
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && pCreateInfo->bindingCount > 0) {
+       VkDescriptorSetLayoutBinding *bindings = TEMP_ARRAY(wdev, &temp, VkDescriptorSetLayoutBinding,
+                                                           pCreateInfo->bindingCount, pCreateInfo->pBindings);
+       for (uint32_t i = 0; i < pCreateInfo->bindingCount; i++)
+-         if ((int)bindings[i].descriptorType == 2)
+-            bindings[i].descriptorType = (VkDescriptorType)1;
++         bindings[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)bindings[i].descriptorType);
+       ci.pBindings = bindings;
+    }
+    VkResult result = CHECK(CreateDescriptorSetLayout(device, &ci, pAllocator, pSetLayout));
+@@ -2893,12 +2892,11 @@ DXVM_CreateDescriptorPool(VkDevice device,
+    struct temporary_objects temp;
+    list_inithead(&temp.objects);
+    VkDescriptorPoolCreateInfo ci = *pCreateInfo;
+-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG") && pCreateInfo->poolSizeCount > 0) {
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && pCreateInfo->poolSizeCount > 0) {
+       VkDescriptorPoolSize *sizes = TEMP_ARRAY(wdev, &temp, VkDescriptorPoolSize,
+                                                pCreateInfo->poolSizeCount, pCreateInfo->pPoolSizes);
+       for (uint32_t i = 0; i < pCreateInfo->poolSizeCount; i++)
+-         if ((int)sizes[i].type == 2)
+-            sizes[i].type = (VkDescriptorType)1;
++         sizes[i].type = (VkDescriptorType)dxvm_desc_type_to_app((int)sizes[i].type);
+       ci.pPoolSizes = sizes;
+    }
+    VkResult result = CHECK(CreateDescriptorPool(device, &ci, pAllocator, pDescriptorPool));
+@@ -3034,7 +3032,95 @@ DXVM_CreateShaderModule(VkDevice device,
+       }
+    }
+ 
+-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
++       /* Diag experiment: DXVK heap-mode shaders declare sampled textures as
++     * storage images (OpTypeImage Sampled=1) while sampling them with
++     * OpImageSample*. Mesa drivers tolerate the mismatch; the Mali blob
++     * returns flat/black. Rewrite Sampled=1 -> 0 for image types actually
++     * consumed through OpSampledImage. */
++    uint32_t *patched_spirv = NULL;
++    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && ci.codeSize > 20) {
++       uint32_t words = ci.codeSize / 4;
++       uint32_t bound = (words > 3) ? ci.pCode[3] : 0;
++       if (words > 5 && ci.pCode[0] == 0x07230203u && bound > 0 && bound < 1000000) {
++          uint32_t *ptr_base = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
++          uint32_t *var_type = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
++          uint32_t *load_ptr = (uint32_t*)calloc(bound + 1, sizeof(uint32_t));
++          uint32_t sampled_img_types[64];
++          unsigned sampled_img_count = 0;
++          if (ptr_base && var_type && load_ptr) {
++             for (uint32_t wi = 5; wi < words;) {
++                uint32_t w0 = ci.pCode[wi];
++                uint32_t wc = w0 >> 16;
++                if (wc == 0) break;
++                uint32_t opc = w0 & 0xFFFF;
++                if (opc == 32 && wc > 3 && ci.pCode[wi + 1] <= bound)
++                   ptr_base[ci.pCode[wi + 1]] = ci.pCode[wi + 3];
++                else if (opc == 59 && wc > 2 && ci.pCode[wi + 2] <= bound)
++                   var_type[ci.pCode[wi + 2]] = ci.pCode[wi + 1];
++                else if (opc == 61 && wc > 3 && ci.pCode[wi + 2] <= bound)
++                   load_ptr[ci.pCode[wi + 2]] = ci.pCode[wi + 3];
++                wi += wc;
++             }
++             for (uint32_t wi = 5; wi < words;) {
++                uint32_t w0 = ci.pCode[wi];
++                uint32_t wc = w0 >> 16;
++                if (wc == 0) break;
++                if ((w0 & 0xFFFF) == 86 && wc > 4) {
++                   uint32_t image_id = ci.pCode[wi + 3];
++                   uint32_t base_type = 0;
++                   if (image_id <= bound && load_ptr[image_id])
++                      image_id = load_ptr[image_id];
++                   if (image_id <= bound && var_type[image_id]) {
++                      uint32_t ptype = var_type[image_id];
++                      if (ptype <= bound)
++                         base_type = ptr_base[ptype];
++                   }
++                   if (base_type && sampled_img_count < 64) {
++                      bool seen = false;
++                      for (unsigned k = 0; k < sampled_img_count; k++)
++                         if (sampled_img_types[k] == base_type) seen = true;
++                      if (!seen) sampled_img_types[sampled_img_count++] = base_type;
++                   }
++                }
++                wi += wc;
++             }
++          }
++          free(ptr_base);
++          free(var_type);
++          free(load_ptr);
++          if (sampled_img_count) {
++             patched_spirv = (uint32_t*)malloc(ci.codeSize);
++             if (patched_spirv) {
++                memcpy(patched_spirv, ci.pCode, ci.codeSize);
++                unsigned patched_count = 0;
++                for (uint32_t wi = 5; wi < words;) {
++                   uint32_t w0 = patched_spirv[wi];
++                   uint32_t wc = w0 >> 16;
++                   if (wc == 0) break;
++                   if ((w0 & 0xFFFF) == 25 && wc > 7) {
++                      for (unsigned k = 0; k < sampled_img_count; k++) {
++                         if (patched_spirv[wi + 1] == sampled_img_types[k] &&
++                             (patched_spirv[wi + 7] & 0xFFFF) == 1) {
++                            patched_spirv[wi + 7] = (patched_spirv[wi + 7] & 0xFFFF0000u);
++                            patched_count++;
++                         }
++                      }
++                   }
++                   wi += wc;
++                }
++                if (patched_count && patched_count <= 64) {
++                   WLOGM("[BCN-SPIRV-PATCH] sampled image types=%u", patched_count);
++                   ci.pCode = patched_spirv;
++                } else {
++                   free(patched_spirv);
++                   patched_spirv = NULL;
++                }
++             }
++          }
++       }
++    }
++
++if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+        static unsigned spirv_log_count = 0;
+        unsigned nSample = 0, nFetch = 0, nRead = 0, nWrite = 0;
+        unsigned nVarUniform = 0, nVarPush = 0, nVarStorage = 0, nVarUniformConst = 0;
+@@ -3092,6 +3178,7 @@ DXVM_CreateShaderModule(VkDevice device,
+     }
+ 
+    const VkResult result = CHECK(CreateShaderModule(device, &ci, pAllocator, pShaderModule));
++   if (patched_spirv) free(patched_spirv);
+ 
+    if (spirv1) free(spirv1);
+    if (spirv2) free(spirv2);
