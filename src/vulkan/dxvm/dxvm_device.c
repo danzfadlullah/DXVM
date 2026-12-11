@@ -905,9 +905,11 @@ static void dxvm_bcn_rb_drain(VkQueue queue)
 DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
                     const VkSubmitInfo* pSubmits, VkFence fence)
 {
-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && submitCount > 0 &&
+       pSubmits[0].pCommandBuffers && pSubmits[0].pCommandBuffers[0]) {
+      VK_FROM_HANDLE(dxvm_command_buffer, scb, pSubmits[0].pCommandBuffers[0]);
       VK_FROM_HANDLE(dxvm_queue, wq, _queue);
-      if (wq) dxvm_diag_apply_ubo_sentinel(wq->device);
+      if (wq && scb) dxvm_diag_apply_ubo_sentinel(wq->device, scb->pool, wq);
    }
    VkResult result = CHECK(QueueSubmit(_queue, submitCount, pSubmits, fence));
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
@@ -918,9 +920,12 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
 DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
                      const VkSubmitInfo2* pSubmits, VkFence fence)
 {
-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && submitCount > 0 &&
+       pSubmits[0].commandBufferInfoCount > 0 &&
+       pSubmits[0].pCommandBufferInfos[0].commandBuffer) {
+      VK_FROM_HANDLE(dxvm_command_buffer, scb, pSubmits[0].pCommandBufferInfos[0].commandBuffer);
       VK_FROM_HANDLE(dxvm_queue, wq, _queue);
-      if (wq) dxvm_diag_apply_ubo_sentinel(wq->device);
+      if (wq && scb) dxvm_diag_apply_ubo_sentinel(wq->device, scb->pool, wq);
    }
    VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
@@ -2887,6 +2892,58 @@ DXVM_CreateDescriptorPool(VkDevice device,
    VkResult result = CHECK(CreateDescriptorPool(device, &ci, pAllocator, pDescriptorPool));
    free_temp_objects(&temp);
    return result;
+}
+
+/* Diag: GPU-path sentinel for tracked UBO texSize slots. Written via a
+ * one-time CmdUpdateBuffer submit right before the application's submit,
+ * so the update is guaranteed GPU-visible regardless of CPU alias
+ * coherence. If the sampled result still ignores texSize, the GPU never
+ * reads texSize from this slot (record-time snapshot by DXVK). */
+struct dxvm_ubo_slot {
+   VkBuffer buffer;
+   VkDeviceMemory memory;
+   VkDeviceSize offset;
+};
+static struct dxvm_ubo_slot dxvm_ubo_slots[64];
+static unsigned dxvm_ubo_slots_count = 0;
+
+void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize buffer_offset)
+{
+   if (dxvm_ubo_slots_count < 64) {
+      dxvm_ubo_slots[dxvm_ubo_slots_count].buffer = buffer;
+      dxvm_ubo_slots[dxvm_ubo_slots_count].memory = memory;
+      dxvm_ubo_slots[dxvm_ubo_slots_count].offset = buffer_offset;
+      dxvm_ubo_slots_count++;
+   }
+}
+
+struct dxvm_ubo_sentinel_args {
+   const struct dxvm_ubo_slot *slots;
+   unsigned count;
+};
+
+static void dxvm_record_sentinel_updates(struct dxvm_command_buffer *cb, void *data)
+{
+   struct dxvm_ubo_sentinel_args *args = (struct dxvm_ubo_sentinel_args*)data;
+   const uint32_t words[2] = { 128, 128 };
+   for (unsigned i = 0; i < args->count; i++) {
+      CHECKV(CmdUpdateBuffer((VkCommandBuffer)cb, args->slots[i].buffer,
+                             args->slots[i].offset, sizeof(words), words));
+   }
+}
+
+void dxvm_diag_apply_ubo_sentinel(struct dxvm_device *wdev, VkCommandPool pool, struct dxvm_queue *queue)
+{
+   if (!dxvm_ubo_slots_count)
+      return;
+   struct dxvm_ubo_sentinel_args args = { dxvm_ubo_slots, dxvm_ubo_slots_count };
+   VkResult result = SubmitOneTimeCommands(wdev, pool, queue,
+                                           dxvm_record_sentinel_updates, &args);
+   static unsigned sentinel_log_count = 0;
+   if (result == VK_SUCCESS && sentinel_log_count++ < 40) {
+      WLOGM("[BCN-UBO-SENTINEL3] GPU-updated %u slots at submit", args.count);
+   }
+   dxvm_ubo_slots_count = 0;
 }
 
 DXVM_CreateShaderModule(VkDevice device,
