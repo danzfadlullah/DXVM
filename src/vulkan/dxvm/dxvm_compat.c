@@ -246,7 +246,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                /* Experiment: BCn sampled writes become combined-image-sampler
                 * with the wrapper point/clamp sampler (separate-sampler
                 * sampled ASTC reads return a flat corner on this driver). */
-               if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && (int)w->descriptorType == 2 &&
+               if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG") && (int)w->descriptorType == 2 &&
                    dxvm_diag_lookup_bc_view(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
                   infos[j].sampler = wdev->null_sampler;
                   infos[j].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -255,7 +255,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
             w->pImageInfo = infos;
          }
       }
-      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG")) {
          for (uint32_t i = 0; i < descriptorWriteCount; i++) {
             VkWriteDescriptorSet *w = &writes[i];
             if ((int)w->descriptorType == 2 && w->pImageInfo &&
