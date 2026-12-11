@@ -696,10 +696,16 @@ dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
     * set, so the draw would read the stale descriptor. Re-issue the
     * tracked uniform-buffer descriptors of each set being bound
     * immediately before forwarding the bind. */
-   {
+   if (!CHECK_FLAG("DXVM_NO_BINDFLUSH")) {
       VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
       for (uint32_t i = 0; i < info->descriptorSetCount; i++)
          dxvm_flush_tracked_ubos((VkDevice)wcb->device, info->pDescriptorSets[i]);
+   } else {
+      static bool flush_disabled_logged = false;
+      if (!flush_disabled_logged) {
+         flush_disabled_logged = true;
+         WLOGM("[BCN-BINDFLUSH-DISABLED] DXVM_NO_BINDFLUSH set, skipping flush");
+      }
    }
    VkPipelineBindPoint bindPoint =
       (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)
@@ -2989,7 +2995,7 @@ unsigned dxvm_flush_tracked_ubos(VkDevice device, VkDescriptorSet set)
       };
       CHECKV(UpdateDescriptorSets(device, 1, &write, 0, NULL));
       static unsigned flush_log_count = 0;
-      if (flush_log_count++ < 20) {
+      if (flush_log_count++ < 200) {
          WLOGM("[BCN-BINDFLUSH] set=%p binding=%u buf=%p off=%llu range=%llu type=%d",
                (void*)set, snapshot[i].binding, (void*)snapshot[i].buffer,
                (unsigned long long)snapshot[i].offset,

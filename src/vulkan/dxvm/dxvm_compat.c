@@ -160,7 +160,7 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                                    w->pBufferInfo[j].offset,
                                    w->pBufferInfo[j].range);
                static unsigned track_log_count = 0;
-               if (track_log_count++ < 20) {
+               if (track_log_count++ < 200) {
                   WLOGM("[BCN-TRACK] set=%p binding=%u type=%d buf=%p off=%llu range=%llu",
                         (void*)w->dstSet, w->dstBinding + j, (int)w->descriptorType,
                         (void*)w->pBufferInfo[j].buffer,
