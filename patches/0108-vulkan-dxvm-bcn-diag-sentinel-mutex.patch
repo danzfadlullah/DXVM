@@ -1,0 +1,60 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 114d239..1498e18 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2906,15 +2906,18 @@ struct dxvm_ubo_slot {
+ };
+ static struct dxvm_ubo_slot dxvm_ubo_slots[64];
+ static unsigned dxvm_ubo_slots_count = 0;
++static simple_mtx_t dxvm_ubo_mutex = SIMPLE_MTX_INITIALIZER;
+ 
+ void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize buffer_offset)
+ {
++   simple_mtx_lock(&dxvm_ubo_mutex);
+    if (dxvm_ubo_slots_count < 64) {
+       dxvm_ubo_slots[dxvm_ubo_slots_count].buffer = buffer;
+       dxvm_ubo_slots[dxvm_ubo_slots_count].memory = memory;
+       dxvm_ubo_slots[dxvm_ubo_slots_count].offset = buffer_offset;
+       dxvm_ubo_slots_count++;
+    }
++   simple_mtx_unlock(&dxvm_ubo_mutex);
+ }
+ 
+ struct dxvm_ubo_sentinel_args {
+@@ -2934,16 +2937,30 @@ static void dxvm_record_sentinel_updates(struct dxvm_command_buffer *cb, void *d
+ 
+ void dxvm_diag_apply_ubo_sentinel(struct dxvm_device *wdev, VkCommandPool pool, struct dxvm_queue *queue)
+ {
+-   if (!dxvm_ubo_slots_count)
++   struct dxvm_ubo_slot snapshot[64];
++   unsigned count = 0;
++   simple_mtx_lock(&dxvm_ubo_mutex);
++   count = dxvm_ubo_slots_count;
++   memcpy(snapshot, dxvm_ubo_slots, sizeof(snapshot[0]) * count);
++   dxvm_ubo_slots_count = 0;
++   simple_mtx_unlock(&dxvm_ubo_mutex);
++   if (!count)
++      return;
++   static unsigned sentinel_log_count = 0;
++   bool log_it = sentinel_log_count++ < 40;
++   if (log_it) {
++      WLOGM("[BCN-UBO-SENTINEL3] enter count=%u pool=%p queue=%p", count, (void*)pool, (void*)queue);
++   }
++   if (!pool || !queue) {
++      if (log_it) WLOGM("[BCN-UBO-SENTINEL3] missing pool/queue, skipping");
+       return;
+-   struct dxvm_ubo_sentinel_args args = { dxvm_ubo_slots, dxvm_ubo_slots_count };
++   }
++   struct dxvm_ubo_sentinel_args args = { snapshot, count };
+    VkResult result = SubmitOneTimeCommands(wdev, pool, queue,
+                                            dxvm_record_sentinel_updates, &args);
+-   static unsigned sentinel_log_count = 0;
+-   if (result == VK_SUCCESS && sentinel_log_count++ < 40) {
+-      WLOGM("[BCN-UBO-SENTINEL3] GPU-updated %u slots at submit", args.count);
++   if (log_it) {
++      WLOGM("[BCN-UBO-SENTINEL3] submit result=%d count=%u", (int)result, count);
+    }
+-   dxvm_ubo_slots_count = 0;
+ }
+ 
+ DXVM_CreateShaderModule(VkDevice device,
