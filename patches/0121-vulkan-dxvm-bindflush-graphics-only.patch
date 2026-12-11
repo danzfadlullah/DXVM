@@ -1,0 +1,20 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 4ad3d91..e4eb4f1 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -696,7 +696,14 @@ dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
+     * set, so the draw would read the stale descriptor. Re-issue the
+     * tracked uniform-buffer descriptors of each set being bound
+     * immediately before forwarding the bind. */
+-   if (!CHECK_FLAG("DXVM_NO_BINDFLUSH")) {
++   /* Graphics binds only: compute dispatches apparently read their
++    * descriptors at execution time (or DXVK orders compute cbuffer
++    * updates before the bind), so flushing there only snapshots the
++    * previous graphics cbuffer into the compute set. On device,
++    * sim_d11_phase2_compute_uav passes with the flush disabled and
++    * fails with it on, while graphics BC sampling needs it. */
++   if (!CHECK_FLAG("DXVM_NO_BINDFLUSH") &&
++       !(info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)) {
+       VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+       for (uint32_t i = 0; i < info->descriptorSetCount; i++)
+          dxvm_flush_tracked_ubos((VkDevice)wcb->device, info->pDescriptorSets[i]);
