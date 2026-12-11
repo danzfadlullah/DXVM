@@ -1,0 +1,23 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 1498e18..2f9b027 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -679,6 +679,18 @@ static VKAPI_ATTR void VKAPI_CALL
+ dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
+                                     const VkBindDescriptorSetsInfoKHR* info)
+ {
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
++      static unsigned bind_log_count = 0;
++      if (bind_log_count++ < 40) {
++         char buf[256] = {};
++         int pos = 0;
++         for (uint32_t i = 0; i < info->descriptorSetCount && pos < 240; i++)
++            pos += snprintf(buf + pos, sizeof(buf) - pos, "%s%p", i ? "," : "", (void*)info->pDescriptorSets[i]);
++         WLOGM("[BCN-BIND2] firstSet=%u count=%u stage=0x%x dynOff=%u sets=%s",
++               info->firstSet, info->descriptorSetCount, info->stageFlags,
++               info->dynamicOffsetCount, buf);
++      }
++   }
+    VkPipelineBindPoint bindPoint =
+       (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)
+          ? VK_PIPELINE_BIND_POINT_COMPUTE
