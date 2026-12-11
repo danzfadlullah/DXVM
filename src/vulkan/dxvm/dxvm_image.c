@@ -44,6 +44,11 @@ static VkFormat dxvm_diag_bc_view_format(VkImageView view)
    return VK_FORMAT_UNDEFINED;
 }
 
+VkFormat dxvm_diag_lookup_bc_view(VkImageView view)
+{
+   return dxvm_diag_bc_view_format(view);
+}
+
 unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,
                               uint32_t descriptorWriteCount, const char *via)
 {

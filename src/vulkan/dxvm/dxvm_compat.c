@@ -179,10 +179,6 @@ DXVM_UpdateDescriptorSets(VkDevice device,
          }
       }
    }
-   bool need_convert_sampled = false;
-   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
-      if ((int)pDescriptorWrites[i].descriptorType == 2) { need_convert_sampled = true; break; }
-   }
    bool need_null = false;
    for (uint32_t i = 0; i < descriptorWriteCount && !need_null; i++) {
       const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
@@ -234,41 +230,30 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                   if (infos[j].imageLayout == VK_IMAGE_LAYOUT_UNDEFINED)
                      infos[j].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                }
+               /* Experiment: BCn sampled writes become combined-image-sampler
+                * with the wrapper point/clamp sampler (separate-sampler
+                * sampled ASTC reads return a flat corner on this driver). */
+               if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && (int)w->descriptorType == 2 &&
+                   dxvm_diag_lookup_bc_view(infos[j].imageView) != VK_FORMAT_UNDEFINED) {
+                  infos[j].sampler = wdev->null_sampler;
+                  infos[j].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+               }
             }
             w->pImageInfo = infos;
          }
       }
-      if (need_convert_sampled) {
-         for (uint32_t i = 0; i < descriptorWriteCount; i++)
-            if ((int)writes[i].descriptorType == 2)
-               writes[i].descriptorType = (VkDescriptorType)1;
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+         for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+            VkWriteDescriptorSet *w = &writes[i];
+            if ((int)w->descriptorType == 2 && w->pImageInfo &&
+                dxvm_diag_lookup_bc_view(w->pImageInfo[0].imageView) != VK_FORMAT_UNDEFINED)
+               w->descriptorType = (VkDescriptorType)1;
+         }
       }
       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                   writes, descriptorCopyCount,
                                   pDescriptorCopies));
       free_temp_objects(&temp);
-      return;
-   }
-
-   if (need_convert_sampled) {
-      VkWriteDescriptorSet stack_writes[32];
-      VkWriteDescriptorSet *writes = stack_writes;
-      struct temporary_objects temp;
-      list_inithead(&temp.objects);
-      if (descriptorWriteCount > 32)
-         writes = TEMP_ARRAY(wdev, &temp, VkWriteDescriptorSet,
-                             descriptorWriteCount, pDescriptorWrites);
-      else
-         memcpy(stack_writes, pDescriptorWrites,
-                sizeof(VkWriteDescriptorSet) * descriptorWriteCount);
-      for (uint32_t i = 0; i < descriptorWriteCount; i++)
-         if ((int)writes[i].descriptorType == 2)
-            writes[i].descriptorType = (VkDescriptorType)1;
-      CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
-                                  writes, descriptorCopyCount,
-                                  pDescriptorCopies));
-      if (writes != stack_writes)
-         free_temp_objects(&temp);
       return;
    }
 
