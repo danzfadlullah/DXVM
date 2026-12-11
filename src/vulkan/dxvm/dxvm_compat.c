@@ -129,6 +129,50 @@ dxvm_ensure_null_descriptors(struct dxvm_device *device)
    simple_mtx_unlock(&device->resource_mutex);
 }
 
+/* Diag: UBO slots seen holding texSize (256,256); sentinel applied at
+ * submit time (dxvm_diag_apply_ubo_sentinel) to win against DXVK refills. */
+static struct { VkDeviceMemory memory; VkDeviceSize offset; } dxvm_ubo_slots[64];
+static unsigned dxvm_ubo_slots_count = 0;
+
+static void dxvm_diag_track_ubo_slot(VkDeviceMemory memory, VkDeviceSize offset)
+{
+   if (dxvm_ubo_slots_count < 64) {
+      dxvm_ubo_slots[dxvm_ubo_slots_count].memory = memory;
+      dxvm_ubo_slots[dxvm_ubo_slots_count].offset = offset;
+      dxvm_ubo_slots_count++;
+   }
+}
+
+void dxvm_diag_apply_ubo_sentinel(struct dxvm_device *wdev)
+{
+   if (!dxvm_ubo_slots_count)
+      return;
+   static unsigned sentinel_log_count = 0;
+   for (unsigned i = 0; i < dxvm_ubo_slots_count; i++) {
+      VkDeviceMemory memory = dxvm_ubo_slots[i].memory;
+      VkDeviceSize offset = dxvm_ubo_slots[i].offset;
+      void *data = NULL;
+      VkMemoryMapInfoKHR bmi = {
+         .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+         .memory = memory, .offset = offset, .size = 8 };
+      if (WCHECK(MapMemory2((VkDevice) wdev, &bmi, &data)) != VK_SUCCESS || !data)
+         continue;
+      if (((const uint32_t*)data)[0] == 256 && ((const uint32_t*)data)[1] == 256) {
+         ((uint32_t*)data)[0] = 128;
+         ((uint32_t*)data)[1] = 128;
+         WCHECKV(FlushMappedMemoryRanges((VkDevice) wdev, 1, &(VkMappedMemoryRange){
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = memory, .offset = offset, .size = 8 }));
+         if (sentinel_log_count++ < 40)
+            WLOGM("[BCN-UBO-SENTINEL2] off=%llu texSize 256->128 at submit",
+                  (unsigned long long)offset);
+      }
+      WCHECKV(UnmapMemory2((VkDevice) wdev, &(VkMemoryUnmapInfoKHR){
+         .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = memory }));
+   }
+   dxvm_ubo_slots_count = 0;
+}
+
 DXVM_UpdateDescriptorSets(VkDevice device,
                           uint32_t descriptorWriteCount,
                           const VkWriteDescriptorSet *pDescriptorWrites,
@@ -172,19 +216,11 @@ DXVM_UpdateDescriptorSets(VkDevice device,
                      snprintf(bhex + hb * 3, sizeof(bhex) - hb * 3, "%02x ", ((const uint8_t*)bdata)[hb]);
                   WLOGM("[BCN-UBO] binding=%u off=%llu data=%s", w->dstBinding,
                         (unsigned long long)w->pBufferInfo[0].offset, bhex);
-                  /* Experiment: if the first two words are texSize (256,256),
-                   * overwrite with sentinel (128,128). If the sampled image
-                   * changes (2x zoom), texSize reaches the GPU via this UBO;
-                   * if the dump is unchanged, it never does. */
-                  if (((const uint32_t*)bdata)[0] == 256 && ((const uint32_t*)bdata)[1] == 256) {
-                     ((uint32_t*)bdata)[0] = 128;
-                     ((uint32_t*)bdata)[1] = 128;
-                     WLOGM("[BCN-UBO-SENTINEL] binding=%u off=%llu texSize 256->128",
-                           w->dstBinding, (unsigned long long)w->pBufferInfo[0].offset);
-                     WCHECKV(FlushMappedMemoryRanges((VkDevice) wdev, 1, &(VkMappedMemoryRange){
-                        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-                        .memory = bwbuf->memory, .offset = off, .size = 32 }));
-                  }
+                  /* Track slots holding texSize (256,256); the sentinel
+                   * overwrite itself happens at QueueSubmit time so a
+                   * later DXVK refill of the slot cannot race it. */
+                  if (((const uint32_t*)bdata)[0] == 256 && ((const uint32_t*)bdata)[1] == 256)
+                     dxvm_diag_track_ubo_slot(bwbuf->memory, off);
                   WCHECKV(UnmapMemory2((VkDevice) wdev, &(VkMemoryUnmapInfoKHR){
                      .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = bwbuf->memory }));
                }

@@ -905,6 +905,10 @@ static void dxvm_bcn_rb_drain(VkQueue queue)
 DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
                     const VkSubmitInfo* pSubmits, VkFence fence)
 {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      VK_FROM_HANDLE(dxvm_queue, wq, _queue);
+      if (wq) dxvm_diag_apply_ubo_sentinel(wq->device);
+   }
    VkResult result = CHECK(QueueSubmit(_queue, submitCount, pSubmits, fence));
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
       dxvm_bcn_rb_drain(_queue);
@@ -914,6 +918,10 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
 DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
                      const VkSubmitInfo2* pSubmits, VkFence fence)
 {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+      VK_FROM_HANDLE(dxvm_queue, wq, _queue);
+      if (wq) dxvm_diag_apply_ubo_sentinel(wq->device);
+   }
    VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
       dxvm_bcn_rb_drain(_queue);
