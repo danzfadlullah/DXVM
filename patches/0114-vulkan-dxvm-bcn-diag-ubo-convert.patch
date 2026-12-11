@@ -1,0 +1,75 @@
+diff --git a/src/vulkan/dxvm/dxvm_compat.c b/src/vulkan/dxvm/dxvm_compat.c
+index 6ada311..e9bea9c 100644
+--- a/src/vulkan/dxvm/dxvm_compat.c
++++ b/src/vulkan/dxvm/dxvm_compat.c
+@@ -268,9 +268,10 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+             w->pImageInfo = infos;
+          }
+       }
+-      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG")) {
++      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+          for (uint32_t i = 0; i < descriptorWriteCount; i++)
+-            writes[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)writes[i].descriptorType);
++            if ((int)writes[i].descriptorType == 6)
++               writes[i].descriptorType = (VkDescriptorType)5;
+       }
+       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                   writes, descriptorCopyCount,
+@@ -279,11 +280,11 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+       return;
+    }
+ 
+-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG")) {
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+       bool need_convert = false;
+       for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+          int t = (int)pDescriptorWrites[i].descriptorType;
+-         if (t >= 0 && t <= 10) { need_convert = true; break; }
++         if (t == 6) { need_convert = true; break; }
+       }
+       if (need_convert) {
+          VkWriteDescriptorSet stack_writes[32];
+@@ -297,7 +298,8 @@ DXVM_UpdateDescriptorSets(VkDevice device,
+             memcpy(stack_writes, pDescriptorWrites,
+                    sizeof(VkWriteDescriptorSet) * descriptorWriteCount);
+          for (uint32_t i = 0; i < descriptorWriteCount; i++)
+-            writes[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)writes[i].descriptorType);
++            if ((int)writes[i].descriptorType == 6)
++               writes[i].descriptorType = (VkDescriptorType)5;
+          CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
+                                      writes, descriptorCopyCount,
+                                      pDescriptorCopies));
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 80fd0a6..1a2d708 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2871,11 +2871,12 @@ DXVM_CreateDescriptorSetLayout(VkDevice device,
+    struct temporary_objects temp;
+    list_inithead(&temp.objects);
+    VkDescriptorSetLayoutCreateInfo ci = *pCreateInfo;
+-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG") && pCreateInfo->bindingCount > 0) {
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && pCreateInfo->bindingCount > 0) {
+       VkDescriptorSetLayoutBinding *bindings = TEMP_ARRAY(wdev, &temp, VkDescriptorSetLayoutBinding,
+                                                           pCreateInfo->bindingCount, pCreateInfo->pBindings);
+       for (uint32_t i = 0; i < pCreateInfo->bindingCount; i++)
+-         bindings[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)bindings[i].descriptorType);
++         if ((int)bindings[i].descriptorType == 6)
++            bindings[i].descriptorType = (VkDescriptorType)5;
+       ci.pBindings = bindings;
+    }
+    VkResult result = CHECK(CreateDescriptorSetLayout(device, &ci, pAllocator, pSetLayout));
+@@ -2892,11 +2893,12 @@ DXVM_CreateDescriptorPool(VkDevice device,
+    struct temporary_objects temp;
+    list_inithead(&temp.objects);
+    VkDescriptorPoolCreateInfo ci = *pCreateInfo;
+-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG") && pCreateInfo->poolSizeCount > 0) {
++   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && pCreateInfo->poolSizeCount > 0) {
+       VkDescriptorPoolSize *sizes = TEMP_ARRAY(wdev, &temp, VkDescriptorPoolSize,
+                                                pCreateInfo->poolSizeCount, pCreateInfo->pPoolSizes);
+       for (uint32_t i = 0; i < pCreateInfo->poolSizeCount; i++)
+-         sizes[i].type = (VkDescriptorType)dxvm_desc_type_to_app((int)sizes[i].type);
++         if ((int)sizes[i].type == 6)
++            sizes[i].type = (VkDescriptorType)5;
+       ci.pPoolSizes = sizes;
+    }
+    VkResult result = CHECK(CreateDescriptorPool(device, &ci, pAllocator, pDescriptorPool));

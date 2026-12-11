@@ -268,9 +268,10 @@ DXVM_UpdateDescriptorSets(VkDevice device,
             w->pImageInfo = infos;
          }
       }
-      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG")) {
+      if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
          for (uint32_t i = 0; i < descriptorWriteCount; i++)
-            writes[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)writes[i].descriptorType);
+            if ((int)writes[i].descriptorType == 6)
+               writes[i].descriptorType = (VkDescriptorType)5;
       }
       CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                   writes, descriptorCopyCount,
@@ -279,11 +280,11 @@ DXVM_UpdateDescriptorSets(VkDevice device,
       return;
    }
 
-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG")) {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
       bool need_convert = false;
       for (uint32_t i = 0; i < descriptorWriteCount; i++) {
          int t = (int)pDescriptorWrites[i].descriptorType;
-         if (t >= 0 && t <= 10) { need_convert = true; break; }
+         if (t == 6) { need_convert = true; break; }
       }
       if (need_convert) {
          VkWriteDescriptorSet stack_writes[32];
@@ -297,7 +298,8 @@ DXVM_UpdateDescriptorSets(VkDevice device,
             memcpy(stack_writes, pDescriptorWrites,
                    sizeof(VkWriteDescriptorSet) * descriptorWriteCount);
          for (uint32_t i = 0; i < descriptorWriteCount; i++)
-            writes[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)writes[i].descriptorType);
+            if ((int)writes[i].descriptorType == 6)
+               writes[i].descriptorType = (VkDescriptorType)5;
          CHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
                                      writes, descriptorCopyCount,
                                      pDescriptorCopies));

@@ -2871,11 +2871,12 @@ DXVM_CreateDescriptorSetLayout(VkDevice device,
    struct temporary_objects temp;
    list_inithead(&temp.objects);
    VkDescriptorSetLayoutCreateInfo ci = *pCreateInfo;
-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG") && pCreateInfo->bindingCount > 0) {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && pCreateInfo->bindingCount > 0) {
       VkDescriptorSetLayoutBinding *bindings = TEMP_ARRAY(wdev, &temp, VkDescriptorSetLayoutBinding,
                                                           pCreateInfo->bindingCount, pCreateInfo->pBindings);
       for (uint32_t i = 0; i < pCreateInfo->bindingCount; i++)
-         bindings[i].descriptorType = (VkDescriptorType)dxvm_desc_type_to_app((int)bindings[i].descriptorType);
+         if ((int)bindings[i].descriptorType == 6)
+            bindings[i].descriptorType = (VkDescriptorType)5;
       ci.pBindings = bindings;
    }
    VkResult result = CHECK(CreateDescriptorSetLayout(device, &ci, pAllocator, pSetLayout));
@@ -2892,11 +2893,12 @@ DXVM_CreateDescriptorPool(VkDevice device,
    struct temporary_objects temp;
    list_inithead(&temp.objects);
    VkDescriptorPoolCreateInfo ci = *pCreateInfo;
-   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && CHECK_FLAG("DXVM_BCN_COMBINED_DIAG") && pCreateInfo->poolSizeCount > 0) {
+   if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && pCreateInfo->poolSizeCount > 0) {
       VkDescriptorPoolSize *sizes = TEMP_ARRAY(wdev, &temp, VkDescriptorPoolSize,
                                                pCreateInfo->poolSizeCount, pCreateInfo->pPoolSizes);
       for (uint32_t i = 0; i < pCreateInfo->poolSizeCount; i++)
-         sizes[i].type = (VkDescriptorType)dxvm_desc_type_to_app((int)sizes[i].type);
+         if ((int)sizes[i].type == 6)
+            sizes[i].type = (VkDescriptorType)5;
       ci.pPoolSizes = sizes;
    }
    VkResult result = CHECK(CreateDescriptorPool(device, &ci, pAllocator, pDescriptorPool));
