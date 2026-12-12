@@ -2758,6 +2758,11 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             WLOGE("BCn->RGBA8 decode failed for format=%d (zero-filling staging)", wimg->original_format);
             memset(dstData, 0, (size_t)staging_size);
          }
+         char arr_rb_expect[64] = {};
+         if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
+            for (int hb = 0; hb < 16; hb++)
+               snprintf(arr_rb_expect + hb * 3, sizeof(arr_rb_expect) - hb * 3, "%02x ", ((const uint8_t *)dstData)[hb]);
+         }
          WLOGM("[BCN-ARRAYRGBA] fmt=%d slices=%u staging=%llu ok=%d",
                (int)wimg->original_format, slices, (unsigned long long)staging_size,
                decode_ok ? 1 : 0);
@@ -2815,6 +2820,67 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                lr.imageExtent.depth = 1;
                WLOGM("[BCN-SPLIT] layer copy L=%u img=%p off=%llu fmt=%d", dst_layer, (void *)wimg->layer_images[dst_layer], (unsigned long long)lr.bufferOffset, (int)wimg->format);
                CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, wimg->layer_images[dst_layer], dstImageLayout, 1, &lr));
+            }
+         }
+         if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg->layer_image_count > 0 && dxvm_bcn_rb_count < 24) {
+            VkImage layer_img0 = wimg->layer_images[region->imageSubresource.baseArrayLayer];
+            VkBuffer rbBuffer;
+            VkDeviceMemory rbMemory;
+            if (CreateStagingBuffer(_device, slice_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    &rbBuffer, &rbMemory) == VK_SUCCESS) {
+               TRACK_STAGING(_device, BUFFER, rbBuffer, wimg);
+               TRACK_STAGING(_device, DEVICE_MEMORY, rbMemory, wimg);
+               VkImageMemoryBarrier to_src = {
+                  .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                  .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                  .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                  .oldLayout = dstImageLayout,
+                  .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                  .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                  .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                  .image = layer_img0,
+                  .subresourceRange = {
+                     .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                     .baseMipLevel = region->imageSubresource.mipLevel,
+                     .levelCount = 1,
+                     .baseArrayLayer = 0,
+                     .layerCount = 1,
+                  },
+               };
+               CHECKV(CmdPipelineBarrier(commandBuffer,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                  0, NULL, 0, NULL, 1, &to_src));
+               VkBufferImageCopy rb_region = { 0 };
+               rb_region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+               rb_region.imageSubresource.mipLevel = region->imageSubresource.mipLevel;
+               rb_region.imageSubresource.baseArrayLayer = 0;
+               rb_region.imageSubresource.layerCount = 1;
+               rb_region.imageExtent.width = region->imageExtent.width;
+               rb_region.imageExtent.height = region->imageExtent.height;
+               rb_region.imageExtent.depth = 1;
+               CHECKV(CmdCopyImageToBuffer(commandBuffer, layer_img0,
+                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rbBuffer, 1, &rb_region));
+               VkImageMemoryBarrier back = to_src;
+               back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+               back.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+               back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+               back.newLayout = dstImageLayout;
+               CHECKV(CmdPipelineBarrier(commandBuffer,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                  0, NULL, 0, NULL, 1, &back));
+               struct dxvm_bcn_rb_entry *e = &dxvm_bcn_rb_pending[dxvm_bcn_rb_count++];
+               e->wdev = _device;
+               e->memory = rbMemory;
+               e->bytes = slice_bytes;
+               e->fmt = (int)wimg->original_format;
+               e->dst = (void *)layer_img0;
+               e->base_layer = region->imageSubresource.baseArrayLayer;
+               e->layers = 1;
+               e->depth = 1;
+               e->slice_bytes = 0;
+               snprintf(e->expect16, sizeof(e->expect16), "%s", arr_rb_expect);
+               e->expect16_slice1[0] = '\0';
             }
          }
       }
