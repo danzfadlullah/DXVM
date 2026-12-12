@@ -1,0 +1,45 @@
+diff --git a/src/vulkan/dxvm/dxvm_present.c b/src/vulkan/dxvm/dxvm_present.c
+index e59b5e6..27c4323 100644
+--- a/src/vulkan/dxvm/dxvm_present.c
++++ b/src/vulkan/dxvm/dxvm_present.c
+@@ -1,6 +1,8 @@
+ #include "dxvm_private.h"
+ #include "dxvm_entrypoints.h"
+ #include "dxvm_log.h"
++#include "dxvm_checks.h"
++#include "dxvm_trampolines.h"
+ #include "wsi_common_entrypoints.h"
+ 
+ static unsigned dxvm_present_logged;
+@@ -54,8 +56,30 @@ dxvm_AcquireNextImageKHR(VkDevice device,
+    }
+    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
+                                              semaphore, fence, pImageIndex);
+-   if (result == VK_SUCCESS)
++   if (result == VK_SUCCESS) {
+       dxvm_present_armed = true;
++      /* Mesa WSI only signals the acquire semaphore through the
++       * explicit-sync temporary attached to Mesa vk_semaphore
++       * objects, which DXVM's passthrough handles are not. With
++       * supported_sync_types == NULL (DXVM never sets it) the WSI
++       * signal is a no-op and the presenter submit waits forever
++       * (observed on PanVK). Signal the binary acquire semaphore
++       * ourselves through the normal dispatch so the downstream
++       * submit can proceed. */
++      if (semaphore != VK_NULL_HANDLE) {
++         VkSemaphoreSignalInfo siginfo = {
++            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
++            .semaphore = semaphore,
++            .value = 1,
++         };
++         VkResult sigres = CHECK(SignalSemaphore(device, &siginfo));
++         if (sigres != VK_SUCCESS || dxvm_acquire_logged < 64) {
++            dxvm_acquire_logged++;
++            WLOGE("AcquireNextImageKHR manualSignal result=%d semaphore=%p",
++                  sigres, (void *)semaphore);
++         }
++      }
++   }
+ 
+    if (result != VK_SUCCESS || dxvm_acquire_logged < 8) {
+       dxvm_acquire_logged++;
