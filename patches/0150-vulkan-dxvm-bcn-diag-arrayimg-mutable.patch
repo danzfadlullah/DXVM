@@ -1,0 +1,36 @@
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index 7a05f0e..daf6778 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -237,7 +237,16 @@ DXVM_CreateImage(VkDevice _device,
+                          | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                          | VK_IMAGE_USAGE_SAMPLED_BIT;
+       create_info->flags &= 0xffffff7f;
+-      create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++      /* Diag experiment (DXVM_BCN_ARRAYIMG_DIAG): create arrayed
++       * ASTC replacements without mutable-format/view-format list.
++       * Plain RGBA arrays sample correctly through the same stack
++       * while BC array views (mutable ASTC replacements) read zero
++       * in every view/shader form; if the mutable-format creation
++       * is what the blob mishandles for arrayed ASTC images, this
++       * path samples. UNORM-only views are unaffected. */
++      const bool arrayimg_diag = CHECK_FLAG("DXVM_BCN_ARRAYIMG_DIAG") && create_info->arrayLayers > 1;
++      if (!arrayimg_diag)
++         create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+       view_format = new_format;
+ 
+       /* Advertise both the linear and sRGB ASTC view formats. The image stays
+@@ -257,8 +266,13 @@ DXVM_CreateImage(VkDevice _device,
+             {
+                VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
+                if (ext->pViewFormats && ext->viewFormatCount != 0) {
++                  if (arrayimg_diag) {
++                     ext->viewFormatCount = 0;
++                     ext->pViewFormats = NULL;
++                  } else {
+                   ext->viewFormatCount = astc_view_format_count;
+                   ext->pViewFormats = astc_view_formats;
++                  }
+                }
+             }
+             break;
