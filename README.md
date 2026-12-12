@@ -21,8 +21,9 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 
 ## Status
 
-**v0.5.17** is the current release (DXVK 2.x/3.x support line).
+**v0.5.18** is the current release (DXVK 2.x/3.x support line).
 
+- **Legacy pure path repaired (v0.5.18).** The `pure` BCn path (CPU decode to RGBA8) again handles BC6H/BC7, odd sizes and 3D uploads correctly; BC7 sRGB views land on the sRGB format. Remaining pure-only quirks: `lifecycle`/`image_to_image` cases fail.
 - **BCn path selector (v0.5.17).** `DXVM_BCN_PATH=full|hybrid|pure` chooses the emulation path (default `full`); the hybrid RGBA8 route for array/3D textures remains opt-in for full-array SRV sampling, which the ASTC path also handles. Legacy aliases `DXVM_BCN_LEGACY=1` (=pure) and `DXVM_NO_ARRAY_RGBA=1` (=full) still work.
 - **Array/3D BCn textures route to RGBA8 by default (v0.5.16).** Sampled reads of arrayed ASTC images return zero on the Mali blob, and per-layer SRV sampling of BC arrays stays black in every form; arrayed/3D BC textures are therefore decoded to RGBA8 images instead (kill-switch `DXVM_NO_ARRAY_RGBA=1`). Full-array SRV sampling validates correctly; 2D BCn textures keep the full ASTC transcode.
 - **DX9 no longer dies on FFP/instancing pipelines (v0.5.15).** DXVK-D3D9 fixed-function pipelines with many dummy attributes on an instance-rate binding crashed the Mali compiler; the wrapper now refuses that exact signature gracefully (kill-switch `DXVM_NO_DX9_PIPE_GUARD=1`), so the DX9 suite completes with those cases failing instead of the process dying. DX11/DX12 are unaffected.
@@ -38,13 +39,13 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 - **BCn upload reads go through the app's own mapping**, and staging buffers are destroyed only after the queue drains. That removed intermittent texture corruption and flicker under DXVK 3.1.1.
 - The validated DXVK 1.10.3 path still works.
 
-Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.17`.
+Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.18`.
 
 *DXVM is currently validated only on the device above. Results on other Mali GPUs or driver versions may differ and should be treated as experimental; please report what you observe.*
 
 ## Quick start
 
-1. Download `dxvm-v0.5.17.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Download `dxvm-v0.5.18.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the container imagefs root.
 3. Select **DXVM** as the Vulkan wrapper for the container or game.
 
@@ -153,7 +154,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.17.tzst
+  --out dxvm-v0.5.18.tzst
 ```
 
 Host smoke builds and the entrypoint, dispatch, and contract tests live in `tests/dxvm/` and `scripts/verify_dxvm.sh`.
@@ -163,15 +164,15 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 ## Known limitations
 
 - BC4 and BC5 (ATI1/ATI2) verification on D3D9 still reports a mismatch. The BCn to ASTC transcode itself is verified correct; the difference is in the D3D9 sampling and readback path.
-- BCn texture-array and 3D views sampled through per-layer SRVs still render black; full-array SRV sampling works on the ASTC path (v0.5.17 default) and via the RGBA8 route (`DXVM_BCN_PATH=hybrid`). 2D BCn sampling is correct.
+- BCn texture-array and 3D views sampled through per-layer SRVs still render black; full-array SRV sampling works on the ASTC path (v0.5.18 default) and via the RGBA8 route (`DXVM_BCN_PATH=hybrid`). 2D BCn sampling is correct.
 - Native AHB present (`DXVM_WSI_AHB=1`) can freeze Need for Speed Most Wanted under DXVK 3.1.1. Leave the default software WSI for that title.
 - D3D12 needs vkd3d-proton, not DXVK.
 
 ## Branches and releases
 
-- `main`: v0.5.17, the DXVK 2.x/3.x source line.
+- `main`: v0.5.18, the DXVK 2.x/3.x source line.
 - `mesa`: full Mesa tree with the DXVM patches applied; this builds the wrapper.
-- Release tag `dxvm-v0.5.17` is the current release.
+- Release tag `dxvm-v0.5.18` is the current release.
 
 ## Credits and license
 
