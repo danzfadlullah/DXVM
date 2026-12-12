@@ -225,7 +225,7 @@ DXVM_CreateImage(VkDevice _device,
        * ASTC replacements (same usage/flags treatment) but with an
        * RGBA8 format, isolating image creation from the legacy
        * branch's usage/mutable additions. */
-      const bool array_rgba_diag = (CHECK_FLAG("DXVM_BCN_ARRAY_RGBA_DIAG") && (pCreateInfo->arrayLayers > 1 || pCreateInfo->imageType == VK_IMAGE_TYPE_3D) && original_format != VK_FORMAT_BC6H_UFLOAT_BLOCK && original_format != VK_FORMAT_BC6H_SFLOAT_BLOCK);
+      const bool array_rgba_diag = (!CHECK_FLAG("DXVM_NO_ARRAY_RGBA") && (pCreateInfo->arrayLayers > 1 || pCreateInfo->imageType == VK_IMAGE_TYPE_3D) && original_format != VK_FORMAT_BC6H_UFLOAT_BLOCK && original_format != VK_FORMAT_BC6H_SFLOAT_BLOCK);
       if (array_rgba_diag) {
          const bool orig_is_srgb =
             original_format == VK_FORMAT_BC1_RGB_SRGB_BLOCK ||
@@ -363,7 +363,7 @@ DXVM_CreateImage(VkDevice _device,
    wimg->original_format = original_format;
    wimg->format = new_format;
    wimg->is_bcn_emulated = emulate_bcn;
-   wimg->is_bcn_array_rgba = emulate_bcn && (CHECK_FLAG("DXVM_BCN_ARRAY_RGBA_DIAG") && (pCreateInfo->arrayLayers > 1 || pCreateInfo->imageType == VK_IMAGE_TYPE_3D) && original_format != VK_FORMAT_BC6H_UFLOAT_BLOCK && original_format != VK_FORMAT_BC6H_SFLOAT_BLOCK);
+   wimg->is_bcn_array_rgba = emulate_bcn && (!CHECK_FLAG("DXVM_NO_ARRAY_RGBA") && (pCreateInfo->arrayLayers > 1 || pCreateInfo->imageType == VK_IMAGE_TYPE_3D) && original_format != VK_FORMAT_BC6H_UFLOAT_BLOCK && original_format != VK_FORMAT_BC6H_SFLOAT_BLOCK);
    wimg->is_bcn_astc = emulate_bcn && dxvm_bcn_astc_enabled() && !wimg->is_bcn_array_rgba;
    if (wimg->is_bcn_array_rgba)
       WLOGM("[BCN-ARRAYRGBA] routed image fmt_out=%d arrays=%u type=%d", (int)new_format, pCreateInfo->arrayLayers, (int)pCreateInfo->imageType);
