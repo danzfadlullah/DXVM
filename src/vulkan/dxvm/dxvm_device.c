@@ -3878,6 +3878,24 @@ DXVM_CreateGraphicsPipelines(
    }
 
    if (result == VK_SUCCESS) {
+      const char *gv4 = getenv("DXVM_DX9_PIPE_GUARD");
+      if (gv4 && atoi(gv4) >= 4) {
+         for (uint32_t i = 0; i < createInfoCount && result == VK_SUCCESS; i++) {
+            const VkPipelineVertexInputStateCreateInfo *vis = pCreateInfos[i].pVertexInputState;
+            bool instanced = false;
+            if (vis) {
+               for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++)
+                  if (vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+                     instanced = true;
+            }
+            if (instanced) {
+               WLOGM("[DX9PIPE-GUARD] mode=4 rejecting pipeline%u with instance-rate binding", i);
+               result = VK_ERROR_VALIDATION_FAILED_EXT;
+            }
+         }
+      }
+   }
+   if (result == VK_SUCCESS) {
       for (uint32_t i = 0; i < createInfoCount; i++) {
          if (CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG"))
             dxvm_diag_log_graphics_pipeline(&create_infos[i], i);
