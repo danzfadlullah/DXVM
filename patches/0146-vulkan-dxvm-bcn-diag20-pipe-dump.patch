@@ -1,0 +1,67 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 352bf51..ca9ff1a 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -3662,6 +3662,51 @@ dxvm_patch_pipeline_dxvk3(struct dxvm_device *wdev,
+    }
+ }
+ 
++static void
++dxvm_diag_log_graphics_pipeline(const VkGraphicsPipelineCreateInfo *ci, uint32_t idx)
++{
++   static unsigned dump_count;
++   if (dump_count++ >= 120)
++      return;
++   const VkPipelineVertexInputStateCreateInfo *vis = ci->pVertexInputState;
++   uint32_t instAttrs = 0;
++   bool hasDivisor = false;
++   if (vis) {
++      for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
++         for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
++            if (vis->pVertexBindingDescriptions[b].binding == vis->pVertexAttributeDescriptions[a].binding &&
++                vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
++               instAttrs++;
++         }
++      }
++   }
++   int32_t fmt0 = -1;
++   for (const VkBaseInStructure *item = ci->pNext; item; item = item->pNext) {
++      if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT)
++         hasDivisor = true;
++      if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) {
++         const VkPipelineRenderingCreateInfo *ri = (const VkPipelineRenderingCreateInfo *)item;
++         if (ri->colorAttachmentCount)
++            fmt0 = (int32_t)ri->pColorAttachmentFormats[0];
++      }
++   }
++   WLOGM("[DX9PIPE] pipe%u stages=%u vtxBind=%u vtxAttr=%u instAttrs=%u divisor=%d fmt0=%d",
++         idx, ci->stageCount,
++         vis ? vis->vertexBindingDescriptionCount : 0,
++         vis ? vis->vertexAttributeDescriptionCount : 0,
++         instAttrs, hasDivisor ? 1 : 0, fmt0);
++   if (vis && vis->vertexAttributeDescriptionCount > 4) {
++      for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
++         const VkVertexInputAttributeDescription *at = &vis->pVertexAttributeDescriptions[a];
++         WLOGM("[DX9PIPE]  attr%u loc=%u bind=%u fmt=%d off=%u", a, at->location, at->binding, (int)at->format, at->offset);
++      }
++      for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
++         const VkVertexInputBindingDescription *bd = &vis->pVertexBindingDescriptions[b];
++         WLOGM("[DX9PIPE]  bind%u stride=%u rate=%d", b, bd->stride, (int)bd->inputRate);
++      }
++   }
++}
++
+ DXVM_CreateGraphicsPipelines(
+     VkDevice device,
+     VkPipelineCache pipelineCache,
+@@ -3747,6 +3792,10 @@ DXVM_CreateGraphicsPipelines(
+       }
+    }
+ 
++   if (result == VK_SUCCESS && CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG")) {
++      for (uint32_t i = 0; i < createInfoCount; i++)
++         dxvm_diag_log_graphics_pipeline(&create_infos[i], i);
++   }
+    /* The Mali blob compiler access-violates (null+0x40) inside
+     * vkCreateGraphicsPipelines for DXVK-d3d9 FFP pipelines whose
+     * vertex input has instance-rate bindings but no
