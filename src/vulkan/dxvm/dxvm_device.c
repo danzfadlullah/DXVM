@@ -283,6 +283,27 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColors);
    DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColorWithoutFormat);
 
+   {
+      const char *bad_name = NULL;
+      int bad_idx = -2, bad_sup = -1, bad_base = -1;
+      for (uint32_t ei = 0; ei < pCreateInfo->enabledExtensionCount; ei++) {
+         int idx = -1;
+         for (int i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++)
+            if (strcmp(vk_device_extensions[i].extensionName,
+                       pCreateInfo->ppEnabledExtensionNames[ei]) == 0) { idx = i; break; }
+         int sup = idx >= 0 ? (int)physical_device->vk.supported_extensions.extensions[idx] : -1;
+         int base = idx >= 0 ? (int)physical_device->base_supported_extensions.extensions[idx] : -1;
+         if (idx < 0 || !sup) {
+            bad_name = pCreateInfo->ppEnabledExtensionNames[ei];
+            bad_idx = idx; bad_sup = sup; bad_base = base;
+            break;
+         }
+      }
+      WLOGE("DXVM-DIAGDEV pdev=%p extcount=%u firstbad=%s idx=%d sup=%d base=%d",
+            (void *)physical_device, pCreateInfo->enabledExtensionCount,
+            bad_name ? bad_name : "(none)", bad_idx, bad_sup, bad_base);
+   }
+
    result = vk_device_init(&device->vk, &physical_device->vk,
                            &dispatch_table, pCreateInfo, pAllocator);
 

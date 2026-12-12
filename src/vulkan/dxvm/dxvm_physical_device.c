@@ -156,7 +156,7 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
          "VK_KHR_unified_image_layouts", "VK_KHR_shader_untyped_pointers",
       };
       char buf[512];
-      int pos = snprintf(buf, sizeof(buf), "DXVM-DIAGEXT downstream_count=%u", pdevice_extension_count);
+      int pos = snprintf(buf, sizeof(buf), "DXVM-DIAGEXT pdev=%p downstream_count=%u", (void *)pdevice, pdevice_extension_count);
       for (unsigned pi = 0; pi < sizeof(probe_names) / sizeof(probe_names[0]); pi++) {
          int raw = 0, idx = -1;
          for (uint32_t i = 0; i < pdevice_extension_count; i++)
