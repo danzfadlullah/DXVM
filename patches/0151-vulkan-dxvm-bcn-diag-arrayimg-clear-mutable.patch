@@ -1,0 +1,21 @@
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index daf6778..c1e9b5e 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -245,8 +245,15 @@ DXVM_CreateImage(VkDevice _device,
+        * is what the blob mishandles for arrayed ASTC images, this
+        * path samples. UNORM-only views are unaffected. */
+       const bool arrayimg_diag = CHECK_FLAG("DXVM_BCN_ARRAYIMG_DIAG") && create_info->arrayLayers > 1;
+-      if (!arrayimg_diag)
++      if (!arrayimg_diag) {
+          create_info->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++      } else {
++         /* DXVK already sets MUTABLE_FORMAT on its BC images; merely
++          * skipping our own set would leave the bit in place. */
++         create_info->flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++         if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
++            WLOGM("[BCN-ARRAYIMG] arrays=%u mutable format cleared for ASTC replacement", create_info->arrayLayers);
++      }
+       view_format = new_format;
+ 
+       /* Advertise both the linear and sRGB ASTC view formats. The image stays
