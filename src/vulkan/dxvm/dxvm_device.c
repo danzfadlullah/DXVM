@@ -3047,7 +3047,7 @@ if (dxvm_bcn_path() != DXVM_BCN_PATH_PURE) {
          RecordBCnArtifacts(_device, wimg, region, srcBuffer, stagingBuffer, decode_id, validate_bcn);
       }
 
-      if (!use_image_view) {
+      if (!use_image_view || !region_use_compute) {
          VkBufferMemoryBarrier bufferBarrier = {
             .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, // Source access mask for shader write
