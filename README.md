@@ -103,6 +103,8 @@ Mesa software WSI is on by default; no `DXVM_WSI_AHB` entry is required. Set `DX
 |---|---|
 | `DXVM_WSI_AHB` | `1` forces native AHB WSI (opt-in); `0` (default) uses Mesa software WSI |
 | `DXVM_BCN_LEGACY` | `1` uses the legacy compute-shader BCn path instead of the ASTC transcode |
+| `DXVM_BCN_PATH` | `hybrid` (default): ASTC transcode for 2D BCn, RGBA8 decode for array/3D; `full`: ASTC everywhere; `pure`: legacy RGBA8/compute decode everywhere (same as `DXVM_BCN_LEGACY=1`) |
+| `DXVM_NO_ARRAY_RGBA` | `1` forces the full-ASTC path (same as `DXVM_BCN_PATH=full`) |
 | `DXVM_NO_BINDFLUSH` | `1` disables the pre-bind uniform-buffer descriptor flush (troubleshooting kill-switch) |
 | `DXVM_BCN_ASTC_DIAG` | `1` prints `[BCN-ASTC]` transcode markers |
 | `DXVM_BCN_ARTIFACTS` | `1` dumps transcode artifacts |

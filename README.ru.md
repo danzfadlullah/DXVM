@@ -102,6 +102,8 @@ DXVK 3.1.1 проверен с [BCnBench](https://github.com/danzfadlullah/BCnBe
 |---|---|
 | `DXVM_WSI_AHB` | `1` включает нативный AHB WSI (по выбору); `0` (по умолчанию) использует программный WSI Mesa |
 | `DXVM_BCN_LEGACY` | `1` использует старый путь BCn compute shader вместо перекодирования в ASTC |
+| `DXVM_BCN_PATH` | `hybrid` (по умолчанию): ASTC для 2D BCn, декодирование RGBA8 для массивов/3D; `full`: ASTC везде; `pure`: старое декодирование RGBA8/compute везде (аналогично `DXVM_BCN_LEGACY=1`) |
+| `DXVM_NO_ARRAY_RGBA` | `1` принудительно включает полный путь ASTC (аналогично `DXVM_BCN_PATH=full`) |
 | `DXVM_NO_BINDFLUSH` | `1` отключает сброс дескрипторов uniform-buffer перед bind (аварийный выключатель для диагностики) |
 | `DXVM_BCN_ASTC_DIAG` | `1` печатает маркеры перекодирования `[BCN-ASTC]` |
 | `DXVM_BCN_ARTIFACTS` | `1` выгружает artifact перекодирования |

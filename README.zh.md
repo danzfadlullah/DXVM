@@ -102,6 +102,8 @@ Mesa 软件 WSI 默认开启；无需 `DXVM_WSI_AHB`。仅在需要原生 AHB �
 |---|---|
 | `DXVM_WSI_AHB` | `1` 强制原生 AHB WSI（可选启用）；`0`（默认）使用 Mesa 软件 WSI |
 | `DXVM_BCN_LEGACY` | `1` 使用旧的 BCn compute shader 路径，而非 ASTC 转码 |
+| `DXVM_BCN_PATH` | `hybrid`（默认）：2D BCn 使用 ASTC 转码，数组/3D 使用 RGBA8 解码；`full`：处处 ASTC；`pure`：处处使用旧版 RGBA8/compute 解码（与 `DXVM_BCN_LEGACY=1` 相同） |
+| `DXVM_NO_ARRAY_RGBA` | `1` 强制使用完整 ASTC 路径（与 `DXVM_BCN_PATH=full` 相同） |
 | `DXVM_NO_BINDFLUSH` | `1` 禁用绑定前的 uniform-buffer 描述符刷新（故障排查开关） |
 | `DXVM_BCN_ASTC_DIAG` | `1` 打印 `[BCN-ASTC]` 转码标记 |
 | `DXVM_BCN_ARTIFACTS` | `1` 导出转码 artifact |

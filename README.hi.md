@@ -103,6 +103,8 @@ Mesa software WSI डिफ़ॉल्ट रूप से चालू है;
 |---|---|
 | `DXVM_WSI_AHB` | `1` native AHB WSI लागू करता है (opt-in); `0` (डिफ़ॉल्ट) Mesa software WSI उपयोग करता है |
 | `DXVM_BCN_LEGACY` | `1` ASTC ट्रांसकोड के बजाय legacy compute-shader BCn पथ उपयोग करता है |
+| `DXVM_BCN_PATH` | `hybrid` (डिफ़ॉल्ट): 2D BCn के लिए ASTC ट्रांसकोड, ऐरे/3D के लिए RGBA8 डिकोड; `full`: हर जगह ASTC; `pure`: हर जगह legacy RGBA8/compute डिकोड (`DXVM_BCN_LEGACY=1` के समान) |
+| `DXVM_NO_ARRAY_RGBA` | `1` पूर्ण-ASTC पथ को बाध्य करता है (`DXVM_BCN_PATH=full` के समान) |
 | `DXVM_NO_BINDFLUSH` | `1` bind-पूर्व uniform-buffer डिस्क्रिप्टर फ़्लश अक्षम करता है (ट्रबलशूटिंग किल-स्विच) |
 | `DXVM_BCN_ASTC_DIAG` | `1` `[BCN-ASTC]` ट्रांसकोड मार्कर छापता है |
 | `DXVM_BCN_ARTIFACTS` | `1` ट्रांसकोड आर्टिफ़ैक्ट डंप करता है |

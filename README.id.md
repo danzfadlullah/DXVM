@@ -103,6 +103,8 @@ WSI software Mesa aktif secara default; tidak perlu menambahkan `DXVM_WSI_AHB`. 
 |---|---|
 | `DXVM_WSI_AHB` | `1` memaksa WSI AHB native (opt-in); `0` (default) memakai WSI software Mesa |
 | `DXVM_BCN_LEGACY` | `1` memakai jalur BCn compute shader lama, bukan transcode ASTC |
+| `DXVM_BCN_PATH` | `hybrid` (default): transcode ASTC untuk BCn 2D, decode RGBA8 untuk array/3D; `full`: ASTC di semua bentuk; `pure`: decode RGBA8/compute legacy di semua bentuk (sama seperti `DXVM_BCN_LEGACY=1`) |
+| `DXVM_NO_ARRAY_RGBA` | `1` memaksa jalur full-ASTC (sama seperti `DXVM_BCN_PATH=full`) |
 | `DXVM_NO_BINDFLUSH` | `1` menonaktifkan flush descriptor uniform-buffer sebelum bind (kill-switch troubleshooting) |
 | `DXVM_BCN_ASTC_DIAG` | `1` mencetak penanda transcode `[BCN-ASTC]` |
 | `DXVM_BCN_ARTIFACTS` | `1` men-dump artifact transcode |

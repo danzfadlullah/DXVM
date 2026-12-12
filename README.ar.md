@@ -102,6 +102,8 @@ WSI البرمجي من Mesa مفعّل افتراضيًا؛ لا حاجة إل�
 |---|---|
 | `DXVM_WSI_AHB` | `1` يفرض AHB WSI الأصلي (اختياري)؛ `0` (افتراضي) يستخدم WSI برمجي من Mesa |
 | `DXVM_BCN_LEGACY` | `1` يستخدم مسار BCn compute shader القديم بدل تحويل ASTC |
+| `DXVM_BCN_PATH` | `hybrid` (الافتراضي): تحويل ASTC لـ BCn ثنائي الأبعاد، وفك RGBA8 للمصفوفي/ثلاثي الأبعاد؛ `full`: ASTC في كل مكان؛ `pure`: فك RGBA8/compute القديم في كل مكان (نفس `DXVM_BCN_LEGACY=1`) |
+| `DXVM_NO_ARRAY_RGBA` | `1` يفرض مسار ASTC الكامل (نفس `DXVM_BCN_PATH=full`) |
 | `DXVM_NO_BINDFLUSH` | `1` يعطل تفريغ واصف uniform-buffer قبل الربط (مفتاح إيقاف للتشخيص) |
 | `DXVM_BCN_ASTC_DIAG` | `1` يطبع علامات تحويل `[BCN-ASTC]` |
 | `DXVM_BCN_ARTIFACTS` | `1` يُخرج artifact التحويل |
