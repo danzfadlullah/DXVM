@@ -189,6 +189,31 @@ static bool encode_rgba8_to_astc_via_bc7(const uint8_t *rgba8_pixels, void *dst_
     return true;
 }
 
+// Diag experiment (DXVM_BC5_DIRECT_ASTC): encode decoded pixels
+// straight to ASTC via bc7f's pixel-guided fast_pack_astc,
+// skipping the lossy BC7 intermediate block entirely.
+static bool encode_rgba8_to_astc_direct(const uint8_t *rgba8_pixels, void *dst_astc_block) {
+    if (!CHECK_FLAG("DXVM_BC5_DIRECT_ASTC"))
+        return encode_rgba8_to_astc_via_bc7(rgba8_pixels, dst_astc_block, false);
+    color_rgba pixels[16];
+    for (int i = 0; i < 16; i++) {
+        pixels[i].r = rgba8_pixels[i * 4 + 0];
+        pixels[i].g = rgba8_pixels[i * 4 + 1];
+        pixels[i].b = rgba8_pixels[i * 4 + 2];
+        pixels[i].a = rgba8_pixels[i * 4 + 3];
+    }
+    astc_helpers::log_astc_block log_astc_blk;
+    if (!bc7f::fast_pack_astc(log_astc_blk, pixels, bc7f::cPackBC7FlagDefault)) {
+        return encode_rgba8_to_astc_via_bc7(rgba8_pixels, dst_astc_block, false);
+    }
+    astc_helpers::astc_block phys_block;
+    if (!astc_helpers::pack_astc_block(phys_block, log_astc_blk)) {
+        return encode_rgba8_to_astc_via_bc7(rgba8_pixels, dst_astc_block, false);
+    }
+    memcpy(dst_astc_block, &phys_block, sizeof(astc_helpers::astc_block));
+    return true;
+}
+
 // Decode BC6H to half-float pixels (4x4x3 = 48 half-floats)
 static void decode_bc6h_to_half(const void *src_block, half_float *dst_half, bool is_signed) {
     // Use existing bcdec_bc6h_half which outputs 16 * 3 half-floats (RGB only)
@@ -298,8 +323,13 @@ static bool transcode_block(VkFormat format, const void *src_block, void *dst_bl
         case VK_FORMAT_BC2_SRGB_BLOCK:
         case VK_FORMAT_BC3_UNORM_BLOCK:
         case VK_FORMAT_BC3_SRGB_BLOCK:
-        case VK_FORMAT_BC4_UNORM_BLOCK:
         case VK_FORMAT_BC5_UNORM_BLOCK: {
+            uint8_t rgba8_pixels[64];
+            decode_bc_to_rgba8(format, src_block, rgba8_pixels);
+            return encode_rgba8_to_astc_direct(rgba8_pixels, dst_block);
+        }
+
+        case VK_FORMAT_BC4_UNORM_BLOCK: {
             // Decode to RGBA8, then encode via BC7 -> ASTC
             uint8_t rgba8_pixels[64]; // 4x4x4
             decode_bc_to_rgba8(format, src_block, rgba8_pixels);
@@ -311,8 +341,13 @@ static bool transcode_block(VkFormat format, const void *src_block, void *dst_bl
             return encode_rgba8_to_astc_via_bc7(rgba8_pixels, dst_block, is_srgb);
         }
 
-        case VK_FORMAT_BC4_SNORM_BLOCK:
         case VK_FORMAT_BC5_SNORM_BLOCK: {
+            uint8_t rgba8_pixels[64];
+            decode_bc_to_rgba8(format, src_block, rgba8_pixels);
+            return encode_rgba8_to_astc_direct(rgba8_pixels, dst_block);
+        }
+
+        case VK_FORMAT_BC4_SNORM_BLOCK: {
             // Decode to RGBA8 (SNORM remapped onto UNORM [0,1])
             if (is_diag_enabled()) {
                 WLOGD("[BCN-ASTC] BC4/BC5 SNORM -> ASTC UNORM: snorm=remapped, [-1,1] onto [0,1], 2*u-1 recovers signed value");
