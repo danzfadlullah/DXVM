@@ -21,8 +21,9 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 
 ## الحالة
 
-`v0.5.16` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
+`v0.5.17` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
 
+- **محدد مسار BCn (v0.5.17).** `DXVM_BCN_PATH=full|hybrid|pure` يختار مسار المحاكاة (الافتراضي `full`)؛ يبقى مسار RGBA8 الهجين لنسيج المصفوفات/ثلاثي الأبعاد اختياريًا لسحب SRV للمصفوفة الكاملة، الذي يعالجه مسار ASTC أيضًا. ما تزال الأسماء المستعارة القديمة `DXVM_BCN_LEGACY=1` (=pure) و`DXVM_NO_ARRAY_RGBA=1` (=full) تعمل.
 - **تُوجّه نسيج BCn المصفوفي/ثلاثي الأبعاد إلى RGBA8 افتراضيًا (v0.5.16).** تعيد قراءات العيّنات لصور ASTC المصفوفية صفرًا على Mali blob، ويبقى سحب SRV لكل طبقة لمصفوفات BC أسود في كل شكل؛ لذلك تُفكّ نسيج BC المصفوفي/ثلاثي الأبعاد الآن إلى صور RGBA8 (مفتاح الإلغاء `DXVM_NO_ARRAY_RGBA=1`). سحب SRV للمصفوفة الكاملة موثّق ويعمل صحيحًا؛ وتبقى نسيج BCn ثنائي الأبعاد على تحويل ASTC الكامل.
 - **DX9 لم يعد ينهار عند خطوط أنابيب FFP/التكرار (v0.5.15).** تجعل خطوط أنابيب DXVK-D3D9 ذات الوظائف الثابتة مع العديد من السمات الوهمية على ربط معدل النسخ مترجم Mali ينهار؛ يرفض الغلاف الآن هذه البصمة الدقيقة بأمان (مفتاح الإلغاء `DXVM_NO_DX9_PIPE_GUARD=1`)، لذا تكتمل مجموعة DX9 مع فشل تلك الحالات بدل موت العملية. لا يتأثر DX11/DX12.
 - **DXVK 3.1.1 يعمل على Mali.** ألعاب D3D11 وD3D9 تبدأ وتعرض وتُقدَّم. تم التحقق بواسطة [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 وDX9) وNeed for Speed Most Wanted Black Edition (D3D9).
@@ -37,13 +38,13 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 - **تتم قراءة تحميلات BCn عبر خريطة التطبيق نفسه**، ولا تُدمَّر مخازن staging إلا بعد تصريف قائمة الانتظار. أزال ذلك تلف النسيج المتقطع تحت DXVK 3.1.1.
 - مسار DXVK 1.10.3 الذي تم التحقق منه ما زال يعمل.
 
-الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.5.16`.
+الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.5.17`.
 
 *تم التحقق من DXVM حاليًا على الجهاز أعلاه فقط. قد تختلف النتائج على وحدات معالجة Mali الأخرى أو إصدارات برامج تشغيل أخرى ويجب اعتبارها تجريبية؛ يرجى الإبلاغ عما تلاحظه.*
 
 ## البدء السريع
 
-1. نزّل `dxvm-v0.5.16.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. نزّل `dxvm-v0.5.17.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. استورده عبر Wrapper Manager داخل التطبيق، أو فك ضغط `usr/` إلى جذر imagefs للحاوية.
 3. اختر **DXVM** كـ Vulkan wrapper للحاوية أو اللعبة.
 
@@ -102,7 +103,7 @@ WSI البرمجي من Mesa مفعّل افتراضيًا؛ لا حاجة إل�
 |---|---|
 | `DXVM_WSI_AHB` | `1` يفرض AHB WSI الأصلي (اختياري)؛ `0` (افتراضي) يستخدم WSI برمجي من Mesa |
 | `DXVM_BCN_LEGACY` | `1` يستخدم مسار BCn compute shader القديم بدل تحويل ASTC |
-| `DXVM_BCN_PATH` | `hybrid` (الافتراضي): تحويل ASTC لـ BCn ثنائي الأبعاد، وفك RGBA8 للمصفوفي/ثلاثي الأبعاد؛ `full`: ASTC في كل مكان؛ `pure`: فك RGBA8/compute القديم في كل مكان (نفس `DXVM_BCN_LEGACY=1`) |
+| `DXVM_BCN_PATH` | `full` (الافتراضي): ASTC في كل مكان؛ `hybrid`: تحويل ASTC لـ BCn ثنائي الأبعاد، وفك RGBA8 للمصفوفي/ثلاثي الأبعاد؛ `pure`: فك RGBA8/compute القديم في كل مكان (نفس `DXVM_BCN_LEGACY=1`) |
 | `DXVM_NO_ARRAY_RGBA` | `1` يفرض مسار ASTC الكامل (نفس `DXVM_BCN_PATH=full`) |
 | `DXVM_NO_BINDFLUSH` | `1` يعطل تفريغ واصف uniform-buffer قبل الربط (مفتاح إيقاف للتشخيص) |
 | `DXVM_BCN_ASTC_DIAG` | `1` يطبع علامات تحويل `[BCN-ASTC]` |
@@ -151,7 +152,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.16.tzst
+  --out dxvm-v0.5.17.tzst
 ```
 
 توجد اختبارات smoke على المضيف واختبارات entrypoint وdispatch وcontract في `tests/dxvm/` و`scripts/verify_dxvm.sh`.
@@ -161,15 +162,15 @@ python3 ../DXVM/scripts/package_dxvm.py \
 ## القيود المعروفة
 
 - ما زال التحقق من BC4 وBC5 (ATI1/ATI2) على D3D9 يُبلغ عن اختلاف. تحويل BCn إلى ASTC نفسه تم التحقق من صحته؛ والفرق في مسار sampling وإعادة القراءة على D3D9.
-- عروض مصفوفة نسيج BCn والعروض ثلاثية الأبعاد التي تُسحب عبر SRV لكل طبقة ما زالت سوداء؛ وسحب SRV للمصفوفة الكاملة يعمل عبر مسار RGBA8 (الافتراضي في v0.5.16). سحب BCn ثنائي الأبعاد صحيح.
+- عروض مصفوفة نسيج BCn والعروض ثلاثية الأبعاد التي تُسحب عبر SRV لكل طبقة ما زالت سوداء؛ وسحب SRV للمصفوفة الكاملة يعمل على مسار ASTC (الافتراضي في v0.5.17) وعبر مسار RGBA8 (`DXVM_BCN_PATH=hybrid`). سحب BCn ثنائي الأبعاد صحيح.
 - قد يتجمد عرض AHB الأصلي (`DXVM_WSI_AHB=1`) في Need for Speed Most Wanted تحت DXVK 3.1.1. اترك WSI البرمجي الافتراضي لتلك اللعبة.
 - D3D12 يحتاج vkd3d-proton، لا DXVK.
 
 ## الفروع والإصدارات
 
-- `main`: v0.5.16، خط مصدر DXVK 2.x/3.x.
+- `main`: v0.5.17، خط مصدر DXVK 2.x/3.x.
 - `mesa`: شجرة Mesa كاملة مع patches DXVM؛ تُستخدم لبناء wrapper.
-- وسم الإصدار `dxvm-v0.5.16` هو الإصدار الحالي.
+- وسم الإصدار `dxvm-v0.5.17` هو الإصدار الحالي.
 
 ## الشكر والترخيص
 
