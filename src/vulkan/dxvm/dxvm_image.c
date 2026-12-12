@@ -359,6 +359,57 @@ DXVM_CreateImage(VkDevice _device,
    wimg->is_bcn_astc = emulate_bcn && dxvm_bcn_astc_enabled() && !wimg->is_bcn_array_rgba;
    if (wimg->is_bcn_array_rgba)
       WLOGM("[BCN-ARRAYRGBA] routed image fmt_out=%d arrays=%u type=%d", (int)new_format, pCreateInfo->arrayLayers, (int)pCreateInfo->imageType);
+
+   /* Diag experiment (DXVM_BCN_ARRAY_SPLIT_DIAG): also create one
+    * plain 2D replacement image per array layer. Per-layer SRV
+    * views are then served from those images (creation identical
+    * to the array replacement), which sampling handles like the
+    * proven 2D path; full-array views keep using the array image. */
+   if (wimg->is_bcn_array_rgba && CHECK_FLAG("DXVM_BCN_ARRAY_SPLIT_DIAG") &&
+       pCreateInfo->imageType == VK_IMAGE_TYPE_2D && pCreateInfo->arrayLayers > 1 &&
+       pCreateInfo->arrayLayers <= 16) {
+      VkImageCreateInfo linfo = *create_info;
+      linfo.arrayLayers = 1;
+      linfo.extent.depth = 1;
+      linfo.pNext = NULL;
+      linfo.flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+      for (uint32_t li = 0; li < pCreateInfo->arrayLayers; li++) {
+         VkImage limg = VK_NULL_HANDLE;
+         VkResult lr = CHECK(CreateImage(_device, &linfo, NULL, &limg));
+         if (lr != VK_SUCCESS || !limg) {
+            WLOGE("[BCN-SPLIT] layer image %u creation failed: %d", li, (int)lr);
+            break;
+         }
+         VkMemoryRequirements mreq;
+         CHECKV(GetImageMemoryRequirements(_device, limg, &mreq));
+         uint32_t mt = UINT32_MAX;
+         for (uint32_t mi = 0; mi < device->physical->memory_properties.memoryTypeCount; mi++) {
+            if ((mreq.memoryTypeBits & (1u << mi)) &&
+                (device->physical->memory_properties.memoryTypes[mi].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+               mt = mi;
+               break;
+            }
+         }
+         if (mt == UINT32_MAX && mreq.memoryTypeBits)
+            mt = (uint32_t)__builtin_ctz(mreq.memoryTypeBits);
+         VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mreq.size, .memoryTypeIndex = mt };
+         VkDeviceMemory lmem = VK_NULL_HANDLE;
+         lr = CHECK(AllocateMemory(_device, &mai, NULL, &lmem));
+         if (lr == VK_SUCCESS && lmem != VK_NULL_HANDLE)
+            lr = CHECK(BindImageMemory(_device, limg, lmem, 0));
+         if (lr != VK_SUCCESS) {
+            WLOGE("[BCN-SPLIT] layer image %u memory binding failed: %d", li, (int)lr);
+            if (lmem != VK_NULL_HANDLE) CHECKV(FreeMemory(_device, lmem, NULL));
+            CHECKV(DestroyImage(_device, limg, NULL));
+            break;
+         }
+         wimg->layer_images[wimg->layer_image_count] = limg;
+         wimg->layer_memories[wimg->layer_image_count] = lmem;
+         wimg->layer_image_count++;
+      }
+      if (wimg->layer_image_count > 0)
+         WLOGM("[BCN-SPLIT] created %u per-layer images for array texture", wimg->layer_image_count);
+   }
    wimg->is_depth_stencil_reduced = is_depth_stencil_reduced;
 
    free_temp_objects(&temp);
@@ -378,6 +429,12 @@ DXVM_DestroyImage(VkDevice _device,
       return;
    }
 
+   for (uint32_t li = 0; li < wimg->layer_image_count; li++) {
+      if (wimg->layer_memories[li] != VK_NULL_HANDLE)
+         CHECKV(FreeMemory(_device, wimg->layer_memories[li], NULL));
+      if (wimg->layer_images[li] != VK_NULL_HANDLE)
+         CHECKV(DestroyImage(_device, wimg->layer_images[li], NULL));
+   }
    dxvm_image_destroy(device, wimg);
 }
 
@@ -418,6 +475,22 @@ DXVM_CreateImageView(
                       (int)ci.components.r, (int)ci.components.g, (int)ci.components.b, (int)ci.components.a);
             }
             ci.format = target;
+            if (wimg->is_bcn_array_rgba && wimg->layer_image_count > 0 &&
+                ci.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
+                ci.subresourceRange.layerCount == 1 &&
+                ci.subresourceRange.baseArrayLayer < wimg->layer_image_count) {
+               VkImageViewCreateInfo lci = ci;
+               lci.image = wimg->layer_images[ci.subresourceRange.baseArrayLayer];
+               lci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+               lci.subresourceRange.baseArrayLayer = 0;
+               lci.subresourceRange.layerCount = 1;
+               VkResult vr = CHECK(CreateImageView(device, &lci, pAllocator, pView));
+               if (vr == VK_SUCCESS) {
+                  WLOGM("[BCN-SPLIT] layer=%u -> per-layer 2D image view", ci.subresourceRange.baseArrayLayer);
+                  return vr;
+               }
+               WLOGE("[BCN-SPLIT] per-layer view creation failed: %d (falling through)", (int)vr);
+            }
             /* Diag experiment: present single-layer array views as
              * plain 2D views (paired with the Arrayed shader patch). */
             if (CHECK_FLAG("DXVM_BCN_DIMPS_DIAG") && wimg->is_bcn_astc &&

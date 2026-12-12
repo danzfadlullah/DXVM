@@ -266,6 +266,9 @@ struct dxvm_image {
    bool is_bcn_emulated;
    bool is_bcn_astc;
    bool is_bcn_array_rgba;
+   VkImage layer_images[16];
+   VkDeviceMemory layer_memories[16];
+   uint32_t layer_image_count;
    bool is_depth_stencil_reduced;
    VkFormat original_format;
    VkFormat format;

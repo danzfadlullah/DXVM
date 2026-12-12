@@ -2803,6 +2803,19 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
             local_region.imageSubresource.layerCount = slices;
          }
          CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
+         if (wimg->layer_image_count > 0) {
+            for (uint32_t slice = 0; slice < slices; slice++) {
+               uint32_t dst_layer = region->imageSubresource.baseArrayLayer + slice;
+               if (dst_layer >= wimg->layer_image_count)
+                  break;
+               VkBufferImageCopy lr = local_region;
+               lr.bufferOffset = (VkDeviceSize)slice * slice_bytes;
+               lr.imageSubresource.baseArrayLayer = 0;
+               lr.imageSubresource.layerCount = 1;
+               lr.imageExtent.depth = 1;
+               CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, wimg->layer_images[dst_layer], dstImageLayout, 1, &lr));
+            }
+         }
       }
       return;
    }
@@ -4129,6 +4142,49 @@ DXVM_CmdPipelineBarrier2(
             // VUID-VkImageMemoryBarrier2-subresourceRange-09601
             if (wimg && !HAS_STENCIL(wimg->format) && (barriers[i].subresourceRange.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0) {
                 barriers[i].subresourceRange.aspectMask &= ~VK_IMAGE_ASPECT_STENCIL_BIT;
+            }
+        }
+    }
+    {
+        VkImageMemoryBarrier2 *barriers = (VkImageMemoryBarrier2 *)info.pImageMemoryBarriers;
+        uint32_t extra = 0;
+        for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
+            struct dxvm_image *wimg = get_dxvm_image(base->device, barriers[i].image);
+            if (wimg && wimg->layer_image_count > 0) {
+                uint32_t baseL = barriers[i].subresourceRange.baseArrayLayer;
+                uint32_t cnt = barriers[i].subresourceRange.layerCount;
+                if (cnt == VK_REMAINING_ARRAY_LAYERS)
+                    cnt = wimg->vk.array_layers - baseL;
+                if (baseL < wimg->layer_image_count) {
+                    uint32_t avail = wimg->layer_image_count - baseL;
+                    extra += cnt < avail ? cnt : avail;
+                }
+            }
+        }
+        if (extra > 0) {
+            uint32_t total = info.imageMemoryBarrierCount + extra;
+            VkImageMemoryBarrier2 *expanded = TEMP_ALLOC(base->device, &temp, VkImageMemoryBarrier2, total * sizeof(VkImageMemoryBarrier2));
+            if (expanded) {
+                uint32_t wpos = 0;
+                for (uint32_t i = 0; i < info.imageMemoryBarrierCount; i++) {
+                    expanded[wpos++] = barriers[i];
+                    struct dxvm_image *wimg = get_dxvm_image(base->device, barriers[i].image);
+                    if (wimg && wimg->layer_image_count > 0) {
+                        uint32_t baseL = barriers[i].subresourceRange.baseArrayLayer;
+                        uint32_t cnt = barriers[i].subresourceRange.layerCount;
+                        if (cnt == VK_REMAINING_ARRAY_LAYERS)
+                            cnt = wimg->vk.array_layers - baseL;
+                        for (uint32_t li = 0; li < cnt && baseL + li < wimg->layer_image_count; li++) {
+                            VkImageMemoryBarrier2 nb = barriers[i];
+                            nb.image = wimg->layer_images[baseL + li];
+                            nb.subresourceRange.baseArrayLayer = 0;
+                            nb.subresourceRange.layerCount = 1;
+                            expanded[wpos++] = nb;
+                        }
+                    }
+                }
+                info.pImageMemoryBarriers = expanded;
+                info.imageMemoryBarrierCount = total;
             }
         }
     }
