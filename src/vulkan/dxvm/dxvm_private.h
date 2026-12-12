@@ -2,9 +2,11 @@
 
 /* Short release version shown in the physical-device name (DXVK HUD).
  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
-#define DXVM_BRAND_VERSION "0.5.16"
+#define DXVM_BRAND_VERSION "0.5.17"
 #ifndef __ANDROID__
 #include <errno.h>
+#include <stdlib.h>
+#include <string.h>
 static inline const char *getprogname(void) { return program_invocation_short_name; }
 #endif
 
@@ -358,9 +360,37 @@ static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height
     return ((width + 3) / 4) * ((height + 3) / 4);
 }
 
+typedef enum {
+    DXVM_BCN_PATH_FULL = 0,   /* ASTC transcode everywhere */
+    DXVM_BCN_PATH_HYBRID = 1, /* ASTC for 2D, RGBA8 for array/3D (default) */
+    DXVM_BCN_PATH_PURE = 2,   /* legacy RGBA8/compute decode everywhere */
+} dxvm_bcn_path_mode;
+
+/* Single selector for the three BCn emulation paths.
+ * DXVM_BCN_PATH=full|hybrid|pure wins; legacy aliases apply when unset:
+ * DXVM_BCN_LEGACY=1 -> pure, DXVM_NO_ARRAY_RGBA=1 -> full. */
+static inline dxvm_bcn_path_mode dxvm_bcn_path(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *path = getenv("DXVM_BCN_PATH");
+        if (path && strcmp(path, "full") == 0)
+            mode = DXVM_BCN_PATH_FULL;
+        else if (path && strcmp(path, "pure") == 0)
+            mode = DXVM_BCN_PATH_PURE;
+        else if (CHECK_FLAG("DXVM_BCN_LEGACY"))
+            mode = DXVM_BCN_PATH_PURE;
+        else if (CHECK_FLAG("DXVM_NO_ARRAY_RGBA"))
+            mode = DXVM_BCN_PATH_FULL;
+        else
+            mode = DXVM_BCN_PATH_HYBRID;
+    }
+    return (dxvm_bcn_path_mode)mode;
+}
+
 static inline bool dxvm_bcn_astc_enabled(void) {
-    /* Disabled by DXVM_BCN_LEGACY env var */
-    return !CHECK_FLAG("DXVM_BCN_LEGACY");
+    /* Disabled only by the pure legacy path (DXVM_BCN_LEGACY=1 or
+     * DXVM_BCN_PATH=pure) */
+    return dxvm_bcn_path() != DXVM_BCN_PATH_PURE;
 }
 
 typedef struct {

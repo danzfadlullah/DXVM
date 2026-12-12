@@ -2889,8 +2889,8 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
 
 // --- Decompression Path (Legacy BCn Emulation) ---
 // Only run legacy path if DXVM_BCN_LEGACY is explicitly set
-if (!CHECK_FLAG("DXVM_BCN_LEGACY")) {
-   WLOGE("BCn emulation requires DXVM_BCN_LEGACY=1 or ASTC path (DXVM_BCN_LEGACY=0)");
+if (dxvm_bcn_path() != DXVM_BCN_PATH_PURE) {
+   WLOGE("BCn emulation requires a pure path (DXVM_BCN_LEGACY=1 or DXVM_BCN_PATH=pure)");
    return;
 }
 
