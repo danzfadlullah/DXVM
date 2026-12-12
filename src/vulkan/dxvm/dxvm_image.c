@@ -427,6 +427,20 @@ DXVM_CreateImageView(
                WLOGM("[BCN-VIEW2D] img=%p layer=%u -> 2D view", (void*)ci.image,
                      ci.subresourceRange.baseArrayLayer);
             }
+            /* Diag experiment (DXVM_BCN_ARRAY2D_DIAG): present
+             * single-layer array views of RGBA-routed BC images as
+             * plain 2D views. The generic BC runner samples with a
+             * non-arrayed Texture2D shader through per-layer SRVs;
+             * on the ASTC path that combination was black in every
+             * form. With an RGBA8 replacement image it is the last
+             * untested cell of the view/shader/format matrix. */
+            if (CHECK_FLAG("DXVM_BCN_ARRAY2D_DIAG") && wimg->is_bcn_array_rgba &&
+                ci.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
+                ci.subresourceRange.layerCount == 1) {
+               ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+               WLOGM("[BCN-ARRAY2D] img=%p layer=%u -> 2D view (RGBA array)", (void*)ci.image,
+                     ci.subresourceRange.baseArrayLayer);
+            }
             /* Diag experiment (DXVM_BCN_ARRAYVIEW_DIAG): present every
              * subset array view as a full-array view. Mali sampled reads
              * through per-layer views return zero even though per-layer
