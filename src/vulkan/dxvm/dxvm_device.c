@@ -3737,35 +3737,73 @@ DXVM_CreateGraphicsPipelines(
       }
       dxvm_patch_pipeline_dxvk3(wdev, &temp, &create_infos[i]);
       /* Guard (DXVM_DX9_PIPE_GUARD): the Mali blob compiler faults
-       * (null+0x40 access violation) on vertex attributes at
-       * locations >= 16 despite reporting a limit of 32 — device-
-       * proven on DXVK-d3d9 FFP pipelines (loc 0..17, mostly
-       * stride-0 dummy attributes). Drop attributes at loc >= 16;
-       * unmatched shader inputs read the generic (0,0,0,1)
-       * constant, which is valid Vulkan. */
-      if (CHECK_FLAG("DXVM_DX9_PIPE_GUARD") && create_infos[i].pVertexInputState) {
-         const VkPipelineVertexInputStateCreateInfo *vis = create_infos[i].pVertexInputState;
-         uint32_t kept = 0;
-         for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
-            if (vis->pVertexAttributeDescriptions[a].location < 16)
-               kept++;
-         }
-         if (kept != vis->vertexAttributeDescriptionCount) {
-            VkPipelineVertexInputStateCreateInfo *visCopy = TEMP_OBJECT(wdev, &temp, VkPipelineVertexInputStateCreateInfo, vis);
-            if (kept > 0) {
-               VkVertexInputAttributeDescription *attrs = TEMP_ALLOC(wdev, &temp, VkVertexInputAttributeDescription, kept * sizeof(VkVertexInputAttributeDescription));
-               uint32_t wr = 0;
-               for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
-                  if (vis->pVertexAttributeDescriptions[a].location < 16)
-                     attrs[wr++] = vis->pVertexAttributeDescriptions[a];
+       * (null+0x40 access violation) on DXVK-d3d9 FFP pipelines.
+       * Mode 1 drops vertex attributes at locations >= 16 (device-
+       * proven NOT sufficient: crash persists with loc 0..15).
+       * Mode 2 additionally drops attributes on instance-rate
+       * bindings (stride-0 dummies in the FFP path; no divisor
+       * struct is present because the extension is faked).
+       * Mode 3 keeps attributes but rewrites instance-rate
+       * bindings to per-vertex in a copied binding array. */
+      {
+         const char *gv = getenv("DXVM_DX9_PIPE_GUARD");
+         int gmode = gv ? atoi(gv) : 0;
+         if (gmode >= 1 && create_infos[i].pVertexInputState) {
+            const VkPipelineVertexInputStateCreateInfo *vis = create_infos[i].pVertexInputState;
+            uint32_t kept = 0;
+            for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
+               const VkVertexInputAttributeDescription *at = &vis->pVertexAttributeDescriptions[a];
+               bool drop = at->location >= 16;
+               if (!drop && gmode >= 2) {
+                  for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
+                     if (vis->pVertexBindingDescriptions[b].binding == at->binding &&
+                         vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+                        drop = true;
+                  }
                }
-               visCopy->pVertexAttributeDescriptions = attrs;
-            } else {
-               visCopy->pVertexAttributeDescriptions = NULL;
+               if (!drop) kept++;
             }
-            visCopy->vertexAttributeDescriptionCount = kept;
-            create_infos[i].pVertexInputState = visCopy;
-            WLOGM("[DX9PIPE-GUARD] dropped %u attrs loc>=16 (kept %u)", vis->vertexAttributeDescriptionCount - kept, kept);
+            bool changed = kept != vis->vertexAttributeDescriptionCount;
+            if (!changed && gmode >= 3) {
+               for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
+                  if (vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+                     changed = true;
+               }
+            }
+            if (changed) {
+               VkPipelineVertexInputStateCreateInfo *visCopy = TEMP_OBJECT(wdev, &temp, VkPipelineVertexInputStateCreateInfo, vis);
+               if (kept > 0) {
+                  VkVertexInputAttributeDescription *attrs = TEMP_ALLOC(wdev, &temp, VkVertexInputAttributeDescription, kept * sizeof(VkVertexInputAttributeDescription));
+                  uint32_t wr = 0;
+                  for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
+                     const VkVertexInputAttributeDescription *at = &vis->pVertexAttributeDescriptions[a];
+                     bool drop = at->location >= 16;
+                     if (!drop && gmode >= 2) {
+                        for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
+                           if (vis->pVertexBindingDescriptions[b].binding == at->binding &&
+                               vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+                              drop = true;
+                        }
+                     }
+                     if (!drop) attrs[wr++] = *at;
+                  }
+                  visCopy->pVertexAttributeDescriptions = attrs;
+               } else {
+                  visCopy->pVertexAttributeDescriptions = NULL;
+               }
+               visCopy->vertexAttributeDescriptionCount = kept;
+               if (gmode >= 3 && vis->vertexBindingDescriptionCount > 0) {
+                  VkVertexInputBindingDescription *binds = TEMP_ALLOC(wdev, &temp, VkVertexInputBindingDescription, vis->vertexBindingDescriptionCount * sizeof(VkVertexInputBindingDescription));
+                  memcpy(binds, vis->pVertexBindingDescriptions, vis->vertexBindingDescriptionCount * sizeof(VkVertexInputBindingDescription));
+                  for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
+                     if (binds[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+                        binds[b].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+                  }
+                  visCopy->pVertexBindingDescriptions = binds;
+               }
+               create_infos[i].pVertexInputState = visCopy;
+               WLOGM("[DX9PIPE-GUARD] mode=%d dropped %u attrs (kept %u)", gmode, vis->vertexAttributeDescriptionCount - kept, kept);
+            }
          }
       }
       if (CHECK_FLAG("DXVM_STRIP_M5_PIPELINE_STRUCTS"))
