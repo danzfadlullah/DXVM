@@ -2651,6 +2651,162 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
    return;
 }
 
+   // --- Array/3D RGBA8 Path (BCn -> RGBA8 for arrayed/3D images) ---
+   if (wimg->is_bcn_array_rgba) {
+      struct dxvm_buffer* arr_wbuf = get_dxvm_buffer(_device, srcBuffer);
+      if (!arr_wbuf || arr_wbuf->memory == VK_NULL_HANDLE) {
+         WLOGE("dxvm_CmdCopyBufferToImage: srcBuffer not tracked or unbound, skipping RGBA array decode");
+         return;
+      }
+      struct dxvm_device_memory *arr_src_mem =
+         dxvm_device_memory_from_handle(_device, arr_wbuf->memory);
+      const bool arr_src_cached = arr_src_mem && arr_src_mem->map_address != NULL;
+      const bool arr_is_3d = wimg->vk.image_type == VK_IMAGE_TYPE_3D;
+      for (uint32_t i = 0; i < regionCount; ++i) {
+         const VkBufferImageCopy *region = &pRegions[i];
+         uint32_t layer_count = region->imageSubresource.layerCount;
+         if (layer_count == VK_REMAINING_ARRAY_LAYERS)
+            layer_count = wimg->vk.array_layers - region->imageSubresource.baseArrayLayer;
+         struct dxvm_bcn_copy_layout layout = dxvm_bcn_copy_layout(
+            region->imageExtent, layer_count, region->bufferRowLength,
+            region->bufferImageHeight, get_bc_block_size(wimg->original_format));
+         const uint32_t slices = layout.layers * layout.depth;
+         const uint32_t padded_w = layout.blocks_x * 4;
+         const uint32_t slice_bytes = padded_w * layout.blocks_y * 4 * 4;
+         VkDeviceSize staging_size = (VkDeviceSize)slice_bytes * slices;
+         VkBuffer stagingBuffer;
+         VkDeviceMemory stagingBufferMemory;
+         result = CreateStagingBuffer(
+            _device, staging_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            &stagingBuffer, &stagingBufferMemory);
+         if (result != VK_SUCCESS) {
+            WLOGE("CreateStagingBuffer (array RGBA) failed with %d", result);
+            return;
+         }
+         TRACK_STAGING(_device, BUFFER, stagingBuffer, wimg);
+         TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
+
+         void *srcData = NULL;
+         bool mapped_via_mapmemory2 = false;
+         if (arr_src_cached) {
+            srcData = (char *)arr_src_mem->map_address +
+                      arr_wbuf->memoryOffset + region->bufferOffset;
+         } else {
+            VkMemoryMapInfoKHR mapInfoSrc = {
+               .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+               .memory = arr_wbuf->memory,
+               .offset = arr_wbuf->memoryOffset + region->bufferOffset,
+               .size = VK_WHOLE_SIZE,
+            };
+            result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoSrc, &srcData));
+            if (result != VK_SUCCESS || !srcData) {
+               WLOGE("Failed to map srcBuffer memory (array RGBA): %d", result);
+               return;
+            }
+            mapped_via_mapmemory2 = true;
+         }
+         void *dstData = NULL;
+         {
+            VkMemoryMapInfoKHR mapInfoDst = {
+               .sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR,
+               .memory = stagingBufferMemory,
+               .offset = 0,
+               .size = VK_WHOLE_SIZE,
+            };
+            result = WCHECK(MapMemory2((VkDevice) _device, &mapInfoDst, &dstData));
+            if (result != VK_SUCCESS || !dstData) {
+               WLOGE("Failed to map staging buffer memory (array RGBA): %d", result);
+               if (mapped_via_mapmemory2) {
+                  WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+                     .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+                     .memory = arr_wbuf->memory,
+                  }));
+               }
+               return;
+            }
+         }
+         WCHECKV(InvalidateMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = arr_wbuf->memory,
+            .offset = arr_wbuf->memoryOffset + region->bufferOffset,
+            .size = VK_WHOLE_SIZE,
+         }));
+
+         bool decode_ok = true;
+         for (uint32_t slice = 0; slice < slices; slice++) {
+            const uint8_t *src_slice = (const uint8_t *)srcData +
+                                       dxvm_bcn_slice_offset(&layout, slice);
+            uint8_t *dst_slice = (uint8_t *)dstData + (uint64_t)slice * slice_bytes;
+            for (uint32_t by = 0; by < layout.blocks_y; by++) {
+               for (uint32_t bx = 0; bx < layout.blocks_x; bx++) {
+                  const uint8_t *src_block = src_slice +
+                     (uint64_t)(by * layout.row_stride_blocks + bx) * layout.block_size;
+                  uint8_t tmp[64];
+                  if (!dxvm_bcn_decode_block_rgba8(wimg->original_format, src_block, tmp)) {
+                     decode_ok = false;
+                     continue;
+                  }
+                  for (uint32_t row = 0; row < 4; row++) {
+                     memcpy(dst_slice + ((size_t)(by * 4 + row) * padded_w + bx * 4) * 4,
+                            tmp + row * 16, 16);
+                  }
+               }
+            }
+         }
+         if (!decode_ok) {
+            WLOGE("BCn->RGBA8 decode failed for format=%d (zero-filling staging)", wimg->original_format);
+            memset(dstData, 0, (size_t)staging_size);
+         }
+         WLOGM("[BCN-ARRAYRGBA] fmt=%d slices=%u staging=%llu ok=%d",
+               (int)wimg->original_format, slices, (unsigned long long)staging_size,
+               decode_ok ? 1 : 0);
+         WCHECKV(FlushMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = stagingBufferMemory,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE,
+         }));
+         WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+            .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+            .memory = stagingBufferMemory,
+         }));
+         if (mapped_via_mapmemory2) {
+            WCHECKV(UnmapMemory2((VkDevice) _device, &(VkMemoryUnmapInfoKHR){
+               .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR,
+               .memory = arr_wbuf->memory,
+            }));
+         }
+         VkBufferMemoryBarrier bufferBarrier = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .buffer = stagingBuffer,
+            .offset = 0,
+            .size = VK_WHOLE_SIZE
+         };
+         WCHECKV(CmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, 0, NULL, 1, &bufferBarrier, 0, NULL));
+         VkBufferImageCopy local_region = *region;
+         local_region.bufferOffset = 0;
+         local_region.bufferRowLength = 0;
+         local_region.bufferImageHeight = 0;
+         if (arr_is_3d) {
+            local_region.imageExtent.depth = slices;
+            local_region.imageSubresource.layerCount = 1;
+         } else {
+            local_region.imageExtent.depth = 1;
+            local_region.imageSubresource.layerCount = slices;
+         }
+         CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, dstImage, dstImageLayout, 1, &local_region));
+      }
+      return;
+   }
+
 // --- Decompression Path (Legacy BCn Emulation) ---
 // Only run legacy path if DXVM_BCN_LEGACY is explicitly set
 if (!CHECK_FLAG("DXVM_BCN_LEGACY")) {

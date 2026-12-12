@@ -26,6 +26,10 @@ bool dxvm_transcode_bcn_to_astc(VkFormat format,
                                 uint32_t blocks_y,
                                 uint32_t src_row_stride_in_blocks);
 
+/* Decode one BCn block to 16 tight RGBA8 pixels (pitch 16).
+ * Returns false for BC6H formats. */
+bool dxvm_bcn_decode_block_rgba8(VkFormat format, const void *src_block, uint8_t *dst_rgba8);
+
 #ifdef __cplusplus
 }
 #endif

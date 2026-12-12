@@ -210,7 +210,7 @@ DXVM_CreateImage(VkDevice _device,
          create_info->format = new_format;
          is_depth_stencil_reduced = true;
       }
-   } else if (emulate_bcn && dxvm_bcn_astc_enabled()) {
+   } else if (emulate_bcn && dxvm_bcn_astc_enabled() && !(CHECK_FLAG("DXVM_BCN_ARRAY_RGBA_DIAG") && (pCreateInfo->arrayLayers > 1 || pCreateInfo->imageType == VK_IMAGE_TYPE_3D) && original_format != VK_FORMAT_BC6H_UFLOAT_BLOCK && original_format != VK_FORMAT_BC6H_SFLOAT_BLOCK)) {
       /* BCn -> ASTC emulation path */
       new_format = dxvm_bcn_to_astc_format(original_format);
       if (new_format == VK_FORMAT_UNDEFINED) {
@@ -343,7 +343,8 @@ DXVM_CreateImage(VkDevice _device,
    wimg->original_format = original_format;
    wimg->format = new_format;
    wimg->is_bcn_emulated = emulate_bcn;
-   wimg->is_bcn_astc = emulate_bcn && dxvm_bcn_astc_enabled();
+   wimg->is_bcn_array_rgba = emulate_bcn && (CHECK_FLAG("DXVM_BCN_ARRAY_RGBA_DIAG") && (pCreateInfo->arrayLayers > 1 || pCreateInfo->imageType == VK_IMAGE_TYPE_3D) && original_format != VK_FORMAT_BC6H_UFLOAT_BLOCK && original_format != VK_FORMAT_BC6H_SFLOAT_BLOCK);
+   wimg->is_bcn_astc = emulate_bcn && dxvm_bcn_astc_enabled() && !wimg->is_bcn_array_rgba;
    wimg->is_depth_stencil_reduced = is_depth_stencil_reduced;
 
    free_temp_objects(&temp);

@@ -371,6 +371,13 @@ static bool transcode_block(VkFormat format, const void *src_block, void *dst_bl
     }
 }
 
+bool dxvm_bcn_decode_block_rgba8(VkFormat format, const void *src_block, uint8_t *dst_rgba8) {
+    if (format == VK_FORMAT_BC6H_UFLOAT_BLOCK || format == VK_FORMAT_BC6H_SFLOAT_BLOCK)
+        return false;
+    decode_bc_to_rgba8(format, src_block, dst_rgba8);
+    return true;
+}
+
 bool dxvm_transcode_bcn_to_astc(VkFormat format,
                                 const void *src_blocks,
                                 void *dst_blocks,
