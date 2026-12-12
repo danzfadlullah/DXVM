@@ -160,7 +160,6 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 
 - BC4 and BC5 (ATI1/ATI2) verification on D3D9 still reports a mismatch. The BCn to ASTC transcode itself is verified correct; the difference is in the D3D9 sampling and readback path.
 - BCn texture-array and 3D views (BCnBench `BC3_array2`, `BC1_3d2`) still render black on the transcode path; 2D BCn sampling is correct. Pre-existing gap, unrelated to the v0.5.14 fix.
-- BC5 on the ASTC transcode path has a small edge artifact (a few edge pixels off by up to ~9/255); BCnBench's BC5 tolerance tier accommodates it, and sampled averages are otherwise exact.
 - Native AHB present (`DXVM_WSI_AHB=1`) can freeze Need for Speed Most Wanted under DXVK 3.1.1. Leave the default software WSI for that title.
 - D3D12 needs vkd3d-proton, not DXVK.
 

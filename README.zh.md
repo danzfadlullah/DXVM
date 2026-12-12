@@ -159,7 +159,6 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 - D3D9 上 BC4 和 BC5（ATI1/ATI2）的验证仍会报告不一致。BCn 到 ASTC 的转码本身已验证正确；差异在 D3D9 的采样和回读路径。
 - BCn 纹理数组和 3D 视图（BCnBench `BC3_array2`、`BC1_3d2`）在转码路径上仍显示为黑色；2D BCn 采样正确。这是既有缺口，与 v0.5.14 修复无关。
-- ASTC 转码路径上的 BC5 有轻微边缘伪影（少数边缘像素偏差最多约 9/255）；BCnBench 的 BC5 容差等级可容纳该伪影，其余采样平均值精确。
 - 原生 AHB 呈现（`DXVM_WSI_AHB=1`）可能在 DXVK 3.1.1 下冻结 Need for Speed Most Wanted。该游戏请使用默认软件 WSI。
 - D3D12 需要 vkd3d-proton，而非 DXVK。
 

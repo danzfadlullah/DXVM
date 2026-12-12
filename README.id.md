@@ -160,7 +160,6 @@ Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/d
 
 - Verifikasi BC4 dan BC5 (ATI1/ATI2) di D3D9 masih melaporkan selisih. Transcode BCn ke ASTC-nya sendiri terverifikasi benar; bedanya ada di jalur sampling dan readback D3D9.
 - View tekstur-array dan 3D BCn (BCnBench `BC3_array2`, `BC1_3d2`) masih hitam pada jalur transcode; sampling BCn 2D sudah benar. Gap lama, tidak terkait perbaikan v0.5.14.
-- BC5 pada jalur transcode ASTC memiliki artefak tepi kecil (beberapa piksel tepi meleset hingga ~9/255); tier toleransi BC5 BCnBench menampungnya, dan rata-rata sampling selain itu eksak.
 - Present AHB native (`DXVM_WSI_AHB=1`) dapat membekukan Need for Speed Most Wanted di DXVK 3.1.1. Biarkan software WSI default untuk game tersebut.
 - D3D12 butuh vkd3d-proton, bukan DXVK.
 
