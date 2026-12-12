@@ -1,0 +1,13 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 5522032..3c6b718 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -3744,7 +3744,7 @@ DXVM_CreateGraphicsPipelines(
+        * unmatched shader inputs read the generic (0,0,0,1)
+        * constant, which is valid Vulkan. */
+       if (CHECK_FLAG("DXVM_DX9_PIPE_GUARD") && create_infos[i].pVertexInputState) {
+-         VkPipelineVertexInputStateCreateInfo *vis = create_infos[i].pVertexInputState;
++         const VkPipelineVertexInputStateCreateInfo *vis = create_infos[i].pVertexInputState;
+          uint32_t kept = 0;
+          for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
+             if (vis->pVertexAttributeDescriptions[a].location < 16)
