@@ -61,6 +61,7 @@ void BCnDecompression(VkFormat format,
     }
 
     uint16_t temp_rgb_block[4 * 4 * 4]; // 4x4, 3 channels (rgb) for bc6h, 4 for everyone else
+    uint8_t tmp_block[4 * 4 * 8]; // 4x4, 3 channels (rgb) for bc6h, 4 for everyone else
 
     uint32_t unsupportedBitsBc = get_unsupported_bcn_masks();
     uint32_t watermarkedBitsBc = get_watermarked_bcn_masks();
@@ -70,7 +71,11 @@ void BCnDecompression(VkFormat format,
     bool is_watermarked = (watermarkedBitsBc & (1 << format_id)) != 0;
 
     // Loop over the image in 4x4 blocks
-    void *srcDataBlock = startCompressedData;
+    const int depth = regions->imageExtent.depth ? (int)regions->imageExtent.depth : 1;
+    const int src_row_pitch_blocks = regions->bufferRowLength ? (regions->bufferRowLength + 3) / 4 : (width + 3) / 4;
+    const int slice_pitch_bytes = src_row_pitch_blocks * ((height + 3) / 4) * (int)block_size;
+    for (int slice = 0; slice < depth; slice++) {
+    void *srcDataBlock = startCompressedData + slice * slice_pitch_bytes;
     for (int row = 0; row < (is_striped ? height * 2 : height); row += 4) {
         for (int x = 0; x < width; x += 4) {
             // Process striped rows (odd rows)
@@ -84,7 +89,7 @@ void BCnDecompression(VkFormat format,
                 continue;
             }
 
-            void *dstPixelBlock = (uint8_t *) mappedDst + (y * dst_stride) + (x * texel_size);
+            void *dstPixelBlock = (uint8_t *) mappedDst + (y * dst_stride) + (x * texel_size) + slice * dst_stride * height;
             if (is_masked || (is_watermarked && x < watermark_size && y < watermark_size)) {
                 for (int i = 0; i < 4; ++i) {
                     for (int j = 0; j < 4; ++j) {
@@ -158,30 +163,33 @@ void BCnDecompression(VkFormat format,
                 continue;
             }
 
+            bool edge_block = (x + 4 > width) || (y + 4 > height);
+            void *dstBlockPtr = edge_block ? (void *)tmp_block : dstPixelBlock;
+            int dstBlockStride = edge_block ? 4 * texel_size : dst_stride;
             switch (format_id) {
             case 0: // BC1_RGB_UNORM_BLOCK
             case 1: // BC1_RGB_SRGB_BLOCK
             case 2: // BC1_RGBA_UNORM_BLOCK
             case 3: // BC1_RGBA_SRGB_BLOCK
-                    bcdec_bc1(srcDataBlock, dstPixelBlock, dst_stride);
+                    bcdec_bc1(srcDataBlock, dstBlockPtr, dstBlockStride);
                     break;
 
             case 4: // BC2_UNORM_BLOCK
             case 5: // BC2_SRGB_BLOCK
-                    bcdec_bc2(srcDataBlock, dstPixelBlock, dst_stride);
+                    bcdec_bc2(srcDataBlock, dstBlockPtr, dstBlockStride);
                     break;
 
             case 6: // BC3_UNORM_BLOCK
             case 7: // BC3_SRGB_BLOCK
-                    bcdec_bc3(srcDataBlock, dstPixelBlock, dst_stride);
+                    bcdec_bc3(srcDataBlock, dstBlockPtr, dstBlockStride);
                     break;
 
             case 8: // BC4_UNORM_BLOCK
             case 9: // BC4_SNORM_BLOCK
-                    bcdec__bc4_block(srcDataBlock, dstPixelBlock, dst_stride, 4, format_id == 9);
+                    bcdec__bc4_block(srcDataBlock, dstBlockPtr, dstBlockStride, 4, format_id == 9);
                     {
                         // Fill the remaining GBA channels with G=R, B=R, and A=255
-                        unsigned char* block = (unsigned char*) dstPixelBlock;
+                        unsigned char* block = (unsigned char*) dstBlockPtr;
                         for (int i = 0; i < 4; i++) {
                             for (int j = 0; j < 4; j++) {
                                 block[j * 4 + 1] = block[j * 4];
@@ -192,18 +200,18 @@ void BCnDecompression(VkFormat format,
                                     ((signed char*) block)[j * 4 + 3] = (signed char) 127;
                                 }
                             }
-                            block += dst_stride;
+                            block += dstBlockStride;
                         }
                     }
                     break;
 
             case 10: // BC5_UNORM_BLOCK
             case 11: // BC5_SNORM_BLOCK
-                    bcdec__bc4_block(srcDataBlock, dstPixelBlock, dst_stride, 4, format_id == 11);
-                    bcdec__bc4_block(((char*)srcDataBlock) + 8, ((char*)dstPixelBlock) + 1, dst_stride, 4, format_id == 11);
+                    bcdec__bc4_block(srcDataBlock, dstBlockPtr, dstBlockStride, 4, format_id == 11);
+                    bcdec__bc4_block(((char*)srcDataBlock) + 8, ((char*)dstBlockPtr) + 1, dstBlockStride, 4, format_id == 11);
                     {
                         // Fill the remaining BA channel with B=0 and A=255
-                        unsigned char* block = (unsigned char*) dstPixelBlock;
+                        unsigned char* block = (unsigned char*) dstBlockPtr;
                         for (int i = 0; i < 4; i++) {
                             for (int j = 0; j < 4; j++) {
                                 block[j * 4 + 2] = 0;
@@ -216,7 +224,7 @@ void BCnDecompression(VkFormat format,
                                     ((signed char*) block)[j * 4 + 3] = (signed char) 127;
                                 }
                             }
-                            block += dst_stride;
+                            block += dstBlockStride;
                         }
                     }
                     break;
@@ -226,7 +234,7 @@ void BCnDecompression(VkFormat format,
                         bcdec_bc6h_half(srcDataBlock, temp_rgb_block, 4 * 3, format_id==13);
                         for (int i = 0; i < 4; ++i) {
                         // Start of the current destination row for the 4x4 block
-                        uint16_t* dstRow = (uint16_t*)((uint8_t*)dstPixelBlock + (i * dst_stride));
+                        uint16_t* dstRow = (uint16_t*)((uint8_t*)dstBlockPtr + (i * dstBlockStride));
                         for (int j = 0; j < 4; ++j) {
                             // Calculate index into the temporary RGB half-float array
                             int src_pixel_offset = (i * 4 + j) * 3; // 3 channels per texel
@@ -240,14 +248,21 @@ void BCnDecompression(VkFormat format,
                     }
             case 14:
             case 15:
-                    bcdec_bc7(srcDataBlock, dstPixelBlock, dst_stride);
+                    bcdec_bc7(srcDataBlock, dstBlockPtr, dstBlockStride);
                     break;
             default:
                     // Unknown/unsupported format, do nothing.
                     WLOGE("ERROR: Unsupported BCn format %d", format);
                     break;
             }
+            if (edge_block) {
+                int valid_w = width - x; if (valid_w > 4) valid_w = 4;
+                int valid_h = height - y; if (valid_h > 4) valid_h = 4;
+                for (int r = 0; r < valid_h; r++)
+                    memcpy((uint8_t *)dstPixelBlock + r * dst_stride, tmp_block + r * dstBlockStride, valid_w * texel_size);
+            }
             srcDataBlock += block_size;
         }
+    }
     }
 }

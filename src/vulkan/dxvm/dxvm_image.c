@@ -323,8 +323,16 @@ DXVM_CreateImage(VkDevice _device,
             {
                VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
                if (ext->pViewFormats && ext->viewFormatCount != 0) {
-                  ext->viewFormatCount = 1;
-                  ext->pViewFormats = &view_format;
+                  if (new_format == VK_FORMAT_R8G8B8A8_UNORM) {
+                     astc_view_formats[0] = VK_FORMAT_R8G8B8A8_UNORM;
+                     astc_view_formats[1] = VK_FORMAT_R8G8B8A8_SRGB;
+                     astc_view_format_count = 2;
+                     ext->viewFormatCount = astc_view_format_count;
+                     ext->pViewFormats = astc_view_formats;
+                  } else {
+                     ext->viewFormatCount = 1;
+                     ext->pViewFormats = &view_format;
+                  }
                }
             }
             break;
@@ -474,6 +482,16 @@ DXVM_CreateImageView(
             VkFormat mapped = wimg->is_bcn_astc ?
                dxvm_bcn_to_astc_format(ci.format) : VK_FORMAT_UNDEFINED;
             VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
+            /* Pure-path images are RGBA8_UNORM; sRGB BC views must land
+             * on the sRGB RGBA8 format or the decode is silently lost. */
+            if (!wimg->is_bcn_astc && !wimg->is_bcn_array_rgba &&
+                wimg->format == VK_FORMAT_R8G8B8A8_UNORM &&
+                (ci.format == VK_FORMAT_BC1_RGB_SRGB_BLOCK ||
+                 ci.format == VK_FORMAT_BC1_RGBA_SRGB_BLOCK ||
+                 ci.format == VK_FORMAT_BC2_SRGB_BLOCK ||
+                 ci.format == VK_FORMAT_BC3_SRGB_BLOCK ||
+                 ci.format == VK_FORMAT_BC7_SRGB_BLOCK))
+               target = VK_FORMAT_R8G8B8A8_SRGB;
             WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
             if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg->is_bcn_astc) {
                 WLOGM("[BCN-VIEW2] img=%p fmt_out=%d view=%d aspect=%u mip=%u+%u layer=%u+%u comp=%d,%d,%d,%d",

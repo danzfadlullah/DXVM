@@ -2961,10 +2961,21 @@ if (dxvm_bcn_path() != DXVM_BCN_PATH_PURE) {
       }
 
       WLOGD("use_compute_shader=%d, use_image_view=%d", use_compute_shader, use_image_view);
+      /* Pure-path repair: the compute-shader decoders silently produce
+       * nothing for BC6H (float storage writes unsupported on Mali) and
+       * BC7, and mishandle non-multiple-of-4 extents. The CPU bcdec path
+       * handles all of them; force it for those cases. */
+      bool region_use_compute = use_compute_shader;
+      if (wimg->original_format == VK_FORMAT_BC6H_UFLOAT_BLOCK ||
+          wimg->original_format == VK_FORMAT_BC6H_SFLOAT_BLOCK ||
+          wimg->original_format == VK_FORMAT_BC7_UNORM_BLOCK ||
+          wimg->original_format == VK_FORMAT_BC7_SRGB_BLOCK ||
+          (region->imageExtent.width % 4) != 0 || (region->imageExtent.height % 4) != 0)
+         region_use_compute = false;
 
       VkBuffer stagingBuffer;
       VkDeviceMemory stagingBufferMemory;
-      if (!use_image_view) {
+      if (!use_image_view || !region_use_compute) {
          result = CreateStagingBuffer(
             _device, 
             region->imageExtent.width * region->imageExtent.height * get_bc_target_size(_device->physical, wimg->original_format),
@@ -2983,7 +2994,7 @@ if (dxvm_bcn_path() != DXVM_BCN_PATH_PURE) {
          TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
       }
 
-      if (use_compute_shader) {
+      if (region_use_compute) {
          struct InterceptorState* state = &_device->s3tc;
          if (wimg->original_format == VK_FORMAT_BC7_UNORM_BLOCK 
             || wimg->original_format == VK_FORMAT_BC7_SRGB_BLOCK) {
