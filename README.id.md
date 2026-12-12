@@ -39,6 +39,16 @@ DXVM bukan Vulkan layer. Loader melihatnya sebagai ICD, dan DXVM meneruskan kerj
 - **Pembacaan upload BCn melewati mapping aplikasi itu sendiri**, dan buffer staging hanya dihancurkan setelah antrian GPU selesai. Itu menghilangkan kerusakan tekstur sesekali pada DXVK 3.1.1.
 - Jalur DXVK 1.10.3 yang sudah tervalidasi tetap berjalan.
 
+### Jalur emulasi BCn
+
+DXVM mengemulasi tekstur BCn di Mali, yang tidak mendukung BC, dengan mengonversinya saat upload. `DXVM_BCN_PATH` memilih strateginya (default `full`); alias lama `DXVM_BCN_LEGACY=1` (= `pure`) dan `DXVM_NO_ARRAY_RGBA=1` (= `full`) tetap bekerja:
+
+| Jalur | Cara kerja | Manfaat | Kekurangan |
+|---|---|---|---|
+| `full` (default) | Setiap tekstur BCn di-transcode ke ASTC 4x4 saat upload (BC6H ke ASTC HDR). | Memori terendah (16 byte per blok 4x4, sama seperti BCn); kecepatan sampling ASTC native; sampling SRV full-array bekerja. | Sampling SRV per-layer pada array BC dan sampling volume 3D mengembalikan hitam/sampah di blob Mali (lihat Known limitations). |
+| `hybrid` | Tekstur 2D memakai transcode ASTC penuh; tekstur BCn arrayed/3D didecode ke image RGBA8 (BC6H tetap di ASTC). | Sampling SRV full-array tetap bekerja melalui image RGBA8, sebagai hedge untuk konfigurasi di mana sampling array ASTC bermasalah. | Memori 4x untuk tekstur BCn array/3D; sampling per-layer SRV dan 3D tetap rusak di driver ini, jadi tidak ada keunggulan terukur atas `full` saat ini. |
+| `pure` | Setiap tekstur BCn didecode ke RGBA8 di CPU (RGBA16F untuk BC6H); tidak ada ASTC sama sekali. | Decode eksak tanpa kehilangan transcode (artefak tepi BC5 hilang); bekerja di tempat jalur ASTC tidak tersedia. | Memori tertinggi (64 byte per blok 4x4, 128 untuk BC6H); keanehan jalur legacy tersisa (kasus `lifecycle`/`image_to_image` gagal). |
+
 Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2) 0.5.18`.
 
 *DXVM saat ini hanya tervalidasi di perangkat di atas. Hasil di GPU Mali atau versi driver lain mungkin berbeda dan harus dianggap eksperimental; silakan laporkan apa yang kamu amati.*

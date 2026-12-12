@@ -39,6 +39,16 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 - **BCn upload reads go through the app's own mapping**, and staging buffers are destroyed only after the queue drains. That removed intermittent texture corruption and flicker under DXVK 3.1.1.
 - The validated DXVK 1.10.3 path still works.
 
+### BCn emulation paths
+
+DXVM emulates BCn textures on Mali, which has no BC support, by converting them on upload. `DXVM_BCN_PATH` selects the strategy (default `full`); the legacy aliases `DXVM_BCN_LEGACY=1` (= `pure`) and `DXVM_NO_ARRAY_RGBA=1` (= `full`) still work:
+
+| Path | How it works | Benefits | Drawbacks |
+|---|---|---|---|
+| `full` (default) | Every BCn texture is transcoded to ASTC 4x4 on upload (BC6H to ASTC HDR). | Lowest memory (16 bytes per 4x4 block, same as BCn); sampling speed of native ASTC; full-array SRV sampling works. | Per-layer SRV sampling of BC arrays and 3D volume sampling return black/garbage on the Mali blob (see Known limitations). |
+| `hybrid` | 2D textures use the full ASTC transcode; arrayed/3D BCn textures are decoded to RGBA8 images instead (BC6H stays on ASTC). | Keeps full-array SRV sampling working through RGBA8 images, as a hedge for configurations where ASTC array sampling misbehaves. | 4x memory for array/3D BCn textures; per-layer SRV and 3D sampling remain broken on this driver, so no measured advantage over `full` today. |
+| `pure` | Every BCn texture is decoded to RGBA8 on the CPU (RGBA16F for BC6H); no ASTC anywhere. | Exact decode with no transcode loss (the BC5 edge artifact disappears); works where the ASTC path is unavailable. | Highest memory (64 bytes per 4x4 block, 128 for BC6H); legacy-path quirks remain (`lifecycle`/`image_to_image` cases fail). |
+
 Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.18`.
 
 *DXVM is currently validated only on the device above. Results on other Mali GPUs or driver versions may differ and should be treated as experimental; please report what you observe.*

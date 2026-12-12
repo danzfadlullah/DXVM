@@ -39,6 +39,16 @@ DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真�
 - **BCn 上传读取走应用自身映射**，staging 缓冲区仅在队列排空后销毁。这消除了 DXVK 3.1.1 中间歇性的纹理损坏与闪烁。
 - 已验证的 DXVK 1.10.3 路径仍然可用。
 
+### BCn 模拟路径
+
+DXVM 通过在上传时转换来在不支持 BC 的 Mali 上模拟 BCn 纹理。`DXVM_BCN_PATH` 选择策略（默认 `full`）；旧别名 `DXVM_BCN_LEGACY=1`（= `pure`）和 `DXVM_NO_ARRAY_RGBA=1`（= `full`）继续有效：
+
+| 路径 | 工作原理 | 优点 | 缺点 |
+|---|---|---|---|
+| `full`（默认） | 每个 BCn 纹理在上传时转码为 ASTC 4x4（BC6H 转为 ASTC HDR）。 | 内存最低（每 4x4 块 16 字节，与 BCn 相同）；原生 ASTC 采样速度；全数组 SRV 采样可正常工作。 | BC 数组的逐层 SRV 采样和 3D 体积采样在 Mali blob 上返回黑色/垃圾值（见已知限制）。 |
+| `hybrid` | 2D 纹理使用完整 ASTC 转码；数组/3D BCn 纹理改为解码为 RGBA8 图像（BC6H 仍使用 ASTC）。 | 通过 RGBA8 图像保持全数组 SRV 采样可用，作为 ASTC 数组采样异常配置的备选。 | 数组/3D BCn 纹理内存为 4 倍；逐层 SRV 和 3D 采样在该驱动上仍损坏，因此目前没有可测量的优于 `full` 之处。 |
+| `pure` | 每个 BCn 纹理在 CPU 上解码为 RGBA8（BC6H 为 RGBA16F）；完全不使用 ASTC。 | 解码精确、无转码损失（BC5 边缘伪影消失）；在 ASTC 路径不可用时仍可工作。 | 内存最高（每 4x4 块 64 字节，BC6H 为 128 字节）；仍有旧版路径怪癖（`lifecycle`/`image_to_image` 用例失败）。 |
+
 已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.5.18`。
 
 *DXVM 目前仅在上述设备上经过验证。在其他 Mali GPU 或驱动版本上的结果可能不同，应视为实验性；欢迎反馈你的观察结果。*
