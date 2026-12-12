@@ -977,7 +977,24 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
 DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
                      const VkSubmitInfo2* pSubmits, VkFence fence)
 {
+   /* DIAGSUBMIT: log entry/exit for submits issued while a present
+    * acquire is outstanding (presenter blit waits the WSI acquire
+    * semaphore). A hang inside the downstream submit shows as an
+    * entry without exit. */
+   static unsigned diagsubmit_logged;
+   extern bool dxvm_present_armed;
+   bool diaglog = dxvm_present_armed && diagsubmit_logged < 50;
+   if (diaglog) {
+      diagsubmit_logged++;
+      WLOGE("DXVM-DIAGSUBMIT entry queue=%p submits=%u waits=%u signals=%u fence=%p",
+            (void *)_queue, submitCount,
+            submitCount > 0 ? pSubmits[0].waitSemaphoreInfoCount : 0u,
+            submitCount > 0 ? pSubmits[0].signalSemaphoreInfoCount : 0u,
+            (void *)fence);
+   }
    VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
+   if (diaglog)
+      WLOGE("DXVM-DIAGSUBMIT exit result=%d", result);
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
       dxvm_bcn_rb_drain(_queue);
    return result;

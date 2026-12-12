@@ -7,10 +7,12 @@ static unsigned dxvm_present_logged;
 static unsigned dxvm_acquire_logged;
 static unsigned dxvm_present_entry_logged;
 static unsigned dxvm_acquire_entry_logged;
+bool dxvm_present_armed;
 
 VKAPI_ATTR VkResult VKAPI_CALL
 dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
 {
+   dxvm_present_armed = false;
    if (dxvm_present_entry_logged < 64) {
       dxvm_present_entry_logged++;
       WLOGE("QueuePresentKHR entry swapchainCount=%u swapchain=%p imageIndex=%u waitSemaphores=%u",
@@ -52,6 +54,8 @@ dxvm_AcquireNextImageKHR(VkDevice device,
    }
    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
                                              semaphore, fence, pImageIndex);
+   if (result == VK_SUCCESS)
+      dxvm_present_armed = true;
 
    if (result != VK_SUCCESS || dxvm_acquire_logged < 8) {
       dxvm_acquire_logged++;

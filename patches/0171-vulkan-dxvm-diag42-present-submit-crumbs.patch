@@ -1,0 +1,55 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 6036fd1..99349cb 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -977,7 +977,24 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
+ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
+                      const VkSubmitInfo2* pSubmits, VkFence fence)
+ {
++   /* DIAGSUBMIT: log entry/exit for submits issued while a present
++    * acquire is outstanding (presenter blit waits the WSI acquire
++    * semaphore). A hang inside the downstream submit shows as an
++    * entry without exit. */
++   static unsigned diagsubmit_logged;
++   extern bool dxvm_present_armed;
++   bool diaglog = dxvm_present_armed && diagsubmit_logged < 50;
++   if (diaglog) {
++      diagsubmit_logged++;
++      WLOGE("DXVM-DIAGSUBMIT entry queue=%p submits=%u waits=%u signals=%u fence=%p",
++            (void *)_queue, submitCount,
++            submitCount > 0 ? pSubmits[0].waitSemaphoreInfoCount : 0u,
++            submitCount > 0 ? pSubmits[0].signalSemaphoreInfoCount : 0u,
++            (void *)fence);
++   }
+    VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
++   if (diaglog)
++      WLOGE("DXVM-DIAGSUBMIT exit result=%d", result);
+    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+       dxvm_bcn_rb_drain(_queue);
+    return result;
+diff --git a/src/vulkan/dxvm/dxvm_present.c b/src/vulkan/dxvm/dxvm_present.c
+index 22d1447..e59b5e6 100644
+--- a/src/vulkan/dxvm/dxvm_present.c
++++ b/src/vulkan/dxvm/dxvm_present.c
+@@ -7,10 +7,12 @@ static unsigned dxvm_present_logged;
+ static unsigned dxvm_acquire_logged;
+ static unsigned dxvm_present_entry_logged;
+ static unsigned dxvm_acquire_entry_logged;
++bool dxvm_present_armed;
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+ dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+ {
++   dxvm_present_armed = false;
+    if (dxvm_present_entry_logged < 64) {
+       dxvm_present_entry_logged++;
+       WLOGE("QueuePresentKHR entry swapchainCount=%u swapchain=%p imageIndex=%u waitSemaphores=%u",
+@@ -52,6 +54,8 @@ dxvm_AcquireNextImageKHR(VkDevice device,
+    }
+    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
+                                              semaphore, fence, pImageIndex);
++   if (result == VK_SUCCESS)
++      dxvm_present_armed = true;
+ 
+    if (result != VK_SUCCESS || dxvm_acquire_logged < 8) {
+       dxvm_acquire_logged++;
