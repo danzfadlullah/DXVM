@@ -1,0 +1,28 @@
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index 8c7723b..504b3b2 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -261,7 +261,13 @@ DXVM_CreateImage(VkDevice _device,
+        * is what the blob mishandles for arrayed ASTC images, this
+        * path samples. UNORM-only views are unaffected. */
+       const bool arrayimg_diag = CHECK_FLAG("DXVM_BCN_ARRAYIMG_DIAG") && create_info->arrayLayers > 1;
+-      if (arrayimg_diag || array_rgba_diag) {
++      if (array_rgba_diag) {
++         /* Diag32: keep DXVK creation flags verbatim (incl. the
++          * mutable bit it set itself); clearing it (diag26/31)
++          * still sampled black. */
++         if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
++            WLOGM("[BCN-ARRAYIMG] arrays=%u mutable format preserved for RGBA replacement", create_info->arrayLayers);
++      } else if (arrayimg_diag) {
+          create_info->flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+          if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+             WLOGM("[BCN-ARRAYIMG] arrays=%u mutable format cleared for ASTC replacement", create_info->arrayLayers);
+@@ -287,7 +293,7 @@ DXVM_CreateImage(VkDevice _device,
+             {
+                VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
+                if (ext->pViewFormats && ext->viewFormatCount != 0) {
+-                  if (arrayimg_diag || array_rgba_diag) {
++                  if (arrayimg_diag && !array_rgba_diag) {
+                      ext->viewFormatCount = 0;
+                      ext->pViewFormats = NULL;
+                   } else {
