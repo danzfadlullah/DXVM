@@ -152,6 +152,21 @@ static bool encode_rgba8_to_astc_via_bc7(const uint8_t *rgba8_pixels, void *dst_
     if (is_srgb) {
         bc7f_flags |= 0;
     }
+    /* Diag experiment (DXVM_TRANSCODE_QUALITY): 1 = ASTC-compatible
+     * BC7 modes only, 2 = partially-analytical quality mode selection
+     * plus ASTC-compatible. Measures how much of the BC5 edge error
+     * comes from the lossy BC7 intermediate encode. */
+    {
+        static int tq = -1;
+        if (tq < 0) {
+            const char *e = getenv("DXVM_TRANSCODE_QUALITY");
+            tq = e ? atoi(e) : 0;
+        }
+        if (tq >= 2)
+            bc7f_flags = bc7f::cPackBC7FlagDefaultPartiallyAnalytical | bc7f::cPackBC7FlagASTCCompatible;
+        else if (tq >= 1)
+            bc7f_flags |= bc7f::cPackBC7FlagASTCCompatible;
+    }
 
     // Use bc7f::fast_pack_bc7_auto_rgba to encode to BC7.
     // It always produces a block and returns 0 on success; a non-zero value is
