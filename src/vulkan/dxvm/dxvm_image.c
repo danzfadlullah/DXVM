@@ -245,12 +245,14 @@ DXVM_CreateImage(VkDevice _device,
       }
       /* ASTC emulated images support transfer + sampled.  Keep TRANSFER_SRC:
        * callers may still copy from the image (e.g. mip generation). */
+      if (!array_rgba_diag) {
       create_info->usage = (create_info->usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                                   VK_IMAGE_USAGE_SAMPLED_BIT))
                          | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                          | VK_IMAGE_USAGE_SAMPLED_BIT;
       create_info->flags &= 0xffffff7f;
+      }
       /* Diag experiment (DXVM_BCN_ARRAYIMG_DIAG): create arrayed
        * ASTC replacements without mutable-format/view-format list.
        * Plain RGBA arrays sample correctly through the same stack
