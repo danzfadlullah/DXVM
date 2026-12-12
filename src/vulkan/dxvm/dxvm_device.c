@@ -4029,7 +4029,11 @@ DXVM_CreateGraphicsPipelines(
     * struct (vkd3d-proton) are unaffected. DXVK tolerates the
     * error and the affected draws simply fail instead of the
     * process dying. DXVM_NO_DX9_PIPE_GUARD=1 opts out. */
-   if (result == VK_SUCCESS && !CHECK_FLAG("DXVM_NO_DX9_PIPE_GUARD")) {
+   /* Mali-blob-only crash workaround: other downstreams (PanVK) compile
+    * these pipelines fine, and rejecting them there breaks DXVK's GPL
+    * vertex-input library creation instead of failing gracefully. */
+   if (result == VK_SUCCESS && wdev->physical->driver == DXVM_DRIVER_MALI &&
+       !CHECK_FLAG("DXVM_NO_DX9_PIPE_GUARD")) {
       for (uint32_t i = 0; i < createInfoCount && result == VK_SUCCESS; i++) {
          const VkPipelineVertexInputStateCreateInfo *vis = pCreateInfos[i].pVertexInputState;
          bool instanced = false;

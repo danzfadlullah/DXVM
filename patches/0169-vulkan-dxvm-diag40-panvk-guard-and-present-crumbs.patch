@@ -1,0 +1,57 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 0d36c69..e9044de 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -4029,7 +4029,11 @@ DXVM_CreateGraphicsPipelines(
+     * struct (vkd3d-proton) are unaffected. DXVK tolerates the
+     * error and the affected draws simply fail instead of the
+     * process dying. DXVM_NO_DX9_PIPE_GUARD=1 opts out. */
+-   if (result == VK_SUCCESS && !CHECK_FLAG("DXVM_NO_DX9_PIPE_GUARD")) {
++   /* Mali-blob-only crash workaround: other downstreams (PanVK) compile
++    * these pipelines fine, and rejecting them there breaks DXVK's GPL
++    * vertex-input library creation instead of failing gracefully. */
++   if (result == VK_SUCCESS && wdev->physical->driver == DXVM_DRIVER_MALI &&
++       !CHECK_FLAG("DXVM_NO_DX9_PIPE_GUARD")) {
+       for (uint32_t i = 0; i < createInfoCount && result == VK_SUCCESS; i++) {
+          const VkPipelineVertexInputStateCreateInfo *vis = pCreateInfos[i].pVertexInputState;
+          bool instanced = false;
+diff --git a/src/vulkan/dxvm/dxvm_present.c b/src/vulkan/dxvm/dxvm_present.c
+index 40632fd..22d1447 100644
+--- a/src/vulkan/dxvm/dxvm_present.c
++++ b/src/vulkan/dxvm/dxvm_present.c
+@@ -5,10 +5,22 @@
+ 
+ static unsigned dxvm_present_logged;
+ static unsigned dxvm_acquire_logged;
++static unsigned dxvm_present_entry_logged;
++static unsigned dxvm_acquire_entry_logged;
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+ dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+ {
++   if (dxvm_present_entry_logged < 64) {
++      dxvm_present_entry_logged++;
++      WLOGE("QueuePresentKHR entry swapchainCount=%u swapchain=%p imageIndex=%u waitSemaphores=%u",
++            pPresentInfo != NULL ? pPresentInfo->swapchainCount : 0,
++            pPresentInfo != NULL && pPresentInfo->swapchainCount > 0 ?
++               (void *)pPresentInfo->pSwapchains[0] : NULL,
++            pPresentInfo != NULL && pPresentInfo->pImageIndices != NULL ?
++               pPresentInfo->pImageIndices[0] : 0u,
++            pPresentInfo != NULL ? pPresentInfo->waitSemaphoreCount : 0u);
++   }
+    VkResult result = wsi_QueuePresentKHR(queue, pPresentInfo);
+ 
+    if (result != VK_SUCCESS || dxvm_present_logged < 8) {
+@@ -32,6 +44,12 @@ dxvm_AcquireNextImageKHR(VkDevice device,
+                           VkFence fence,
+                           uint32_t *pImageIndex)
+ {
++   if (dxvm_acquire_entry_logged < 64) {
++      dxvm_acquire_entry_logged++;
++      WLOGE("AcquireNextImageKHR entry swapchain=%p timeout=%llu semaphore=%p fence=%p",
++            (void *)swapchain, (unsigned long long)timeout,
++            (void *)semaphore, (void *)fence);
++   }
+    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
+                                              semaphore, fence, pImageIndex);
+ 

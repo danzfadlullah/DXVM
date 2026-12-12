@@ -5,10 +5,22 @@
 
 static unsigned dxvm_present_logged;
 static unsigned dxvm_acquire_logged;
+static unsigned dxvm_present_entry_logged;
+static unsigned dxvm_acquire_entry_logged;
 
 VKAPI_ATTR VkResult VKAPI_CALL
 dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
 {
+   if (dxvm_present_entry_logged < 64) {
+      dxvm_present_entry_logged++;
+      WLOGE("QueuePresentKHR entry swapchainCount=%u swapchain=%p imageIndex=%u waitSemaphores=%u",
+            pPresentInfo != NULL ? pPresentInfo->swapchainCount : 0,
+            pPresentInfo != NULL && pPresentInfo->swapchainCount > 0 ?
+               (void *)pPresentInfo->pSwapchains[0] : NULL,
+            pPresentInfo != NULL && pPresentInfo->pImageIndices != NULL ?
+               pPresentInfo->pImageIndices[0] : 0u,
+            pPresentInfo != NULL ? pPresentInfo->waitSemaphoreCount : 0u);
+   }
    VkResult result = wsi_QueuePresentKHR(queue, pPresentInfo);
 
    if (result != VK_SUCCESS || dxvm_present_logged < 8) {
@@ -32,6 +44,12 @@ dxvm_AcquireNextImageKHR(VkDevice device,
                           VkFence fence,
                           uint32_t *pImageIndex)
 {
+   if (dxvm_acquire_entry_logged < 64) {
+      dxvm_acquire_entry_logged++;
+      WLOGE("AcquireNextImageKHR entry swapchain=%p timeout=%llu semaphore=%p fence=%p",
+            (void *)swapchain, (unsigned long long)timeout,
+            (void *)semaphore, (void *)fence);
+   }
    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
                                              semaphore, fence, pImageIndex);
 
