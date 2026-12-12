@@ -3736,6 +3736,38 @@ DXVM_CreateGraphicsPipelines(
          WLOGM("[DX9PIPE] %s", pre);
       }
       dxvm_patch_pipeline_dxvk3(wdev, &temp, &create_infos[i]);
+      /* Guard (DXVM_DX9_PIPE_GUARD): the Mali blob compiler faults
+       * (null+0x40 access violation) on vertex attributes at
+       * locations >= 16 despite reporting a limit of 32 — device-
+       * proven on DXVK-d3d9 FFP pipelines (loc 0..17, mostly
+       * stride-0 dummy attributes). Drop attributes at loc >= 16;
+       * unmatched shader inputs read the generic (0,0,0,1)
+       * constant, which is valid Vulkan. */
+      if (CHECK_FLAG("DXVM_DX9_PIPE_GUARD") && create_infos[i].pVertexInputState) {
+         VkPipelineVertexInputStateCreateInfo *vis = create_infos[i].pVertexInputState;
+         uint32_t kept = 0;
+         for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
+            if (vis->pVertexAttributeDescriptions[a].location < 16)
+               kept++;
+         }
+         if (kept != vis->vertexAttributeDescriptionCount) {
+            VkPipelineVertexInputStateCreateInfo *visCopy = TEMP_OBJECT(wdev, &temp, VkPipelineVertexInputStateCreateInfo, vis);
+            if (kept > 0) {
+               VkVertexInputAttributeDescription *attrs = TEMP_ALLOC(wdev, &temp, VkVertexInputAttributeDescription, kept * sizeof(VkVertexInputAttributeDescription));
+               uint32_t wr = 0;
+               for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
+                  if (vis->pVertexAttributeDescriptions[a].location < 16)
+                     attrs[wr++] = vis->pVertexAttributeDescriptions[a];
+               }
+               visCopy->pVertexAttributeDescriptions = attrs;
+            } else {
+               visCopy->pVertexAttributeDescriptions = NULL;
+            }
+            visCopy->vertexAttributeDescriptionCount = kept;
+            create_infos[i].pVertexInputState = visCopy;
+            WLOGM("[DX9PIPE-GUARD] dropped %u attrs loc>=16 (kept %u)", vis->vertexAttributeDescriptionCount - kept, kept);
+         }
+      }
       if (CHECK_FLAG("DXVM_STRIP_M5_PIPELINE_STRUCTS"))
          dxvm_strip_pipeline_flags2(wdev, &temp, (VkBaseInStructure **) &create_infos[i].pNext);
    }
