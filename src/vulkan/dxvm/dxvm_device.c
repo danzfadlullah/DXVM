@@ -3752,27 +3752,40 @@ DXVM_CreateGraphicsPipelines(
     * vertex input has instance-rate bindings but no
     * VkPipelineVertexInputDivisorStateCreateInfoEXT in the chain
     * (the extension is faked by DXVM; the blob does not expose
-    * it). Pipelines carrying the divisor struct (vkd3d-proton)
-    * are unaffected. Refuse the crashing signature gracefully
-    * instead of forwarding it: DXVK tolerates the error and the
-    * affected draws simply fail. DXVM_NO_DX9_PIPE_GUARD=1 opts out. */
+    * it). Device dumps show the crashing signature carries many
+    * stride-0 dummy attributes on the instance binding (13 in
+    * sim_d9_phase1_ffp_sm3), while healthy DXVK-d3d11 template
+    * pipelines declare the instance binding with no attributes
+    * on it and compile fine — so require >= 8 attributes on
+    * instance-rate bindings. Pipelines carrying the divisor
+    * struct (vkd3d-proton) are unaffected. DXVK tolerates the
+    * error and the affected draws simply fail instead of the
+    * process dying. DXVM_NO_DX9_PIPE_GUARD=1 opts out. */
    if (result == VK_SUCCESS && !CHECK_FLAG("DXVM_NO_DX9_PIPE_GUARD")) {
       for (uint32_t i = 0; i < createInfoCount && result == VK_SUCCESS; i++) {
          const VkPipelineVertexInputStateCreateInfo *vis = pCreateInfos[i].pVertexInputState;
          bool instanced = false;
          bool hasDivisor = false;
+         uint32_t instAttrs = 0;
          if (vis) {
             for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
                if (vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
                   instanced = true;
+            }
+            for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
+               for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
+                  if (vis->pVertexBindingDescriptions[b].binding == vis->pVertexAttributeDescriptions[a].binding &&
+                      vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+                     instAttrs++;
+               }
             }
          }
          for (const VkBaseInStructure *item = pCreateInfos[i].pNext; item; item = item->pNext) {
             if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT)
                hasDivisor = true;
          }
-         if (instanced && !hasDivisor) {
-            WLOGM("[DX9PIPE-GUARD] rejecting pipeline%u with instance-rate binding and no divisor state", i);
+         if (instanced && !hasDivisor && instAttrs >= 8) {
+            WLOGM("[DX9PIPE-GUARD] rejecting pipeline%u with %u instance attrs and no divisor state", i, instAttrs);
             result = VK_ERROR_VALIDATION_FAILED_EXT;
          }
       }
