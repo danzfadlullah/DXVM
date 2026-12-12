@@ -487,6 +487,8 @@ DXVM_CreateImageView(
                VkResult vr = CHECK(CreateImageView(device, &lci, pAllocator, pView));
                if (vr == VK_SUCCESS) {
                   WLOGM("[BCN-SPLIT] layer=%u -> per-layer 2D image view", ci.subresourceRange.baseArrayLayer);
+                  if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+                     dxvm_diag_track_bc_view(*pView, lci.format, lci.viewType);
                   return vr;
                }
                WLOGE("[BCN-SPLIT] per-layer view creation failed: %d (falling through)", (int)vr);

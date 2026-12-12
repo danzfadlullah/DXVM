@@ -1,0 +1,37 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index f0c597b..15f9910 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -2813,6 +2813,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
+                lr.imageSubresource.baseArrayLayer = 0;
+                lr.imageSubresource.layerCount = 1;
+                lr.imageExtent.depth = 1;
++               WLOGM("[BCN-SPLIT] layer copy L=%u img=%p off=%llu fmt=%d", dst_layer, (void *)wimg->layer_images[dst_layer], (unsigned long long)lr.bufferOffset, (int)wimg->format);
+                CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, wimg->layer_images[dst_layer], dstImageLayout, 1, &lr));
+             }
+          }
+@@ -4185,6 +4186,11 @@ DXVM_CmdPipelineBarrier2(
+                 }
+                 info.pImageMemoryBarriers = expanded;
+                 info.imageMemoryBarrierCount = total;
++                {
++                   static unsigned split_bar_log;
++                   if (split_bar_log++ < 40)
++                      WLOGM("[BCN-SPLIT] barrier2 expanded +%u barriers (total %u)", extra, total);
++                }
+             }
+         }
+     }
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index 02339e1..78ddbdd 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -487,6 +487,8 @@ DXVM_CreateImageView(
+                VkResult vr = CHECK(CreateImageView(device, &lci, pAllocator, pView));
+                if (vr == VK_SUCCESS) {
+                   WLOGM("[BCN-SPLIT] layer=%u -> per-layer 2D image view", ci.subresourceRange.baseArrayLayer);
++                  if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
++                     dxvm_diag_track_bc_view(*pView, lci.format, lci.viewType);
+                   return vr;
+                }
+                WLOGE("[BCN-SPLIT] per-layer view creation failed: %d (falling through)", (int)vr);

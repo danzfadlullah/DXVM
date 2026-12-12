@@ -2813,6 +2813,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                lr.imageSubresource.baseArrayLayer = 0;
                lr.imageSubresource.layerCount = 1;
                lr.imageExtent.depth = 1;
+               WLOGM("[BCN-SPLIT] layer copy L=%u img=%p off=%llu fmt=%d", dst_layer, (void *)wimg->layer_images[dst_layer], (unsigned long long)lr.bufferOffset, (int)wimg->format);
                CHECKV(CmdCopyBufferToImage(commandBuffer, stagingBuffer, wimg->layer_images[dst_layer], dstImageLayout, 1, &lr));
             }
          }
@@ -4185,6 +4186,11 @@ DXVM_CmdPipelineBarrier2(
                 }
                 info.pImageMemoryBarriers = expanded;
                 info.imageMemoryBarrierCount = total;
+                {
+                   static unsigned split_bar_log;
+                   if (split_bar_log++ < 40)
+                      WLOGM("[BCN-SPLIT] barrier2 expanded +%u barriers (total %u)", extra, total);
+                }
             }
         }
     }
