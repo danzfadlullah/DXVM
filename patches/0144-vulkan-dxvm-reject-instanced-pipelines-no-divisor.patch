@@ -1,0 +1,247 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 0155477..39afff4 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -3585,11 +3585,8 @@ dxvm_patch_pipeline_dxvk3(struct dxvm_device *wdev,
+    VkBaseInStructure *tail = NULL;
+    for (const VkBaseInStructure *item = ci->pNext; item; item = item->pNext) {
+       size_t item_size = vk_structure_type_size(item->sType);
+-      if (item_size == 0) {
+-         if (CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG"))
+-            WLOGM("[DX9PIPE] DROP sType=%d (vk_structure_type_size=0)", (int)item->sType);
++      if (item_size == 0)
+          continue;
+-      }
+       VkBaseInStructure *copy =
+          TEMP_ALLOC(wdev, temp, VkBaseInStructure, item_size);
+       if (!copy)
+@@ -3665,55 +3662,6 @@ dxvm_patch_pipeline_dxvk3(struct dxvm_device *wdev,
+    }
+ }
+ 
+-static void
+-dxvm_diag_log_graphics_pipeline(const VkGraphicsPipelineCreateInfo *ci, uint32_t idx)
+-{
+-   static unsigned dump_count;
+-   if (dump_count++ >= 80)
+-      return;
+-   char chain[512];
+-   int pos = snprintf(chain, sizeof(chain), "pipe%u flags=0x%x stages=%u chain:", idx, ci->flags, ci->stageCount);
+-   int n = 0;
+-   for (const VkBaseInStructure *item = ci->pNext; item && n < 24; item = item->pNext, n++)
+-      pos += snprintf(chain + pos, sizeof(chain) - pos, " %d", (int)item->sType);
+-   WLOGM("[DX9PIPE] %s", chain);
+-   for (uint32_t j = 0; j < ci->stageCount; j++)
+-      WLOGM("[DX9PIPE]  stage%u stageFlags=0x%x mod=%p", j, ci->pStages[j].stage, (void *)ci->pStages[j].module);
+-   if (ci->pInputAssemblyState)
+-      WLOGM("[DX9PIPE]  topo=%d primRestart=%d", (int)ci->pInputAssemblyState->topology, (int)ci->pInputAssemblyState->primitiveRestartEnable);
+-   if (ci->pRasterizationState)
+-      WLOGM("[DX9PIPE]  raster poly=%d depthClamp=%d discard=%d cull=0x%x", (int)ci->pRasterizationState->polygonMode, (int)ci->pRasterizationState->depthClampEnable, (int)ci->pRasterizationState->rasterizerDiscardEnable, ci->pRasterizationState->cullMode);
+-   if (ci->pMultisampleState)
+-      WLOGM("[DX9PIPE]  samples=%d", (int)ci->pMultisampleState->rasterizationSamples);
+-   if (ci->pVertexInputState)
+-      WLOGM("[DX9PIPE]  vtxBind=%u vtxAttr=%u", ci->pVertexInputState->vertexBindingDescriptionCount, ci->pVertexInputState->vertexAttributeDescriptionCount);
+-   if (ci->pVertexInputState && ci->pVertexInputState->vertexAttributeDescriptionCount > 4) {
+-      for (uint32_t a = 0; a < ci->pVertexInputState->vertexAttributeDescriptionCount; a++) {
+-         const VkVertexInputAttributeDescription *at = &ci->pVertexInputState->pVertexAttributeDescriptions[a];
+-         WLOGM("[DX9PIPE]  attr%u loc=%u bind=%u fmt=%d off=%u", a, at->location, at->binding, (int)at->format, at->offset);
+-      }
+-      for (uint32_t b = 0; b < ci->pVertexInputState->vertexBindingDescriptionCount; b++) {
+-         const VkVertexInputBindingDescription *bd = &ci->pVertexInputState->pVertexBindingDescriptions[b];
+-         WLOGM("[DX9PIPE]  bind%u stride=%u rate=%d", b, bd->stride, (int)bd->inputRate);
+-      }
+-   }
+-   for (const VkBaseInStructure *item = ci->pNext; item; item = item->pNext) {
+-      if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) {
+-         const VkPipelineCreateFlags2CreateInfo *f2 = (const VkPipelineCreateFlags2CreateInfo *)item;
+-         WLOGM("[DX9PIPE]  flags2=0x%llx", (unsigned long long)f2->flags);
+-      } else if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) {
+-         const VkPipelineRenderingCreateInfo *ri = (const VkPipelineRenderingCreateInfo *)item;
+-         WLOGM("[DX9PIPE]  rendering colors=%u fmt0=%d depth=%d stencil=%d", ri->colorAttachmentCount, ri->colorAttachmentCount ? (int)ri->pColorAttachmentFormats[0] : -1, (int)ri->depthAttachmentFormat, (int)ri->stencilAttachmentFormat);
+-      } else if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT) {
+-         const VkPipelineRasterizationDepthClipStateCreateInfoEXT *dc = (const VkPipelineRasterizationDepthClipStateCreateInfoEXT *)item;
+-         WLOGM("[DX9PIPE]  depthClipEnable=%d", (int)dc->depthClipEnable);
+-      } else if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT) {
+-         const VkPipelineVertexInputDivisorStateCreateInfoEXT *dv = (const VkPipelineVertexInputDivisorStateCreateInfoEXT *)item;
+-         WLOGM("[DX9PIPE]  vertexDivisors=%u firstDiv=%u", dv->vertexBindingDivisorCount, dv->vertexBindingDivisorCount ? dv->pVertexBindingDivisors[0].divisor : 0);
+-      }
+-   }
+-}
+-
+ DXVM_CreateGraphicsPipelines(
+     VkDevice device,
+     VkPipelineCache pipelineCache,
+@@ -3727,85 +3675,7 @@ DXVM_CreateGraphicsPipelines(
+    VkGraphicsPipelineCreateInfo* create_infos = TEMP_ARRAY(wdev, &temp, VkGraphicsPipelineCreateInfo, createInfoCount, pCreateInfos);
+ 
+    for (uint32_t i = 0; i < createInfoCount; i++) {
+-      if (CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG")) {
+-         char pre[512];
+-         int ppos = snprintf(pre, sizeof(pre), "prepipe%u chain:", i);
+-         int pn = 0;
+-         for (const VkBaseInStructure *item = create_infos[i].pNext; item && pn < 24; item = item->pNext, pn++)
+-            ppos += snprintf(pre + ppos, sizeof(pre) - ppos, " %d(sz%zu)", (int)item->sType, vk_structure_type_size(item->sType));
+-         WLOGM("[DX9PIPE] %s", pre);
+-      }
+       dxvm_patch_pipeline_dxvk3(wdev, &temp, &create_infos[i]);
+-      /* Guard (DXVM_DX9_PIPE_GUARD): the Mali blob compiler faults
+-       * (null+0x40 access violation) on DXVK-d3d9 FFP pipelines.
+-       * Mode 1 drops vertex attributes at locations >= 16 (device-
+-       * proven NOT sufficient: crash persists with loc 0..15).
+-       * Mode 2 additionally drops attributes on instance-rate
+-       * bindings (stride-0 dummies in the FFP path; no divisor
+-       * struct is present because the extension is faked).
+-       * Mode 3 keeps attributes but rewrites instance-rate
+-       * bindings to per-vertex in a copied binding array. */
+-      {
+-         const char *gv = getenv("DXVM_DX9_PIPE_GUARD");
+-         int gmode = gv ? atoi(gv) : 0;
+-         if (gmode >= 1 && create_infos[i].pVertexInputState) {
+-            const VkPipelineVertexInputStateCreateInfo *vis = create_infos[i].pVertexInputState;
+-            uint32_t kept = 0;
+-            for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
+-               const VkVertexInputAttributeDescription *at = &vis->pVertexAttributeDescriptions[a];
+-               bool drop = at->location >= 16;
+-               if (!drop && gmode >= 2) {
+-                  for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
+-                     if (vis->pVertexBindingDescriptions[b].binding == at->binding &&
+-                         vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+-                        drop = true;
+-                  }
+-               }
+-               if (!drop) kept++;
+-            }
+-            bool changed = kept != vis->vertexAttributeDescriptionCount;
+-            if (!changed && gmode >= 3) {
+-               for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
+-                  if (vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+-                     changed = true;
+-               }
+-            }
+-            if (changed) {
+-               VkPipelineVertexInputStateCreateInfo *visCopy = TEMP_OBJECT(wdev, &temp, VkPipelineVertexInputStateCreateInfo, vis);
+-               if (kept > 0) {
+-                  VkVertexInputAttributeDescription *attrs = TEMP_ALLOC(wdev, &temp, VkVertexInputAttributeDescription, kept * sizeof(VkVertexInputAttributeDescription));
+-                  uint32_t wr = 0;
+-                  for (uint32_t a = 0; a < vis->vertexAttributeDescriptionCount; a++) {
+-                     const VkVertexInputAttributeDescription *at = &vis->pVertexAttributeDescriptions[a];
+-                     bool drop = at->location >= 16;
+-                     if (!drop && gmode >= 2) {
+-                        for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
+-                           if (vis->pVertexBindingDescriptions[b].binding == at->binding &&
+-                               vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+-                              drop = true;
+-                        }
+-                     }
+-                     if (!drop) attrs[wr++] = *at;
+-                  }
+-                  visCopy->pVertexAttributeDescriptions = attrs;
+-               } else {
+-                  visCopy->pVertexAttributeDescriptions = NULL;
+-               }
+-               visCopy->vertexAttributeDescriptionCount = kept;
+-               if (gmode >= 3 && vis->vertexBindingDescriptionCount > 0) {
+-                  VkVertexInputBindingDescription *binds = TEMP_ALLOC(wdev, &temp, VkVertexInputBindingDescription, vis->vertexBindingDescriptionCount * sizeof(VkVertexInputBindingDescription));
+-                  memcpy(binds, vis->pVertexBindingDescriptions, vis->vertexBindingDescriptionCount * sizeof(VkVertexInputBindingDescription));
+-                  for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
+-                     if (binds[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+-                        binds[b].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+-                  }
+-                  visCopy->pVertexBindingDescriptions = binds;
+-               }
+-               create_infos[i].pVertexInputState = visCopy;
+-               WLOGM("[DX9PIPE-GUARD] mode=%d dropped %u attrs (kept %u)", gmode, vis->vertexAttributeDescriptionCount - kept, kept);
+-            }
+-         }
+-      }
+       if (CHECK_FLAG("DXVM_STRIP_M5_PIPELINE_STRUCTS"))
+          dxvm_strip_pipeline_flags2(wdev, &temp, (VkBaseInStructure **) &create_infos[i].pNext);
+    }
+@@ -3877,30 +3747,39 @@ DXVM_CreateGraphicsPipelines(
+       }
+    }
+ 
+-   if (result == VK_SUCCESS) {
+-      const char *gv4 = getenv("DXVM_DX9_PIPE_GUARD");
+-      if (gv4 && atoi(gv4) >= 4) {
+-         for (uint32_t i = 0; i < createInfoCount && result == VK_SUCCESS; i++) {
+-            const VkPipelineVertexInputStateCreateInfo *vis = pCreateInfos[i].pVertexInputState;
+-            bool instanced = false;
+-            if (vis) {
+-               for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++)
+-                  if (vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
+-                     instanced = true;
+-            }
+-            if (instanced) {
+-               WLOGM("[DX9PIPE-GUARD] mode=4 rejecting pipeline%u with instance-rate binding", i);
+-               result = VK_ERROR_VALIDATION_FAILED_EXT;
++   /* The Mali blob compiler access-violates (null+0x40) inside
++    * vkCreateGraphicsPipelines for DXVK-d3d9 FFP pipelines whose
++    * vertex input has instance-rate bindings but no
++    * VkPipelineVertexInputDivisorStateCreateInfoEXT in the chain
++    * (the extension is faked by DXVM; the blob does not expose
++    * it). Pipelines carrying the divisor struct (vkd3d-proton)
++    * are unaffected. Refuse the crashing signature gracefully
++    * instead of forwarding it: DXVK tolerates the error and the
++    * affected draws simply fail. DXVM_NO_DX9_PIPE_GUARD=1 opts out. */
++   if (result == VK_SUCCESS && !CHECK_FLAG("DXVM_NO_DX9_PIPE_GUARD")) {
++      for (uint32_t i = 0; i < createInfoCount && result == VK_SUCCESS; i++) {
++         const VkPipelineVertexInputStateCreateInfo *vis = pCreateInfos[i].pVertexInputState;
++         bool instanced = false;
++         bool hasDivisor = false;
++         if (vis) {
++            for (uint32_t b = 0; b < vis->vertexBindingDescriptionCount; b++) {
++               if (vis->pVertexBindingDescriptions[b].inputRate == VK_VERTEX_INPUT_RATE_INSTANCE)
++                  instanced = true;
+             }
+          }
++         for (const VkBaseInStructure *item = pCreateInfos[i].pNext; item; item = item->pNext) {
++            if (item->sType == VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT)
++               hasDivisor = true;
++         }
++         if (instanced && !hasDivisor) {
++            WLOGM("[DX9PIPE-GUARD] rejecting pipeline%u with instance-rate binding and no divisor state", i);
++            result = VK_ERROR_VALIDATION_FAILED_EXT;
++         }
+       }
+    }
+    if (result == VK_SUCCESS) {
+-      for (uint32_t i = 0; i < createInfoCount; i++) {
+-         if (CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG"))
+-            dxvm_diag_log_graphics_pipeline(&create_infos[i], i);
+-         result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+-      }
++      for (uint32_t i = 0; i < createInfoCount; i++)
++      result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+    }
+ 
+    for (uint32_t i = 0; i < chained_module_count; i++)
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index 70058be..7540aa7 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -549,11 +549,6 @@ dxvm_spoof_core_features(struct dxvm_physical_device *pdevice,
+ static void
+ dxvm_spoof_core_properties(VkPhysicalDeviceProperties *props)
+ {
+-   if (CHECK_FLAG("DXVM_DX9_PIPELINE_DIAG")) {
+-      static unsigned lim_logged;
+-      if (lim_logged++ < 4)
+-         WLOGM("[DX9PIPE] limits maxVertexInputAttributes=%u maxVertexInputBindings=%u", props->limits.maxVertexInputAttributes, props->limits.maxVertexInputBindings);
+-   }
+    char dxvm_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+    const char *prefix = CHECK_FLAG("DXVM_ORIGINAL_BRAND") ? "Wrapper" : "DXVM";
+    snprintf(dxvm_name, sizeof(dxvm_name), "%s(%s) %s", prefix,
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index 3f0374e..e6aa646 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -2,7 +2,7 @@
+ 
+ /* Short release version shown in the physical-device name (DXVK HUD).
+  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
+-#define DXVM_BRAND_VERSION "0.5.14"
++#define DXVM_BRAND_VERSION "0.5.15"
+ #ifndef __ANDROID__
+ #include <errno.h>
+ static inline const char *getprogname(void) { return program_invocation_short_name; }

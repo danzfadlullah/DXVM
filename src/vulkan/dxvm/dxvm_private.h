@@ -2,7 +2,7 @@
 
 /* Short release version shown in the physical-device name (DXVK HUD).
  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
-#define DXVM_BRAND_VERSION "0.5.14"
+#define DXVM_BRAND_VERSION "0.5.15"
 #ifndef __ANDROID__
 #include <errno.h>
 static inline const char *getprogname(void) { return program_invocation_short_name; }
