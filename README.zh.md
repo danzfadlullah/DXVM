@@ -21,8 +21,9 @@ DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真�
 
 ## 状态
 
-**v0.5.15** 是当前版本（DXVK 2.x/3.x 支持线）。
+**v0.5.16** 是当前版本（DXVK 2.x/3.x 支持线）。
 
+- **数组/3D BCn 纹理默认路由到 RGBA8（v0.5.16）。** Mali blob 对阵列 ASTC 图像的采样读取返回零，且 BC 数组的逐层 SRV 采样在各种形式下均为黑色；因此数组/3D BC 纹理改用解码为 RGBA8 图像（关闭开关 `DXVM_NO_ARRAY_RGBA=1`）。全数组 SRV 采样已验证正确；2D BCn 纹理仍使用完整 ASTC 转码。
 - **DX9 不再因 FFP/实例化管线崩溃 (v0.5.15)。** DXVK-D3D9 固定功能管线在实例速率绑定上带有许多占位属性，会使 Mali 编译器崩溃；wrapper 现在会优雅地拒绝这种精确签名（可用 `DXVM_NO_DX9_PIPE_GUARD=1` 关闭），DX9 测试套件因此能够完成，相关用例只是失败而不会导致进程死亡。DX11/DX12 不受影响。
 - **DXVK 3.1.1 可在 Mali 上运行。** D3D11 和 D3D9 游戏能够启动、渲染和呈现。已用 [BCnBench](https://github.com/danzfadlullah/BCnBench) x64（DX11 和 DX9）以及 Need for Speed Most Wanted Black Edition（D3D9）验证。
 - **BCn 纹理现在能在 Mali 上正确采样（v0.5.14）。** BC 到 ASTC 的端到端采样已通过 BCnBench DX11 验证（BC1/2/3/4/6H/7）。修复：wrapper 在图形绑定前重新发出已跟踪的 uniform-buffer 描述符，以补偿 Mali 驱动在绑定时对描述符的快照。
@@ -36,13 +37,13 @@ DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真�
 - **BCn 上传读取走应用自身映射**，staging 缓冲区仅在队列排空后销毁。这消除了 DXVK 3.1.1 中间歇性的纹理损坏与闪烁。
 - 已验证的 DXVK 1.10.3 路径仍然可用。
 
-已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.5.15`。
+已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.5.16`。
 
 *DXVM 目前仅在上述设备上经过验证。在其他 Mali GPU 或驱动版本上的结果可能不同，应视为实验性；欢迎反馈你的观察结果。*
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.5.15.tzst`。
+1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.5.16.tzst`。
 2. 通过应用内的 Wrapper Manager 导入，或将 `usr/` 解压到容器的 imagefs 根目录。
 3. 为容器或游戏选择 **DXVM** 作为 Vulkan wrapper。
 
@@ -148,7 +149,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.15.tzst
+  --out dxvm-v0.5.16.tzst
 ```
 
 主机 smoke 构建以及 entrypoint、dispatch、contract 测试位于 `tests/dxvm/` 和 `scripts/verify_dxvm.sh`。
@@ -158,15 +159,15 @@ python3 ../DXVM/scripts/package_dxvm.py \
 ## 已知限制
 
 - D3D9 上 BC4 和 BC5（ATI1/ATI2）的验证仍会报告不一致。BCn 到 ASTC 的转码本身已验证正确；差异在 D3D9 的采样和回读路径。
-- BCn 纹理数组和 3D 视图（BCnBench `BC3_array2`、`BC1_3d2`）在转码路径上仍显示为黑色；2D BCn 采样正确。这是既有缺口，与 v0.5.14 修复无关。
+- 通过逐层 SRV 采样的 BCn 纹理数组与 3D 视图仍为黑色；通过 RGBA8 路径（v0.5.16 默认）的全数组 SRV 采样可正常工作。2D BCn 采样正确。
 - 原生 AHB 呈现（`DXVM_WSI_AHB=1`）可能在 DXVK 3.1.1 下冻结 Need for Speed Most Wanted。该游戏请使用默认软件 WSI。
 - D3D12 需要 vkd3d-proton，而非 DXVK。
 
 ## 分支和发布
 
-- `main`：v0.5.15，DXVK 2.x/3.x 源码线。
+- `main`：v0.5.16，DXVK 2.x/3.x 源码线。
 - `mesa`：应用了 DXVM 补丁的完整 Mesa 树；用于构建 wrapper。
-- 发布标签 `dxvm-v0.5.15` 是当前版本。
+- 发布标签 `dxvm-v0.5.16` 是当前版本。
 
 ## 致谢和许可
 

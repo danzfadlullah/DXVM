@@ -21,8 +21,9 @@ DXVM Vulkan layer नहीं है। Loader इसे ICD के रूप �
 
 ## स्थिति
 
-**v0.5.15** वर्तमान रिलीज़ है (DXVK 2.x/3.x समर्थन लाइन)।
+**v0.5.16** वर्तमान रिलीज़ है (DXVK 2.x/3.x समर्थन लाइन)।
 
+- **ऐरे/3D BCn टेक्सचर डिफ़ॉल्ट रूप से RGBA8 पर रूट होते हैं (v0.5.16)।** Mali blob पर ऐरे ASTC इमेज की सैंपल्ड रीड शून्य लौटाती है, और BC ऐरे का प्रति-परत SRV सैंपलिंग हर रूप में काला रहता है; इसलिए ऐरे/3D BC टेक्सचर अब RGBA8 इमेज में डिकोड होते हैं (किल-स्विच `DXVM_NO_ARRAY_RGBA=1`)। पूर्ण-ऐरे SRV सैंपलिंग सत्यापित रूप से काम करता है; 2D BCn टेक्सचर पूर्ण ASTC ट्रांसकोड बनाए रखते हैं।
 - **DX9 अब FFP/इंस्टेंसिंग पाइपलाइन पर क्रैश नहीं होता (v0.5.15)।** DXVK-D3D9 फिक्स्ड-फंक्शन पाइपलाइन, जिनमें इंस्टेंस-रेट बाइंडिंग पर कई डमी एट्रिब्यूट होते हैं, Mali कंपाइलर को क्रैश कर देती थीं; रैपर अब इस ठीक सिग्नेचर को सुरक्षित रूप से अस्वीकार करता है (किल-स्विच `DXVM_NO_DX9_PIPE_GUARD=1`), इसलिए DX9 सूट उन केसों के फेल होने के साथ पूरा होता है, प्रोसेस मरने के बजाय। DX11/DX12 प्रभावित नहीं होते।
 - **DXVK 3.1.1 Mali पर चलता है।** D3D11 और D3D9 शीर्षक शुरू होते हैं, रेंडर होते हैं, और प्रस्तुत होते हैं। [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 (DX11 और DX9) और Need for Speed Most Wanted Black Edition (D3D9) के साथ सत्यापित।
 - **BCn टेक्सचर अब Mali पर सही ढंग से सैंपल होते हैं (v0.5.14)।** BC से ASTC तक एंड-टू-एंड सैंपलिंग BCnBench DX11 (BC1/2/3/4/6H/7) के साथ सत्यापित। फ़िक्स: wrapper, graphics bind से ठीक पहले ट्रैक किए गए uniform-buffer डिस्क्रिप्टर दोबारा जारी करता है, जिससे Mali ड्राइवर के bind-समय डिस्क्रिप्टर स्नैपशॉट की भरपाई होती है।
@@ -36,13 +37,13 @@ DXVM Vulkan layer नहीं है। Loader इसे ICD के रूप �
 - **BCn अपलोड रीड ऐप के अपने मैपिंग के माध्यम से जाते हैं**, और staging buffers केवल तभी नष्ट होते हैं जब queue खाली हो जाए। इससे DXVK 3.1.1 के तहत रुक-रुक कर टेक्सचर भ्रष्टाचार और झिलमिलाहट दूर हुई।
 - सत्यापित DXVK 1.10.3 पथ अभी भी काम करता है।
 
-सत्यापित डिवाइस: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), ड्राइवर `v1.r44p1-01eac0...`, WineVulkan के माध्यम से Vulkan 1.3.247। DXVK और HUD डिवाइस को `DXVM(Mali-G615 MC2) 0.5.15` के रूप में देखते हैं।
+सत्यापित डिवाइस: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), ड्राइवर `v1.r44p1-01eac0...`, WineVulkan के माध्यम से Vulkan 1.3.247। DXVK और HUD डिवाइस को `DXVM(Mali-G615 MC2) 0.5.16` के रूप में देखते हैं।
 
 *DXVM वर्तमान में केवल ऊपर दिए डिवाइस पर सत्यापित है। अन्य Mali GPU या ड्राइवर संस्करणों पर परिणाम भिन्न हो सकते हैं और इन्हें प्रयोगात्मक माना जाना चाहिए; कृपया जो आप देखते हैं उसकी रिपोर्ट करें।*
 
 ## त्वरित शुरुआत
 
-1. [Releases](https://github.com/danzfadlullah/DXVM/releases) से `dxvm-v0.5.15.tzst` डाउनलोड करें।
+1. [Releases](https://github.com/danzfadlullah/DXVM/releases) से `dxvm-v0.5.16.tzst` डाउनलोड करें।
 2. ऐप-इन Wrapper Manager में इंपोर्ट करें, या `usr/` को container imagefs रूट में एक्सट्रैक्ट करें।
 3. container या गेम के लिए Vulkan wrapper के रूप में **DXVM** चुनें।
 
@@ -149,7 +150,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.15.tzst
+  --out dxvm-v0.5.16.tzst
 ```
 
 होस्ट स्मोक बिल्ड और entrypoint, dispatch, और contract परीक्षण `tests/dxvm/` और `scripts/verify_dxvm.sh` में रहते हैं।
@@ -159,15 +160,15 @@ python3 ../DXVM/scripts/package_dxvm.py \
 ## ज्ञात सीमाएँ
 
 - D3D9 पर BC4 और BC5 (ATI1/ATI2) सत्यापन में अभी भी बेमेल रिपोर्ट होता है। BCn से ASTC ट्रांसकोड स्वयं सही सत्यापित है; अंतर D3D9 सैंपलिंग और रीडबैक पथ में है।
-- BCn टेक्सचर-array और 3D व्यू (BCnBench `BC3_array2`, `BC1_3d2`) ट्रांसकोड पथ पर अभी भी काले रेंडर होते हैं; 2D BCn सैंपलिंग सही है। यह पूर्व-मौजूद अंतर है, v0.5.14 फ़िक्स से असंबंधित।
+- प्रति-परत SRV के माध्यम से सैंपल किए गए BCn टेक्सचर ऐरे और 3D व्यू अभी भी काले हैं; पूर्ण-ऐरे SRV सैंपलिंग RGBA8 रूट (v0.5.16 डिफ़ॉल्ट) से काम करती है। 2D BCn सैंपलिंग सही है।
 - Native AHB present (`DXVM_WSI_AHB=1`) DXVK 3.1.1 के तहत Need for Speed Most Wanted को फ़्रीज़ कर सकता है। उस शीर्षक के लिए डिफ़ॉल्ट software WSI छोड़ें।
 - D3D12 के लिए DXVK नहीं, vkd3d-proton आवश्यक है।
 
 ## शाखाएँ और रिलीज़
 
-- `main`: v0.5.15, DXVK 2.x/3.x स्रोत लाइन।
+- `main`: v0.5.16, DXVK 2.x/3.x स्रोत लाइन।
 - `mesa`: DXVM पैच लागू सहित पूर्ण Mesa ट्री; यही wrapper बिल्ड करता है।
-- रिलीज़ टैग `dxvm-v0.5.15` वर्तमान रिलीज़ है।
+- रिलीज़ टैग `dxvm-v0.5.16` वर्तमान रिलीज़ है।
 
 ## क्रेडिट और लाइसेंस
 
