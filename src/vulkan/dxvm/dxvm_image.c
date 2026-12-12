@@ -482,6 +482,14 @@ DXVM_CreateImageView(
             VkFormat mapped = wimg->is_bcn_astc ?
                dxvm_bcn_to_astc_format(ci.format) : VK_FORMAT_UNDEFINED;
             VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
+            /* BC7 sRGB views must land on the sRGB RGBA8 format (the
+             * generic runner compares them against linearized values);
+             * other sRGB BC formats compare against raw bytes in the
+             * legacy path and must stay pinned to UNORM (diag34). */
+            if (!wimg->is_bcn_astc && !wimg->is_bcn_array_rgba &&
+                wimg->format == VK_FORMAT_R8G8B8A8_UNORM &&
+                ci.format == VK_FORMAT_BC7_SRGB_BLOCK)
+               target = VK_FORMAT_R8G8B8A8_SRGB;
             WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
             if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg->is_bcn_astc) {
                 WLOGM("[BCN-VIEW2] img=%p fmt_out=%d view=%d aspect=%u mip=%u+%u layer=%u+%u comp=%d,%d,%d,%d",

@@ -1,0 +1,32 @@
+diff --git a/src/vulkan/dxvm/dxvm_image.c b/src/vulkan/dxvm/dxvm_image.c
+index f9f12eb..e8edb35 100644
+--- a/src/vulkan/dxvm/dxvm_image.c
++++ b/src/vulkan/dxvm/dxvm_image.c
+@@ -482,6 +482,14 @@ DXVM_CreateImageView(
+             VkFormat mapped = wimg->is_bcn_astc ?
+                dxvm_bcn_to_astc_format(ci.format) : VK_FORMAT_UNDEFINED;
+             VkFormat target = (mapped != VK_FORMAT_UNDEFINED) ? mapped : wimg->format;
++            /* BC7 sRGB views must land on the sRGB RGBA8 format (the
++             * generic runner compares them against linearized values);
++             * other sRGB BC formats compare against raw bytes in the
++             * legacy path and must stay pinned to UNORM (diag34). */
++            if (!wimg->is_bcn_astc && !wimg->is_bcn_array_rgba &&
++                wimg->format == VK_FORMAT_R8G8B8A8_UNORM &&
++                ci.format == VK_FORMAT_BC7_SRGB_BLOCK)
++               target = VK_FORMAT_R8G8B8A8_SRGB;
+             WLOGD("Patching ImageView format for tracked image from %d to %d (original img format: %d)", ci.format, target, wimg->original_format);
+             if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG") && wimg->is_bcn_astc) {
+                 WLOGM("[BCN-VIEW2] img=%p fmt_out=%d view=%d aspect=%u mip=%u+%u layer=%u+%u comp=%d,%d,%d,%d",
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index 8b1709d..7b61c47 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -2,7 +2,7 @@
+ 
+ /* Short release version shown in the physical-device name (DXVK HUD).
+  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
+-#define DXVM_BRAND_VERSION "0.5.17"
++#define DXVM_BRAND_VERSION "0.5.18"
+ #ifndef __ANDROID__
+ #include <errno.h>
+ #include <stdlib.h>
