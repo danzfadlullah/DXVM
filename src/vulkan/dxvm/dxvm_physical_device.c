@@ -159,31 +159,6 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
       exts->KHR_present_id = false;
       WLOG("DXVM_NO_SWAPCHAIN_MAINTENANCE1: hiding swapchain maintenance1 and present_id");
    }
-   {
-      /* DIAGEXT: downstream-enumerated vs supported/base flags for the
-       * extensions DXVK/vkd3d enable but vk_device_init rejects (-7)
-       * when the downstream is PanVK. */
-      const char *probe_names[] = {
-         "VK_KHR_maintenance7", "VK_KHR_maintenance8", "VK_KHR_maintenance9",
-         "VK_KHR_compute_shader_derivatives", "VK_KHR_swapchain_maintenance1",
-         "VK_KHR_unified_image_layouts", "VK_KHR_shader_untyped_pointers",
-         "VK_KHR_present_id2",
-      };
-      char buf[512];
-      int pos = snprintf(buf, sizeof(buf), "DXVM-DIAGEXT pdev=%p downstream_count=%u", (void *)pdevice, pdevice_extension_count);
-      for (unsigned pi = 0; pi < sizeof(probe_names) / sizeof(probe_names[0]); pi++) {
-         int raw = 0, idx = -1;
-         for (uint32_t i = 0; i < pdevice_extension_count; i++)
-            if (strcmp(pdevice_extensions[i].extensionName, probe_names[pi]) == 0) raw = 1;
-         for (int i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++)
-            if (strcmp(vk_device_extensions[i].extensionName, probe_names[pi]) == 0) idx = i;
-         pos += snprintf(buf + pos, sizeof(buf) - pos, " %s:raw=%d,idx=%d,sup=%d,base=%d",
-                         probe_names[pi] + 3, raw, idx,
-                         idx >= 0 ? (int)exts->extensions[idx] : -1,
-                         idx >= 0 ? (int)pdevice->base_supported_extensions.extensions[idx] : -1);
-      }
-      WLOGE("%s", buf);
-   }
    // DEBUG: Disable VK_KHR_external_memory_fd to avoid dxvk assuming it has VK_KHR_external_memory_win32
    // exts->KHR_external_memory_fd = false;
 

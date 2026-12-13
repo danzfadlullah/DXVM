@@ -283,27 +283,6 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColors);
    DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColorWithoutFormat);
 
-   {
-      const char *bad_name = NULL;
-      int bad_idx = -2, bad_sup = -1, bad_base = -1;
-      for (uint32_t ei = 0; ei < pCreateInfo->enabledExtensionCount; ei++) {
-         int idx = -1;
-         for (int i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++)
-            if (strcmp(vk_device_extensions[i].extensionName,
-                       pCreateInfo->ppEnabledExtensionNames[ei]) == 0) { idx = i; break; }
-         int sup = idx >= 0 ? (int)physical_device->vk.supported_extensions.extensions[idx] : -1;
-         int base = idx >= 0 ? (int)physical_device->base_supported_extensions.extensions[idx] : -1;
-         if (idx < 0 || !sup) {
-            bad_name = pCreateInfo->ppEnabledExtensionNames[ei];
-            bad_idx = idx; bad_sup = sup; bad_base = base;
-            break;
-         }
-      }
-      WLOGE("DXVM-DIAGDEV pdev=%p extcount=%u firstbad=%s idx=%d sup=%d base=%d",
-            (void *)physical_device, pCreateInfo->enabledExtensionCount,
-            bad_name ? bad_name : "(none)", bad_idx, bad_sup, bad_base);
-   }
-
    result = vk_device_init(&device->vk, &physical_device->vk,
                            &dispatch_table, pCreateInfo, pAllocator);
 
@@ -977,54 +956,13 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
 DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
                      const VkSubmitInfo2* pSubmits, VkFence fence)
 {
-   /* DIAGSUBMIT: log entry/exit for submits issued while a present
-    * acquire is outstanding (presenter blit waits the WSI acquire
-    * semaphore). A hang inside the downstream submit shows as an
-    * entry without exit. */
-   static unsigned diagsubmit_logged;
-   extern bool dxvm_present_armed;
-   bool diaglog = dxvm_present_armed && diagsubmit_logged < 50;
-   if (diaglog) {
-      diagsubmit_logged++;
-      WLOGE("DXVM-DIAGSUBMIT entry queue=%p submits=%u waits=%u signals=%u fence=%p wait0=%p wait0val=%llu sig0=%p sig0val=%llu",
-            (void *)_queue, submitCount,
-            submitCount > 0 ? pSubmits[0].waitSemaphoreInfoCount : 0u,
-            submitCount > 0 ? pSubmits[0].signalSemaphoreInfoCount : 0u,
-            (void *)fence,
-            submitCount > 0 && pSubmits[0].waitSemaphoreInfoCount > 0 ?
-               (void *)pSubmits[0].pWaitSemaphoreInfos[0].semaphore : NULL,
-            submitCount > 0 && pSubmits[0].waitSemaphoreInfoCount > 0 ?
-               (unsigned long long)pSubmits[0].pWaitSemaphoreInfos[0].value : 0,
-            submitCount > 0 && pSubmits[0].signalSemaphoreInfoCount > 0 ?
-               (void *)pSubmits[0].pSignalSemaphoreInfos[0].semaphore : NULL,
-            submitCount > 0 && pSubmits[0].signalSemaphoreInfoCount > 0 ?
-               (unsigned long long)pSubmits[0].pSignalSemaphoreInfos[0].value : 0);
-   }
    VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
-   if (diaglog)
-      WLOGE("DXVM-DIAGSUBMIT exit result=%d", result);
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
       dxvm_bcn_rb_drain(_queue);
    return result;
 }
 
-VKAPI_ATTR VkResult VKAPI_CALL
-dxvm_SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo *pSignalInfo)
-{
-   static unsigned diagsig_logged;
-   bool diaglog = diagsig_logged < 64;
-   if (diaglog) {
-      diagsig_logged++;
-      WLOGE("DXVM-DIAGSIG entry device=%p semaphore=%p value=%llu",
-            (void *)device,
-            pSignalInfo ? (void *)pSignalInfo->semaphore : NULL,
-            pSignalInfo ? (unsigned long long)pSignalInfo->value : 0);
-   }
-   VkResult result = CHECK(SignalSemaphore(device, pSignalInfo));
-   if (diaglog)
-      WLOGE("DXVM-DIAGSIG exit result=%d", result);
-   return result;
-}
+
 
 DXVM_CmdExecuteCommands(VkCommandBuffer commandBuffer,
                            uint32_t commandBufferCount,

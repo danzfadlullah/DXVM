@@ -1,0 +1,226 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index db7c522..e9f97c3 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -283,27 +283,6 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
+    DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColors);
+    DISABLE_EXT(EXT_custom_border_color, PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, customBorderColorWithoutFormat);
+ 
+-   {
+-      const char *bad_name = NULL;
+-      int bad_idx = -2, bad_sup = -1, bad_base = -1;
+-      for (uint32_t ei = 0; ei < pCreateInfo->enabledExtensionCount; ei++) {
+-         int idx = -1;
+-         for (int i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++)
+-            if (strcmp(vk_device_extensions[i].extensionName,
+-                       pCreateInfo->ppEnabledExtensionNames[ei]) == 0) { idx = i; break; }
+-         int sup = idx >= 0 ? (int)physical_device->vk.supported_extensions.extensions[idx] : -1;
+-         int base = idx >= 0 ? (int)physical_device->base_supported_extensions.extensions[idx] : -1;
+-         if (idx < 0 || !sup) {
+-            bad_name = pCreateInfo->ppEnabledExtensionNames[ei];
+-            bad_idx = idx; bad_sup = sup; bad_base = base;
+-            break;
+-         }
+-      }
+-      WLOGE("DXVM-DIAGDEV pdev=%p extcount=%u firstbad=%s idx=%d sup=%d base=%d",
+-            (void *)physical_device, pCreateInfo->enabledExtensionCount,
+-            bad_name ? bad_name : "(none)", bad_idx, bad_sup, bad_base);
+-   }
+-
+    result = vk_device_init(&device->vk, &physical_device->vk,
+                            &dispatch_table, pCreateInfo, pAllocator);
+ 
+@@ -977,54 +956,13 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
+ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
+                      const VkSubmitInfo2* pSubmits, VkFence fence)
+ {
+-   /* DIAGSUBMIT: log entry/exit for submits issued while a present
+-    * acquire is outstanding (presenter blit waits the WSI acquire
+-    * semaphore). A hang inside the downstream submit shows as an
+-    * entry without exit. */
+-   static unsigned diagsubmit_logged;
+-   extern bool dxvm_present_armed;
+-   bool diaglog = dxvm_present_armed && diagsubmit_logged < 50;
+-   if (diaglog) {
+-      diagsubmit_logged++;
+-      WLOGE("DXVM-DIAGSUBMIT entry queue=%p submits=%u waits=%u signals=%u fence=%p wait0=%p wait0val=%llu sig0=%p sig0val=%llu",
+-            (void *)_queue, submitCount,
+-            submitCount > 0 ? pSubmits[0].waitSemaphoreInfoCount : 0u,
+-            submitCount > 0 ? pSubmits[0].signalSemaphoreInfoCount : 0u,
+-            (void *)fence,
+-            submitCount > 0 && pSubmits[0].waitSemaphoreInfoCount > 0 ?
+-               (void *)pSubmits[0].pWaitSemaphoreInfos[0].semaphore : NULL,
+-            submitCount > 0 && pSubmits[0].waitSemaphoreInfoCount > 0 ?
+-               (unsigned long long)pSubmits[0].pWaitSemaphoreInfos[0].value : 0,
+-            submitCount > 0 && pSubmits[0].signalSemaphoreInfoCount > 0 ?
+-               (void *)pSubmits[0].pSignalSemaphoreInfos[0].semaphore : NULL,
+-            submitCount > 0 && pSubmits[0].signalSemaphoreInfoCount > 0 ?
+-               (unsigned long long)pSubmits[0].pSignalSemaphoreInfos[0].value : 0);
+-   }
+    VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
+-   if (diaglog)
+-      WLOGE("DXVM-DIAGSUBMIT exit result=%d", result);
+    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+       dxvm_bcn_rb_drain(_queue);
+    return result;
+ }
+ 
+-VKAPI_ATTR VkResult VKAPI_CALL
+-dxvm_SignalSemaphore(VkDevice device, const VkSemaphoreSignalInfo *pSignalInfo)
+-{
+-   static unsigned diagsig_logged;
+-   bool diaglog = diagsig_logged < 64;
+-   if (diaglog) {
+-      diagsig_logged++;
+-      WLOGE("DXVM-DIAGSIG entry device=%p semaphore=%p value=%llu",
+-            (void *)device,
+-            pSignalInfo ? (void *)pSignalInfo->semaphore : NULL,
+-            pSignalInfo ? (unsigned long long)pSignalInfo->value : 0);
+-   }
+-   VkResult result = CHECK(SignalSemaphore(device, pSignalInfo));
+-   if (diaglog)
+-      WLOGE("DXVM-DIAGSIG exit result=%d", result);
+-   return result;
+-}
++
+ 
+ DXVM_CmdExecuteCommands(VkCommandBuffer commandBuffer,
+                            uint32_t commandBufferCount,
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index 7695cd6..d1132fc 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -159,31 +159,6 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
+       exts->KHR_present_id = false;
+       WLOG("DXVM_NO_SWAPCHAIN_MAINTENANCE1: hiding swapchain maintenance1 and present_id");
+    }
+-   {
+-      /* DIAGEXT: downstream-enumerated vs supported/base flags for the
+-       * extensions DXVK/vkd3d enable but vk_device_init rejects (-7)
+-       * when the downstream is PanVK. */
+-      const char *probe_names[] = {
+-         "VK_KHR_maintenance7", "VK_KHR_maintenance8", "VK_KHR_maintenance9",
+-         "VK_KHR_compute_shader_derivatives", "VK_KHR_swapchain_maintenance1",
+-         "VK_KHR_unified_image_layouts", "VK_KHR_shader_untyped_pointers",
+-         "VK_KHR_present_id2",
+-      };
+-      char buf[512];
+-      int pos = snprintf(buf, sizeof(buf), "DXVM-DIAGEXT pdev=%p downstream_count=%u", (void *)pdevice, pdevice_extension_count);
+-      for (unsigned pi = 0; pi < sizeof(probe_names) / sizeof(probe_names[0]); pi++) {
+-         int raw = 0, idx = -1;
+-         for (uint32_t i = 0; i < pdevice_extension_count; i++)
+-            if (strcmp(pdevice_extensions[i].extensionName, probe_names[pi]) == 0) raw = 1;
+-         for (int i = 0; i < VK_DEVICE_EXTENSION_COUNT; i++)
+-            if (strcmp(vk_device_extensions[i].extensionName, probe_names[pi]) == 0) idx = i;
+-         pos += snprintf(buf + pos, sizeof(buf) - pos, " %s:raw=%d,idx=%d,sup=%d,base=%d",
+-                         probe_names[pi] + 3, raw, idx,
+-                         idx >= 0 ? (int)exts->extensions[idx] : -1,
+-                         idx >= 0 ? (int)pdevice->base_supported_extensions.extensions[idx] : -1);
+-      }
+-      WLOGE("%s", buf);
+-   }
+    // DEBUG: Disable VK_KHR_external_memory_fd to avoid dxvk assuming it has VK_KHR_external_memory_win32
+    // exts->KHR_external_memory_fd = false;
+ 
+diff --git a/src/vulkan/dxvm/dxvm_present.c b/src/vulkan/dxvm/dxvm_present.c
+index 27c4323..1ad6b73 100644
+--- a/src/vulkan/dxvm/dxvm_present.c
++++ b/src/vulkan/dxvm/dxvm_present.c
+@@ -7,24 +7,10 @@
+ 
+ static unsigned dxvm_present_logged;
+ static unsigned dxvm_acquire_logged;
+-static unsigned dxvm_present_entry_logged;
+-static unsigned dxvm_acquire_entry_logged;
+-bool dxvm_present_armed;
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+ dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+ {
+-   dxvm_present_armed = false;
+-   if (dxvm_present_entry_logged < 64) {
+-      dxvm_present_entry_logged++;
+-      WLOGE("QueuePresentKHR entry swapchainCount=%u swapchain=%p imageIndex=%u waitSemaphores=%u",
+-            pPresentInfo != NULL ? pPresentInfo->swapchainCount : 0,
+-            pPresentInfo != NULL && pPresentInfo->swapchainCount > 0 ?
+-               (void *)pPresentInfo->pSwapchains[0] : NULL,
+-            pPresentInfo != NULL && pPresentInfo->pImageIndices != NULL ?
+-               pPresentInfo->pImageIndices[0] : 0u,
+-            pPresentInfo != NULL ? pPresentInfo->waitSemaphoreCount : 0u);
+-   }
+    VkResult result = wsi_QueuePresentKHR(queue, pPresentInfo);
+ 
+    if (result != VK_SUCCESS || dxvm_present_logged < 8) {
+@@ -48,16 +34,9 @@ dxvm_AcquireNextImageKHR(VkDevice device,
+                           VkFence fence,
+                           uint32_t *pImageIndex)
+ {
+-   if (dxvm_acquire_entry_logged < 64) {
+-      dxvm_acquire_entry_logged++;
+-      WLOGE("AcquireNextImageKHR entry swapchain=%p timeout=%llu semaphore=%p fence=%p",
+-            (void *)swapchain, (unsigned long long)timeout,
+-            (void *)semaphore, (void *)fence);
+-   }
+    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
+                                              semaphore, fence, pImageIndex);
+-   if (result == VK_SUCCESS) {
+-      dxvm_present_armed = true;
++   if (result == VK_SUCCESS && semaphore != VK_NULL_HANDLE) {
+       /* Mesa WSI only signals the acquire semaphore through the
+        * explicit-sync temporary attached to Mesa vk_semaphore
+        * objects, which DXVM's passthrough handles are not. With
+@@ -66,19 +45,15 @@ dxvm_AcquireNextImageKHR(VkDevice device,
+        * (observed on PanVK). Signal the binary acquire semaphore
+        * ourselves through the normal dispatch so the downstream
+        * submit can proceed. */
+-      if (semaphore != VK_NULL_HANDLE) {
+-         VkSemaphoreSignalInfo siginfo = {
+-            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+-            .semaphore = semaphore,
+-            .value = 1,
+-         };
+-         VkResult sigres = CHECK(SignalSemaphore(device, &siginfo));
+-         if (sigres != VK_SUCCESS || dxvm_acquire_logged < 64) {
+-            dxvm_acquire_logged++;
+-            WLOGE("AcquireNextImageKHR manualSignal result=%d semaphore=%p",
+-                  sigres, (void *)semaphore);
+-         }
+-      }
++      VkSemaphoreSignalInfo siginfo = {
++         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
++         .semaphore = semaphore,
++         .value = 1,
++      };
++      VkResult sigres = CHECK(SignalSemaphore(device, &siginfo));
++      if (sigres != VK_SUCCESS)
++         WLOGE("AcquireNextImageKHR manualSignal failed result=%d semaphore=%p",
++               sigres, (void *)semaphore);
+    }
+ 
+    if (result != VK_SUCCESS || dxvm_acquire_logged < 8) {
+diff --git a/src/vulkan/dxvm/dxvm_private.h b/src/vulkan/dxvm/dxvm_private.h
+index 7b61c47..a433903 100644
+--- a/src/vulkan/dxvm/dxvm_private.h
++++ b/src/vulkan/dxvm/dxvm_private.h
+@@ -2,7 +2,7 @@
+ 
+ /* Short release version shown in the physical-device name (DXVK HUD).
+  * Keep in sync with the build tag in dxvm_instance.c on version bumps. */
+-#define DXVM_BRAND_VERSION "0.5.18"
++#define DXVM_BRAND_VERSION "0.5.19"
+ #ifndef __ANDROID__
+ #include <errno.h>
+ #include <stdlib.h>
+diff --git a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+index fcfb6d0..4208c7d 100644
+--- a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
++++ b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+@@ -129,7 +129,7 @@ TRY_${e.name}(FUNC(${e.name}), NOOP); \\
+ 
+ # Entrypoints whose exported wrapper is defined by hand in the DXVM sources.
+ SKIP_WRAPPERS = {
+-    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateDescriptorPool', 'CreateDescriptorSetLayout', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'SignalSemaphore', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
++    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateDescriptorPool', 'CreateDescriptorSetLayout', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
+     # WSI is handled by Mesa's wsi_common entrypoints, never forwarded to the
+     # underlying Android driver.
+     'CreateXlibSurfaceKHR', 'DestroySurfaceKHR',

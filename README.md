@@ -160,7 +160,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
   -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
   -Dgles1=false -Dgles2=false -Dvulkan-layers= -Dtools= \
   -Dplatforms=android,x11 -Dandroid-stub=true -Dllvm=false \
-  -Dplatform-sdk-version=35 -Ddxvm-patched-spirv-tools=true
+  -Dplatform-sdk-version=37 -Ddxvm-patched-spirv-tools=true
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
