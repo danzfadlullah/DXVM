@@ -11,7 +11,6 @@
 #include "vk_common_entrypoints.h"
 #include "vk_dispatch_table.h"
 #include "vk_extensions.h"
-#include "vk_sync_dummy.h"
 #include "vk_physical_device.h"
 #include "vk_util.h"
 #include "wsi_common.h"
@@ -376,25 +375,6 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
            pdevice->driver == DXVM_DRIVER_MALI ? "Mali blob" :
            pdevice->driver == DXVM_DRIVER_PANVK ? "PanVK" : "generic",
            pdevice->driver_properties.driverID);
-
-      if (pdevice->driver == DXVM_DRIVER_PANVK) {
-         /* Mesa WSI signals acquire semaphores by attaching a temporary
-          * vk_sync, but only when supported_sync_types is non-NULL.
-          * DXVM leaves it NULL (its semaphores are passthrough handles),
-          * making wsi_signal_semaphore_for_image a no-op and hanging
-          * presenter submits on PanVK (worked around by the manual
-          * acquire signal in dxvm_present.c). Point it at the dummy
-          * sync type for PanVK only: its semaphore objects are Mesa
-          * vk_semaphore layouts, so the dummy temporary lands safely
-          * and reads as always-ready at submit conversion. Mali and
-          * other drivers keep NULL + manual signal (their semaphore
-          * objects are not Mesa layouts, so writing temporaries into
-          * them would corrupt downstream state). */
-         static const struct vk_sync_type *const dxvm_panvk_sync_types[] = {
-            &vk_sync_dummy_type, NULL,
-         };
-         pdevice->vk.supported_sync_types = dxvm_panvk_sync_types;
-      }
 
       WPDEVICE.GetPhysicalDeviceMemoryProperties(
          (VkPhysicalDevice) pdevice, &pdevice->memory_properties);
