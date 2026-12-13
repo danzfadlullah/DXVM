@@ -1,0 +1,22 @@
+diff --git a/src/vulkan/dxvm/dxvm_semaphore.c b/src/vulkan/dxvm/dxvm_semaphore.c
+index 22f74d8..823169d 100644
+--- a/src/vulkan/dxvm/dxvm_semaphore.c
++++ b/src/vulkan/dxvm/dxvm_semaphore.c
+@@ -178,12 +178,14 @@ dxvm_binary_finish(struct vk_device *device, struct vk_sync *sync)
+    dxvm_timeline_finish(device, sync);
+ }
+ 
++/* A CPU wait is not implemented for this type, so it must not advertise
++ * WAIT_ANY/WAIT_PENDING: vk_sync_type_validate() asserts that those flags are
++ * absent whenever CPU_WAIT is absent, and a binary semaphore created with them
++ * aborted the process.  GPU waits go through the downstream driver. */
+ static const struct vk_sync_type dxvm_binary_type = {
+    .size = sizeof(struct dxvm_sync),
+    .features = VK_SYNC_FEATURE_BINARY |
+-               VK_SYNC_FEATURE_GPU_WAIT |
+-               VK_SYNC_FEATURE_WAIT_ANY |
+-               VK_SYNC_FEATURE_WAIT_PENDING,
++               VK_SYNC_FEATURE_GPU_WAIT,
+    .init = dxvm_binary_init,
+    .finish = dxvm_binary_finish,
+ };
