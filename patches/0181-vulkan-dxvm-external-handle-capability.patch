@@ -1,0 +1,115 @@
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index 73c8a17..90bf097 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -332,6 +332,11 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
+       }
+       // supported_features->variableMultisampleRate = true; // Missing on G57 r32p1
+ 
++      /* Native sync types must be installed before wsi_device_init: it
++       * queries GetPhysicalDeviceExternalSemaphoreProperties, which now
++       * answers from this list. */
++      pdevice->vk.supported_sync_types = dxvm_supported_sync_types;
++
+       result = wsi_device_init(&pdevice->wsi_device,
+                                dxvm_physical_device_to_handle(pdevice),
+                                dxvm_wsi_proc_addr, &_instance->alloc, -1,
+@@ -376,13 +381,6 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
+            pdevice->driver == DXVM_DRIVER_PANVK ? "PanVK" : "generic",
+            pdevice->driver_properties.driverID);
+ 
+-      /* Native sync types: semaphores and fences become Mesa objects owned
+-       * by DXVM whose permanent sync is backed by a downstream object.
+-       * This is what lets Mesa WSI attach its temporary to our objects
+-       * (native acquire signaling) instead of relying on the manual signal
+-       * in the acquire wrapper. */
+-      pdevice->vk.supported_sync_types = dxvm_supported_sync_types;
+-
+       WPDEVICE.GetPhysicalDeviceMemoryProperties(
+          (VkPhysicalDevice) pdevice, &pdevice->memory_properties);
+       
+diff --git a/src/vulkan/dxvm/dxvm_semaphore.c b/src/vulkan/dxvm/dxvm_semaphore.c
+index 00f6557..22f74d8 100644
+--- a/src/vulkan/dxvm/dxvm_semaphore.c
++++ b/src/vulkan/dxvm/dxvm_semaphore.c
+@@ -337,6 +337,18 @@ DXVM_CreateSemaphore(VkDevice _device,
+                      const VkAllocationCallbacks *pAllocator,
+                      VkSemaphore *pSemaphore)
+ {
++   static unsigned sync_diag_sem;
++   if (sync_diag_sem < 16) {
++      const VkSemaphoreTypeCreateInfo *type_info =
++         vk_find_struct_const(pCreateInfo->pNext, SEMAPHORE_TYPE_CREATE_INFO);
++      const VkExportSemaphoreCreateInfo *export_info =
++         vk_find_struct_const(pCreateInfo->pNext, EXPORT_SEMAPHORE_CREATE_INFO);
++      sync_diag_sem++;
++      WLOGE("[SYNC-DIAG] CreateSemaphore type=%d exportTypes=0x%x",
++            type_info ? (int) type_info->semaphoreType
++                      : (int) VK_SEMAPHORE_TYPE_BINARY,
++            export_info ? export_info->handleTypes : 0);
++   }
+    return vk_common_CreateSemaphore(_device, pCreateInfo, pAllocator,
+                                     pSemaphore);
+ }
+@@ -356,6 +368,14 @@ DXVM_DestroySemaphore(VkDevice _device, VkSemaphore semaphore,
+ DXVM_CreateFence(VkDevice _device, const VkFenceCreateInfo *pCreateInfo,
+                  const VkAllocationCallbacks *pAllocator, VkFence *pFence)
+ {
++   static unsigned sync_diag_fence;
++   if (sync_diag_fence < 16) {
++      const VkExportFenceCreateInfo *export_info =
++         vk_find_struct_const(pCreateInfo->pNext, EXPORT_FENCE_CREATE_INFO);
++      sync_diag_fence++;
++      WLOGE("[SYNC-DIAG] CreateFence exportTypes=0x%x",
++            export_info ? export_info->handleTypes : 0);
++   }
+    return vk_common_CreateFence(_device, pCreateInfo, pAllocator, pFence);
+ }
+ 
+@@ -533,3 +553,33 @@ DXVM_GetFenceStatus(VkDevice _device, VkFence fence)
+    return device->dispatch_table.GetFenceStatus(device->dispatch_handle,
+                                                 downstream);
+ }
++
++/* ------------------------------------------------------------------ */
++/* External handle capability                                          */
++/* ------------------------------------------------------------------ */
++/* DXVM's sync types do not transfer external handles, so the fd
++ * import/export operations of the downstream driver cannot be used on the
++ * DXVM objects that carry them.  Answer these queries from DXVM's own
++ * capability instead of forwarding to the downstream: otherwise Mesa WSI
++ * believes dma_buf/syncobj sync is available, creates a dma_buf semaphore
++ * during swapchain creation, and then calls its fd operations on a DXVM
++ * object the downstream driver cannot accept.  With DXVM's real capability
++ * here, WSI falls back to the dummy "already signaled" temporary that the
++ * submit conversion drops, matching the pre-native manual-signal behavior. */
++DXVM_GetPhysicalDeviceExternalSemaphoreProperties(
++   VkPhysicalDevice physicalDevice,
++   const VkPhysicalDeviceExternalSemaphoreInfo *pExternalSemaphoreInfo,
++   VkExternalSemaphoreProperties *pExternalSemaphoreProperties)
++{
++   vk_common_GetPhysicalDeviceExternalSemaphoreProperties(
++      physicalDevice, pExternalSemaphoreInfo, pExternalSemaphoreProperties);
++}
++
++DXVM_GetPhysicalDeviceExternalFenceProperties(
++   VkPhysicalDevice physicalDevice,
++   const VkPhysicalDeviceExternalFenceInfo *pExternalFenceInfo,
++   VkExternalFenceProperties *pExternalFenceProperties)
++{
++   vk_common_GetPhysicalDeviceExternalFenceProperties(
++      physicalDevice, pExternalFenceInfo, pExternalFenceProperties);
++}
+diff --git a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+index 108be79..c380aa6 100644
+--- a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
++++ b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+@@ -129,7 +129,7 @@ TRY_${e.name}(FUNC(${e.name}), NOOP); \\
+ 
+ # Entrypoints whose exported wrapper is defined by hand in the DXVM sources.
+ SKIP_WRAPPERS = {
+-    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateDescriptorPool', 'CreateDescriptorSetLayout', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'SignalSemaphore', 'WaitSemaphores', 'GetSemaphoreCounterValue', 'CreateSemaphore', 'DestroySemaphore', 'CreateFence', 'DestroyFence', 'WaitForFences', 'ResetFences', 'GetFenceStatus', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
++    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateDescriptorPool', 'CreateDescriptorSetLayout', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPhysicalDeviceExternalSemaphoreProperties', 'GetPhysicalDeviceExternalFenceProperties', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'SignalSemaphore', 'WaitSemaphores', 'GetSemaphoreCounterValue', 'CreateSemaphore', 'DestroySemaphore', 'CreateFence', 'DestroyFence', 'WaitForFences', 'ResetFences', 'GetFenceStatus', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
+     # WSI is handled by Mesa's wsi_common entrypoints, never forwarded to the
+     # underlying Android driver.
+     'CreateXlibSurfaceKHR', 'DestroySurfaceKHR',

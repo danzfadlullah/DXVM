@@ -332,6 +332,11 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       }
       // supported_features->variableMultisampleRate = true; // Missing on G57 r32p1
 
+      /* Native sync types must be installed before wsi_device_init: it
+       * queries GetPhysicalDeviceExternalSemaphoreProperties, which now
+       * answers from this list. */
+      pdevice->vk.supported_sync_types = dxvm_supported_sync_types;
+
       result = wsi_device_init(&pdevice->wsi_device,
                                dxvm_physical_device_to_handle(pdevice),
                                dxvm_wsi_proc_addr, &_instance->alloc, -1,
@@ -375,13 +380,6 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
            pdevice->driver == DXVM_DRIVER_MALI ? "Mali blob" :
            pdevice->driver == DXVM_DRIVER_PANVK ? "PanVK" : "generic",
            pdevice->driver_properties.driverID);
-
-      /* Native sync types: semaphores and fences become Mesa objects owned
-       * by DXVM whose permanent sync is backed by a downstream object.
-       * This is what lets Mesa WSI attach its temporary to our objects
-       * (native acquire signaling) instead of relying on the manual signal
-       * in the acquire wrapper. */
-      pdevice->vk.supported_sync_types = dxvm_supported_sync_types;
 
       WPDEVICE.GetPhysicalDeviceMemoryProperties(
          (VkPhysicalDevice) pdevice, &pdevice->memory_properties);
