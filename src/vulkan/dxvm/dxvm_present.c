@@ -36,7 +36,10 @@ dxvm_AcquireNextImageKHR(VkDevice device,
 {
    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
                                              semaphore, fence, pImageIndex);
-   if (result == VK_SUCCESS && semaphore != VK_NULL_HANDLE) {
+   {
+      VK_FROM_HANDLE(dxvm_device, wdev, device);
+      if (result == VK_SUCCESS && semaphore != VK_NULL_HANDLE &&
+          wdev->physical->driver == DXVM_DRIVER_PANVK) {
       /* Mesa WSI only signals the acquire semaphore through the
        * explicit-sync temporary attached to Mesa vk_semaphore
        * objects, which DXVM's passthrough handles are not. With
@@ -44,7 +47,10 @@ dxvm_AcquireNextImageKHR(VkDevice device,
        * signal is a no-op and the presenter submit waits forever
        * (observed on PanVK). Signal the binary acquire semaphore
        * ourselves through the normal dispatch so the downstream
-       * submit can proceed. */
+       * submit can proceed. PanVK only: the Mali blob's present
+       * path worked without this for years, and manually signalling
+       * its binary acquire semaphore crashes vkAcquireNextImageKHR
+       * there (observed with the 0.5.19 candidate on Mali). */
       VkSemaphoreSignalInfo siginfo = {
          .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
          .semaphore = semaphore,
@@ -54,6 +60,7 @@ dxvm_AcquireNextImageKHR(VkDevice device,
       if (sigres != VK_SUCCESS)
          WLOGE("AcquireNextImageKHR manualSignal failed result=%d semaphore=%p",
                sigres, (void *)semaphore);
+      }
    }
 
    if (result != VK_SUCCESS || dxvm_acquire_logged < 8) {
