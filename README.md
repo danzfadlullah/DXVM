@@ -21,9 +21,10 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 
 ## Status
 
-**v0.5.19** is the current release (DXVK 2.x/3.x support line).
+**v0.5.20** is the current release (DXVK 2.x/3.x support line).
 
-- **External-driver (PanVK) support is still experimental (v0.5.19).** With a PanVK downstream DXVM now reaches native-baseline BCnBench results (DX9 29/0, DX11 65/3, DX12 91/2), but the route remains experimental: BC textures and pipeline creation rely on PanVK's native paths through DXVM's passthrough (Mali-specific shader passes, descriptor flushing and the DX9 pipeline guard stay gated to the drivers that need them), extension advertisement is filtered to the runtime Android-allowed set so strict Mesa downstreams accept device creation, and the WSI acquire semaphore is signalled manually in the acquire wrapper (Mesa WSI never signals it for passthrough handles). Expect rough edges on PanVK-specific paths (e.g. slow first cold pipeline compiles in-process); the Mali blob remains the primary validated target.
+- **Native sync objects (v0.5.20).** `VkSemaphore` and `VkFence` are now Mesa objects owned by DXVM whose permanent sync is backed by a downstream semaphore or fence (phase 1 of `docs/architecture-native-driver.md`). Mesa WSI attaches its temporary to DXVM's own objects, so the acquire semaphore is signalled natively and the manual signal is gone. Submit conversion forwards downstream handles and drops waits on WSI temporaries, which stand for already-signalled. Validated on PanVK (DX9 32/0, DX11 69/3) and on the Mali blob with no per-case regressions against the v0.5.15 baseline.
+- **External-driver (PanVK) support is still experimental (v0.5.20).** With a PanVK downstream DXVM now reaches native-baseline BCnBench results (DX9 32/0, DX11 69/3, DX12 93/1), but the route remains experimental: BC textures and pipeline creation rely on PanVK's native paths through DXVM's passthrough (Mali-specific shader passes, descriptor flushing and the DX9 pipeline guard stay gated to the drivers that need them), extension advertisement is filtered to the runtime Android-allowed set so strict Mesa downstreams accept device creation, and the WSI acquire semaphore is signalled natively through DXVM-owned sync objects. Expect rough edges on PanVK-specific paths (e.g. slow first cold pipeline compiles in-process); the Mali blob remains the primary validated target.
 - **Legacy pure path repaired (v0.5.18).** The `pure` BCn path (CPU decode to RGBA8) again handles BC6H/BC7, odd sizes and 3D uploads correctly; BC7 sRGB views land on the sRGB format. Remaining pure-only quirks: `lifecycle`/`image_to_image` cases fail.
 - **BCn path selector (v0.5.17).** `DXVM_BCN_PATH=full|hybrid|pure` chooses the emulation path (default `full`); the hybrid RGBA8 route for array/3D textures remains opt-in for full-array SRV sampling, which the ASTC path also handles. Legacy aliases `DXVM_BCN_LEGACY=1` (=pure) and `DXVM_NO_ARRAY_RGBA=1` (=full) still work.
 - **Array/3D BCn textures route to RGBA8 by default (v0.5.16).** Sampled reads of arrayed ASTC images return zero on the Mali blob, and per-layer SRV sampling of BC arrays stays black in every form; arrayed/3D BC textures are therefore decoded to RGBA8 images instead (kill-switch `DXVM_NO_ARRAY_RGBA=1`). Full-array SRV sampling validates correctly; 2D BCn textures keep the full ASTC transcode.
@@ -50,13 +51,13 @@ DXVM emulates BCn textures on Mali, which has no BC support, by converting them 
 | `hybrid` | 2D textures use the full ASTC transcode; arrayed/3D BCn textures are decoded to RGBA8 images instead (BC6H stays on ASTC). | Keeps full-array SRV sampling working through RGBA8 images, as a hedge for configurations where ASTC array sampling misbehaves. | 4x memory for array/3D BCn textures; per-layer SRV and 3D sampling remain broken on this driver, so no measured advantage over `full` today. |
 | `pure` | Every BCn texture is decoded to RGBA8 on the CPU (RGBA16F for BC6H); no ASTC anywhere. | Exact decode with no transcode loss (the BC5 edge artifact disappears); works where the ASTC path is unavailable. | Highest memory (64 bytes per 4x4 block, 128 for BC6H); legacy-path quirks remain (`lifecycle`/`image_to_image` cases fail). |
 
-Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.19`.
+Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.20`.
 
 *DXVM is currently validated only on the device above. Results on other Mali GPUs or driver versions may differ and should be treated as experimental; please report what you observe.*
 
 ## Quick start
 
-1. Download `dxvm-v0.5.19.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Download `dxvm-v0.5.20.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the container imagefs root.
 3. Select **DXVM** as the Vulkan wrapper for the container or game.
 
@@ -165,7 +166,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.19.tzst
+  --out dxvm-v0.5.20.tzst
 ```
 
 Host smoke builds and the entrypoint, dispatch, and contract tests live in `tests/dxvm/` and `scripts/verify_dxvm.sh`.
@@ -181,9 +182,9 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 
 ## Branches and releases
 
-- `main`: v0.5.19, the DXVK 2.x/3.x source line.
+- `main`: v0.5.20, the DXVK 2.x/3.x source line.
 - `mesa`: full Mesa tree with the DXVM patches applied; this builds the wrapper.
-- Release tag `dxvm-v0.5.19` is the current release.
+- Release tag `dxvm-v0.5.20` is the current release.
 
 ## Credits and license
 
