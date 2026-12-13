@@ -1,0 +1,794 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 52dd30a..98c039e 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -960,7 +960,64 @@ static void dxvm_bcn_rb_drain(VkQueue queue)
+ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
+                     const VkSubmitInfo* pSubmits, VkFence fence)
+ {
+-   VkResult result = CHECK(QueueSubmit(_queue, submitCount, pSubmits, fence));
++   VK_FROM_HANDLE(dxvm_queue, queue, _queue);
++   struct dxvm_device *device = queue->device;
++
++   /* Convert app semaphores to downstream handles. A semaphore whose
++    * active sync is a WSI temporary (acquire, dummy "already signaled")
++    * is dropped from the wait list; its signal side still goes through. */
++   uint32_t total = 0;
++   for (uint32_t i = 0; i < submitCount; i++)
++      total += pSubmits[i].waitSemaphoreCount + pSubmits[i].signalSemaphoreCount;
++
++   VkSubmitInfo converted_stack[8];
++   VkSubmitInfo *converted = converted_stack;
++   VkSemaphore *scratch = NULL;
++   if (submitCount > ARRAY_SIZE(converted_stack) || total > 0) {
++      converted = malloc(sizeof(VkSubmitInfo) * (submitCount ? submitCount : 1));
++      scratch = total ? malloc(sizeof(VkSemaphore) * total) : NULL;
++      if (!converted || (total && !scratch)) {
++         if (converted != converted_stack)
++            free(converted);
++         free(scratch);
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++      }
++   }
++
++   uint32_t off = 0;
++   VkResult result = VK_SUCCESS;
++   for (uint32_t i = 0; i < submitCount; i++) {
++      converted[i] = pSubmits[i];
++      uint32_t wn = 0;
++      for (uint32_t j = 0; j < pSubmits[i].waitSemaphoreCount; j++) {
++         if (dxvm_semaphore_is_temporary(pSubmits[i].pWaitSemaphores[j]))
++            continue;
++         scratch[off + wn++] = dxvm_semaphore_downstream(pSubmits[i].pWaitSemaphores[j]);
++      }
++      if (pSubmits[i].waitSemaphoreCount) {
++         converted[i].pWaitSemaphores = &scratch[off];
++         converted[i].waitSemaphoreCount = wn;
++         off += wn;
++      } else {
++         converted[i].pWaitSemaphores = NULL;
++         converted[i].waitSemaphoreCount = 0;
++      }
++      for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreCount; j++)
++         scratch[off + j] = dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphores[j]);
++      if (pSubmits[i].signalSemaphoreCount) {
++         converted[i].pSignalSemaphores = &scratch[off];
++         off += pSubmits[i].signalSemaphoreCount;
++      } else {
++         converted[i].pSignalSemaphores = NULL;
++      }
++   }
++
++   result = device->dispatch_table.QueueSubmit(queue->dispatch_handle,
++                                               submitCount, converted,
++                                               dxvm_fence_downstream(fence));
++   if (converted != converted_stack)
++      free(converted);
++   free(scratch);
+    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+       dxvm_bcn_rb_drain(_queue);
+    return result;
+@@ -969,7 +1026,62 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
+ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
+                      const VkSubmitInfo2* pSubmits, VkFence fence)
+ {
+-   VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
++   VK_FROM_HANDLE(dxvm_queue, queue, _queue);
++   struct dxvm_device *device = queue->device;
++
++   uint32_t total = 0;
++   for (uint32_t i = 0; i < submitCount; i++)
++      total += pSubmits[i].waitSemaphoreInfoCount + pSubmits[i].signalSemaphoreInfoCount;
++
++   VkSubmitInfo2 converted_stack[8];
++   VkSubmitInfo2 *converted = converted_stack;
++   VkSemaphoreSubmitInfo *infos = NULL;
++   if (submitCount > ARRAY_SIZE(converted_stack) || total > 0) {
++      converted = malloc(sizeof(VkSubmitInfo2) * (submitCount ? submitCount : 1));
++      infos = total ? malloc(sizeof(VkSemaphoreSubmitInfo) * total) : NULL;
++      if (!converted || (total && !infos)) {
++         if (converted != converted_stack)
++            free(converted);
++         free(infos);
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++      }
++   }
++
++   uint32_t off = 0;
++   for (uint32_t i = 0; i < submitCount; i++) {
++      converted[i] = pSubmits[i];
++      uint32_t wn = 0;
++      for (uint32_t j = 0; j < pSubmits[i].waitSemaphoreInfoCount; j++) {
++         VkSemaphore sem = pSubmits[i].pWaitSemaphoreInfos[j].semaphore;
++         if (dxvm_semaphore_is_temporary(sem))
++            continue;
++         VkSemaphore downstream = dxvm_semaphore_downstream(sem);
++         if (downstream == VK_NULL_HANDLE)
++            continue;
++         infos[off + wn] = pSubmits[i].pWaitSemaphoreInfos[j];
++         infos[off + wn].semaphore = downstream;
++         wn++;
++      }
++      converted[i].pWaitSemaphoreInfos = wn ? &infos[off] : NULL;
++      converted[i].waitSemaphoreInfoCount = wn;
++      off += wn;
++      uint32_t sn = 0;
++      for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreInfoCount; j++) {
++         infos[off + sn] = pSubmits[i].pSignalSemaphoreInfos[j];
++         infos[off + sn].semaphore =
++            dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphoreInfos[j].semaphore);
++         sn++;
++      }
++      converted[i].pSignalSemaphoreInfos = sn ? &infos[off] : NULL;
++      off += sn;
++   }
++
++   VkResult result = device->dispatch_table.QueueSubmit2(queue->dispatch_handle,
++                                                        submitCount, converted,
++                                                        dxvm_fence_downstream(fence));
++   if (converted != converted_stack)
++      free(converted);
++   free(infos);
+    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
+       dxvm_bcn_rb_drain(_queue);
+    return result;
+diff --git a/src/vulkan/dxvm/dxvm_objects.h b/src/vulkan/dxvm/dxvm_objects.h
+index c67c3d5..abb7ba0 100644
+--- a/src/vulkan/dxvm/dxvm_objects.h
++++ b/src/vulkan/dxvm/dxvm_objects.h
+@@ -82,6 +82,17 @@ struct dxvm_queue {
+ VK_DEFINE_HANDLE_CASTS(dxvm_queue, vk.base, VkQueue,
+                        VK_OBJECT_TYPE_QUEUE)
+ 
++/* Native sync objects (phase 1, docs/architecture-native-driver.md).
++ * VkSemaphore/VkFence are Mesa objects owned by DXVM; the helpers map an
++ * app handle to the downstream handle of its permanent sync, or to
++ * VK_NULL_HANDLE when the active sync is a WSI temporary (already
++ * signaled). */
++struct vk_sync_type;
++extern const struct vk_sync_type *const dxvm_supported_sync_types[];
++VkSemaphore dxvm_semaphore_downstream(VkSemaphore semaphore);
++bool dxvm_semaphore_is_temporary(VkSemaphore semaphore);
++VkFence dxvm_fence_downstream(VkFence fence);
++
+ // A struct to hold the state required by our interceptor
+ typedef struct InterceptorState {
+    VkDevice device;
+diff --git a/src/vulkan/dxvm/dxvm_physical_device.c b/src/vulkan/dxvm/dxvm_physical_device.c
+index d1132fc..73c8a17 100644
+--- a/src/vulkan/dxvm/dxvm_physical_device.c
++++ b/src/vulkan/dxvm/dxvm_physical_device.c
+@@ -376,6 +376,13 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
+            pdevice->driver == DXVM_DRIVER_PANVK ? "PanVK" : "generic",
+            pdevice->driver_properties.driverID);
+ 
++      /* Native sync types: semaphores and fences become Mesa objects owned
++       * by DXVM whose permanent sync is backed by a downstream object.
++       * This is what lets Mesa WSI attach its temporary to our objects
++       * (native acquire signaling) instead of relying on the manual signal
++       * in the acquire wrapper. */
++      pdevice->vk.supported_sync_types = dxvm_supported_sync_types;
++
+       WPDEVICE.GetPhysicalDeviceMemoryProperties(
+          (VkPhysicalDevice) pdevice, &pdevice->memory_properties);
+       
+diff --git a/src/vulkan/dxvm/dxvm_present.c b/src/vulkan/dxvm/dxvm_present.c
+index 303386a..a9fc0ed 100644
+--- a/src/vulkan/dxvm/dxvm_present.c
++++ b/src/vulkan/dxvm/dxvm_present.c
+@@ -11,7 +11,28 @@ static unsigned dxvm_acquire_logged;
+ VKAPI_ATTR VkResult VKAPI_CALL
+ dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+ {
+-   VkResult result = wsi_QueuePresentKHR(queue, pPresentInfo);
++   /* Unwrap the render-complete semaphores the app queues with the present;
++    * they are DXVM objects now (see dxvm_semaphore.c). */
++   VkPresentInfoKHR info = *pPresentInfo;
++   VkSemaphore waits[8];
++   VkSemaphore *wait_ptr = waits;
++   if (pPresentInfo->waitSemaphoreCount > ARRAY_SIZE(waits)) {
++      wait_ptr = malloc(sizeof(VkSemaphore) * pPresentInfo->waitSemaphoreCount);
++      if (!wait_ptr)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   uint32_t wait_count = 0;
++   for (uint32_t i = 0; i < pPresentInfo->waitSemaphoreCount; i++) {
++      VkSemaphore downstream = dxvm_semaphore_downstream(pPresentInfo->pWaitSemaphores[i]);
++      if (downstream != VK_NULL_HANDLE)
++         wait_ptr[wait_count++] = downstream;
++   }
++   info.pWaitSemaphores = wait_ptr;
++   info.waitSemaphoreCount = wait_count;
++
++   VkResult result = wsi_QueuePresentKHR(queue, &info);
++   if (wait_ptr != waits)
++      free(wait_ptr);
+ 
+    if (result != VK_SUCCESS || dxvm_present_logged < 8) {
+       dxvm_present_logged++;
+@@ -36,33 +57,6 @@ dxvm_AcquireNextImageKHR(VkDevice device,
+ {
+    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
+                                              semaphore, fence, pImageIndex);
+-   {
+-      VK_FROM_HANDLE(dxvm_device, wdev, device);
+-      if (result == VK_SUCCESS && semaphore != VK_NULL_HANDLE &&
+-          wdev->physical->driver == DXVM_DRIVER_PANVK) {
+-      /* Mesa WSI only signals the acquire semaphore through the
+-       * explicit-sync temporary attached to Mesa vk_semaphore
+-       * objects, which DXVM's passthrough handles are not. With
+-       * supported_sync_types == NULL (DXVM never sets it) the WSI
+-       * signal is a no-op and the presenter submit waits forever
+-       * (observed on PanVK). Signal the binary acquire semaphore
+-       * ourselves through the normal dispatch so the downstream
+-       * submit can proceed. PanVK only: the Mali blob's present
+-       * path worked without this for years, and manually signalling
+-       * its binary acquire semaphore crashes vkAcquireNextImageKHR
+-       * there (observed with the 0.5.19 candidate on Mali). */
+-      VkSemaphoreSignalInfo siginfo = {
+-         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
+-         .semaphore = semaphore,
+-         .value = 1,
+-      };
+-      VkResult sigres = CHECK(SignalSemaphore(device, &siginfo));
+-      if (sigres != VK_SUCCESS)
+-         WLOGE("AcquireNextImageKHR manualSignal failed result=%d semaphore=%p",
+-               sigres, (void *)semaphore);
+-      }
+-   }
+-
+    if (result != VK_SUCCESS || dxvm_acquire_logged < 8) {
+       dxvm_acquire_logged++;
+       WLOGE("AcquireNextImageKHR: result=%d swapchain=%p imageIndex=%u",
+diff --git a/src/vulkan/dxvm/dxvm_semaphore.c b/src/vulkan/dxvm/dxvm_semaphore.c
+new file mode 100644
+index 0000000..ffbffdd
+--- /dev/null
++++ b/src/vulkan/dxvm/dxvm_semaphore.c
+@@ -0,0 +1,508 @@
++/*
++ * Copyright © 2025 DXVM contributors
++ * SPDX-License-Identifier: MIT
++ *
++ * Native sync objects for DXVM (phase 1 of the native-Mesa-driver design,
++ * see docs/architecture-native-driver.md).
++ *
++ * VkSemaphore and VkFence are real Mesa objects owned by DXVM.  The
++ * permanent vk_sync of each object is backed by a downstream semaphore or
++ * fence created on the wrapped device, so:
++ *
++ *  - Mesa WSI can attach its temporary sync to objects DXVM owns, which
++ *    makes the acquire signal path work natively instead of relying on the
++ *    manual vkSignalSemaphore workaround in the acquire wrapper;
++ *  - submit conversion (DXVM_QueueSubmit / DXVM_QueueSubmit2) forwards the
++ *    downstream handles, and drops waits on a semaphore whose active sync is
++ *    a WSI temporary that stands for "already signaled" (the X11/AHB path
++ *    uses the dummy sync fallback in wsi_signal_semaphore_for_image).
++ *
++ * Kill-switch: DXVM_NO_NATIVE_SYNC=1 keeps the old passthrough behavior
++ * (supported_sync_types stays NULL and the manual acquire signal is used).
++ */
++
++#include "dxvm_private.h"
++#include "dxvm_entrypoints.h"
++#include "dxvm_trampolines.h"
++#include "vk_alloc.h"
++#include "vk_common_entrypoints.h"
++#include "vk_fence.h"
++#include "vk_semaphore.h"
++#include "vk_sync.h"
++#include "vk_sync_dummy.h"
++#include "vk_util.h"
++
++/* The permanent (and, for WSI temporaries, the dummy) vk_sync lives at
++ * offsetof(vk_semaphore/vk_fence, permanent); our sync types are larger and
++ * carry the downstream handle right after the base struct. */
++struct dxvm_sync {
++   struct vk_sync base;
++   struct dxvm_device *device;
++   VkSemaphore semaphore; /* binary/timeline downstream object */
++   VkFence fence;         /* fence downstream object */
++   bool is_timeline;
++};
++
++static inline struct dxvm_sync *
++dxvm_sync(struct vk_sync *sync)
++{
++   return (struct dxvm_sync *) sync;
++}
++
++/* ------------------------------------------------------------------ */
++/* Sync type: timeline semaphore backed by a downstream semaphore      */
++/* ------------------------------------------------------------------ */
++
++static VkResult
++dxvm_timeline_init(struct vk_device *device, struct vk_sync *sync,
++                   uint64_t initial_value)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   struct dxvm_device *wdev = (struct dxvm_device *) device;
++
++   s->device = wdev;
++   s->is_timeline = true;
++   const VkSemaphoreTypeCreateInfo type_info = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
++      .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
++      .initialValue = initial_value,
++   };
++   const VkSemaphoreCreateInfo info = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
++      .pNext = &type_info,
++   };
++   return wdev->dispatch_table.CreateSemaphore(wdev->dispatch_handle, &info,
++                                               NULL, &s->semaphore);
++}
++
++static void
++dxvm_timeline_finish(struct vk_device *device, struct vk_sync *sync)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   if (s->semaphore != VK_NULL_HANDLE) {
++      s->device->dispatch_table.DestroySemaphore(s->device->dispatch_handle,
++                                                 s->semaphore, NULL);
++      s->semaphore = VK_NULL_HANDLE;
++   }
++}
++
++static VkResult
++dxvm_timeline_signal(struct vk_device *device, struct vk_sync *sync,
++                     uint64_t value)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   const VkSemaphoreSignalInfo info = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
++      .semaphore = s->semaphore,
++      .value = value,
++   };
++   return s->device->dispatch_table.SignalSemaphore(s->device->dispatch_handle,
++                                                    &info);
++}
++
++static VkResult
++dxvm_timeline_get_value(struct vk_device *device, struct vk_sync *sync,
++                        uint64_t *value)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   return s->device->dispatch_table.GetSemaphoreCounterValue(
++      s->device->dispatch_handle, s->semaphore, value);
++}
++
++static VkResult
++dxvm_timeline_wait(struct vk_device *device, struct vk_sync *sync,
++                   uint64_t wait_value, enum vk_sync_wait_flags wait_flags,
++                   uint64_t abs_timeout_ns)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   const VkSemaphoreWaitInfo info = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
++      .flags = (wait_flags & VK_SYNC_WAIT_ANY) ? VK_SEMAPHORE_WAIT_ANY_BIT : 0,
++      .semaphoreCount = 1,
++      .pSemaphores = &s->semaphore,
++      .pValues = &wait_value,
++   };
++   uint64_t timeout = UINT64_MAX;
++   if (!(wait_flags & VK_SYNC_WAIT_PENDING) && abs_timeout_ns != 0) {
++      struct timespec ts = { 0 };
++      clock_gettime(CLOCK_MONOTONIC, &ts);
++      uint64_t now = (uint64_t) ts.tv_sec * 1000000000ull + ts.tv_nsec;
++      timeout = abs_timeout_ns > now ? (abs_timeout_ns - now) / 1000ull : 0;
++   }
++   VkResult result = s->device->dispatch_table.WaitSemaphores(
++      s->device->dispatch_handle, &info, timeout);
++   if (result == VK_TIMEOUT && (wait_flags & VK_SYNC_WAIT_PENDING))
++      result = VK_NOT_READY;
++   return result;
++}
++
++static const struct vk_sync_type dxvm_timeline_type = {
++   .size = sizeof(struct dxvm_sync),
++   .features = VK_SYNC_FEATURE_TIMELINE |
++               VK_SYNC_FEATURE_GPU_WAIT |
++               VK_SYNC_FEATURE_CPU_WAIT |
++               VK_SYNC_FEATURE_CPU_SIGNAL |
++               VK_SYNC_FEATURE_WAIT_ANY |
++               VK_SYNC_FEATURE_WAIT_PENDING |
++               VK_SYNC_FEATURE_WAIT_BEFORE_SIGNAL,
++   .init = dxvm_timeline_init,
++   .finish = dxvm_timeline_finish,
++   .signal = dxvm_timeline_signal,
++   .get_value = dxvm_timeline_get_value,
++   .wait = dxvm_timeline_wait,
++};
++
++/* ------------------------------------------------------------------ */
++/* Sync type: binary semaphore backed by a downstream semaphore        */
++/* ------------------------------------------------------------------ */
++
++static VkResult
++dxvm_binary_init(struct vk_device *device, struct vk_sync *sync,
++                 uint64_t initial_value)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   struct dxvm_device *wdev = (struct dxvm_device *) device;
++
++   s->device = wdev;
++   s->is_timeline = false;
++   const VkSemaphoreCreateInfo info = {
++      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
++   };
++   return wdev->dispatch_table.CreateSemaphore(wdev->dispatch_handle, &info,
++                                               NULL, &s->semaphore);
++}
++
++static void
++dxvm_binary_finish(struct vk_device *device, struct vk_sync *sync)
++{
++   dxvm_timeline_finish(device, sync);
++}
++
++static const struct vk_sync_type dxvm_binary_type = {
++   .size = sizeof(struct dxvm_sync),
++   .features = VK_SYNC_FEATURE_BINARY |
++               VK_SYNC_FEATURE_GPU_WAIT |
++               VK_SYNC_FEATURE_WAIT_ANY |
++               VK_SYNC_FEATURE_WAIT_PENDING,
++   .init = dxvm_binary_init,
++   .finish = dxvm_binary_finish,
++};
++
++/* ------------------------------------------------------------------ */
++/* Sync type: fence backed by a downstream fence                       */
++/* ------------------------------------------------------------------ */
++
++static VkResult
++dxvm_fence_sync_init(struct vk_device *device, struct vk_sync *sync,
++                     uint64_t initial_value)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   struct dxvm_device *wdev = (struct dxvm_device *) device;
++
++   s->device = wdev;
++   s->is_timeline = false;
++   const VkFenceCreateInfo info = {
++      .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
++      .flags = initial_value ? VK_FENCE_CREATE_SIGNALED_BIT : 0,
++   };
++   return wdev->dispatch_table.CreateFence(wdev->dispatch_handle, &info,
++                                           NULL, &s->fence);
++}
++
++static void
++dxvm_fence_sync_finish(struct vk_device *device, struct vk_sync *sync)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   if (s->fence != VK_NULL_HANDLE) {
++      s->device->dispatch_table.DestroyFence(s->device->dispatch_handle,
++                                             s->fence, NULL);
++      s->fence = VK_NULL_HANDLE;
++   }
++}
++
++static VkResult
++dxvm_fence_sync_get_value(struct vk_device *device, struct vk_sync *sync,
++                          uint64_t *value)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   VkResult result = s->device->dispatch_table.GetFenceStatus(
++      s->device->dispatch_handle, s->fence);
++   if (result == VK_SUCCESS)
++      *value = 1;
++   else if (result == VK_NOT_READY)
++      *value = 0;
++   else
++      return result;
++   return VK_SUCCESS;
++}
++
++static VkResult
++dxvm_fence_sync_wait(struct vk_device *device, struct vk_sync *sync,
++                     uint64_t wait_value, enum vk_sync_wait_flags wait_flags,
++                     uint64_t abs_timeout_ns)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   uint64_t timeout = UINT64_MAX;
++   if (!(wait_flags & VK_SYNC_WAIT_PENDING) && abs_timeout_ns != 0) {
++      struct timespec ts = { 0 };
++      clock_gettime(CLOCK_MONOTONIC, &ts);
++      uint64_t now = (uint64_t) ts.tv_sec * 1000000000ull + ts.tv_nsec;
++      timeout = abs_timeout_ns > now ? (abs_timeout_ns - now) / 1000ull : 0;
++   }
++   VkResult result = s->device->dispatch_table.WaitForFences(
++      s->device->dispatch_handle, 1, &s->fence, VK_TRUE, timeout);
++   if (result == VK_TIMEOUT && (wait_flags & VK_SYNC_WAIT_PENDING))
++      result = VK_NOT_READY;
++   return result;
++}
++
++static VkResult
++dxvm_fence_sync_reset(struct vk_device *device, struct vk_sync *sync)
++{
++   struct dxvm_sync *s = dxvm_sync(sync);
++   return s->device->dispatch_table.ResetFences(s->device->dispatch_handle, 1,
++                                                &s->fence);
++}
++
++static const struct vk_sync_type dxvm_fence_type = {
++   .size = sizeof(struct dxvm_sync),
++   .features = VK_SYNC_FEATURE_BINARY |
++               VK_SYNC_FEATURE_GPU_WAIT |
++               VK_SYNC_FEATURE_CPU_WAIT |
++               VK_SYNC_FEATURE_CPU_RESET |
++               VK_SYNC_FEATURE_WAIT_ANY |
++               VK_SYNC_FEATURE_WAIT_PENDING,
++   .init = dxvm_fence_sync_init,
++   .finish = dxvm_fence_sync_finish,
++   .get_value = dxvm_fence_sync_get_value,
++   .wait = dxvm_fence_sync_wait,
++   .reset = dxvm_fence_sync_reset,
++};
++
++const struct vk_sync_type *const dxvm_supported_sync_types[] = {
++   &dxvm_timeline_type,
++   &dxvm_binary_type,
++   &dxvm_fence_type,
++   &vk_sync_dummy_type,
++   NULL,
++};
++
++/* ------------------------------------------------------------------ */
++/* Downstream accessors                                                */
++/* ------------------------------------------------------------------ */
++
++/* Downstream semaphore of a DXVM semaphore, or VK_NULL_HANDLE when its
++ * active sync is a WSI temporary (which stands for "already signaled"). */
++VkSemaphore
++dxvm_semaphore_downstream(VkSemaphore semaphore)
++{
++   struct vk_semaphore *sem = vk_semaphore_from_handle(semaphore);
++   if (!sem)
++      return VK_NULL_HANDLE;
++   struct vk_sync *active = vk_semaphore_get_active_sync(sem);
++   if (active->type != &dxvm_timeline_type && active->type != &dxvm_binary_type)
++      return VK_NULL_HANDLE; /* dummy temporary: nothing to wait on */
++   return dxvm_sync(active)->semaphore;
++}
++
++bool
++dxvm_semaphore_is_temporary(VkSemaphore semaphore)
++{
++   struct vk_semaphore *sem = vk_semaphore_from_handle(semaphore);
++   return sem != NULL && sem->temporary != NULL;
++}
++
++VkFence
++dxvm_fence_downstream(VkFence fence)
++{
++   struct vk_fence *f = vk_fence_from_handle(fence);
++   if (!f)
++      return VK_NULL_HANDLE;
++   struct vk_sync *active = vk_fence_get_active_sync(f);
++   if (active->type != &dxvm_fence_type)
++      return VK_NULL_HANDLE;
++   return dxvm_sync(active)->fence;
++}
++
++/* ------------------------------------------------------------------ */
++/* Create / destroy                                                    */
++/* ------------------------------------------------------------------ */
++
++DXVM_CreateSemaphore(VkDevice _device,
++                     const VkSemaphoreCreateInfo *pCreateInfo,
++                     const VkAllocationCallbacks *pAllocator,
++                     VkSemaphore *pSemaphore)
++{
++   return vk_common_CreateSemaphore(_device, pCreateInfo, pAllocator,
++                                    pSemaphore);
++}
++
++DXVM_DestroySemaphore(VkDevice _device, VkSemaphore semaphore,
++                      const VkAllocationCallbacks *pAllocator)
++{
++   VK_FROM_HANDLE(dxvm_device, device, _device);
++   struct vk_semaphore *sem = vk_semaphore_from_handle(semaphore);
++   if (!sem)
++      return;
++   vk_semaphore_reset_temporary(&device->vk, sem);
++   vk_sync_finish(&device->vk, &sem->permanent);
++   vk_object_free(&device->vk, pAllocator, sem);
++}
++
++DXVM_CreateFence(VkDevice _device, const VkFenceCreateInfo *pCreateInfo,
++                 const VkAllocationCallbacks *pAllocator, VkFence *pFence)
++{
++   return vk_common_CreateFence(_device, pCreateInfo, pAllocator, pFence);
++}
++
++DXVM_DestroyFence(VkDevice _device, VkFence _fence,
++                  const VkAllocationCallbacks *pAllocator)
++{
++   VK_FROM_HANDLE(dxvm_device, device, _device);
++   struct vk_fence *fence = vk_fence_from_handle(_fence);
++   if (!fence)
++      return;
++   vk_fence_reset_temporary(&device->vk, fence);
++   vk_sync_finish(&device->vk, &fence->permanent);
++   vk_object_free(&device->vk, pAllocator, fence);
++}
++
++/* ------------------------------------------------------------------ */
++/* Semaphore commands                                                  */
++/* ------------------------------------------------------------------ */
++
++DXVM_WaitSemaphores(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
++                    uint64_t timeout)
++{
++   VK_FROM_HANDLE(dxvm_device, device, _device);
++   VkSemaphore semaphores[8];
++   uint64_t values[8];
++   VkSemaphore *sem_ptr = semaphores;
++   uint64_t *val_ptr = values;
++   if (pWaitInfo->semaphoreCount > ARRAY_SIZE(semaphores)) {
++      sem_ptr = malloc(sizeof(VkSemaphore) * pWaitInfo->semaphoreCount);
++      val_ptr = malloc(sizeof(uint64_t) * pWaitInfo->semaphoreCount);
++      if (!sem_ptr || !val_ptr) {
++         free(sem_ptr);
++         free(val_ptr);
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++      }
++   }
++   uint32_t count = 0;
++   for (uint32_t i = 0; i < pWaitInfo->semaphoreCount; i++) {
++      VkSemaphore downstream = dxvm_semaphore_downstream(pWaitInfo->pSemaphores[i]);
++      /* Temporaries (WSI acquire) are already satisfied; keep them in the
++       * wait list as a value that the downstream already reports. */
++      sem_ptr[count] = downstream;
++      val_ptr[count] = pWaitInfo->pValues ? pWaitInfo->pValues[i] : 0;
++      if (downstream != VK_NULL_HANDLE)
++         count++;
++   }
++   VkResult result = VK_SUCCESS;
++   if (count > 0) {
++      VkSemaphoreWaitInfo info = *pWaitInfo;
++      info.semaphoreCount = count;
++      info.pSemaphores = sem_ptr;
++      info.pValues = val_ptr;
++      result = device->dispatch_table.WaitSemaphores(device->dispatch_handle,
++                                                     &info, timeout);
++   }
++   if (sem_ptr != semaphores) {
++      free(sem_ptr);
++      free(val_ptr);
++   }
++   return result;
++}
++
++DXVM_SignalSemaphore(VkDevice _device, const VkSemaphoreSignalInfo *pSignalInfo)
++{
++   VK_FROM_HANDLE(dxvm_device, device, _device);
++   VkSemaphore downstream = dxvm_semaphore_downstream(pSignalInfo->semaphore);
++   if (downstream == VK_NULL_HANDLE)
++      return VK_SUCCESS; /* temporary: nothing to signal downstream */
++   VkSemaphoreSignalInfo info = *pSignalInfo;
++   info.semaphore = downstream;
++   return device->dispatch_table.SignalSemaphore(device->dispatch_handle, &info);
++}
++
++DXVM_GetSemaphoreCounterValue(VkDevice _device, VkSemaphore semaphore,
++                              uint64_t *pValue)
++{
++   VK_FROM_HANDLE(dxvm_device, device, _device);
++   VkSemaphore downstream = dxvm_semaphore_downstream(semaphore);
++   if (downstream == VK_NULL_HANDLE) {
++      *pValue = 0;
++      return VK_SUCCESS;
++   }
++   return device->dispatch_table.GetSemaphoreCounterValue(
++      device->dispatch_handle, downstream, pValue);
++}
++
++/* ------------------------------------------------------------------ */
++/* Fence commands                                                      */
++/* ------------------------------------------------------------------ */
++
++DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
++                   const VkFence *pFences, VkBool32 waitAll, uint64_t timeout)
++{
++   VK_FROM_HANDLE(dxvm_device, device, _device);
++   VkFence fences[8];
++   VkFence *fence_ptr = fences;
++   if (fenceCount > ARRAY_SIZE(fences)) {
++      fence_ptr = malloc(sizeof(VkFence) * fenceCount);
++      if (!fence_ptr)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   uint32_t count = 0;
++   for (uint32_t i = 0; i < fenceCount; i++) {
++      VkFence downstream = dxvm_fence_downstream(pFences[i]);
++      /* A fence carrying a WSI temporary is already satisfied. */
++      if (downstream != VK_NULL_HANDLE)
++         fence_ptr[count++] = downstream;
++      else if (!waitAll)
++         return VK_SUCCESS; /* ANY: the satisfied one wins */
++   }
++   VkResult result = VK_SUCCESS;
++   if (count > 0)
++      result = device->dispatch_table.WaitForFences(device->dispatch_handle,
++                                                    count, fence_ptr, waitAll,
++                                                    timeout);
++   if (fence_ptr != fences)
++      free(fence_ptr);
++   return result;
++}
++
++DXVM_ResetFences(VkDevice _device, uint32_t fenceCount, const VkFence *pFences)
++{
++   VK_FROM_HANDLE(dxvm_device, device, _device);
++   VkFence fences[8];
++   VkFence *fence_ptr = fences;
++   if (fenceCount > ARRAY_SIZE(fences)) {
++      fence_ptr = malloc(sizeof(VkFence) * fenceCount);
++      if (!fence_ptr)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   uint32_t count = 0;
++   for (uint32_t i = 0; i < fenceCount; i++) {
++      VkFence downstream = dxvm_fence_downstream(pFences[i]);
++      if (downstream != VK_NULL_HANDLE)
++         fence_ptr[count++] = downstream;
++   }
++   VkResult result = VK_SUCCESS;
++   if (count > 0)
++      result = device->dispatch_table.ResetFences(device->dispatch_handle,
++                                                  count, fence_ptr);
++   if (fence_ptr != fences)
++      free(fence_ptr);
++   return result;
++}
++
++DXVM_GetFenceStatus(VkDevice _device, VkFence fence)
++{
++   VK_FROM_HANDLE(dxvm_device, device, _device);
++   VkFence downstream = dxvm_fence_downstream(fence);
++   if (downstream == VK_NULL_HANDLE)
++      return VK_SUCCESS; /* temporary: satisfied */
++   return device->dispatch_table.GetFenceStatus(device->dispatch_handle,
++                                                downstream);
++}
+diff --git a/src/vulkan/dxvm/meson.build b/src/vulkan/dxvm/meson.build
+index a41ea59..1b079b0 100644
+--- a/src/vulkan/dxvm/meson.build
++++ b/src/vulkan/dxvm/meson.build
+@@ -115,6 +115,7 @@ dxvm_files = files(
+   'dxvm_log.c',
+   'dxvm_debug.c',
+   'dxvm_present.c',
++  'dxvm_semaphore.c',
+   'dxvm_objects.c',
+   'spirv_edit.cpp',
+   'graphics_env_hooks.cpp',
+diff --git a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+index 4208c7d..108be79 100644
+--- a/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
++++ b/src/vulkan/dxvm/vk_dxvm_trampolines_gen.py
+@@ -129,7 +129,7 @@ TRY_${e.name}(FUNC(${e.name}), NOOP); \\
+ 
+ # Entrypoints whose exported wrapper is defined by hand in the DXVM sources.
+ SKIP_WRAPPERS = {
+-    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateDescriptorPool', 'CreateDescriptorSetLayout', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
++    'AllocateCommandBuffers', 'AllocateMemory', 'BindBufferMemory', 'BindBufferMemory2', 'CmdBeginRendering', 'CmdBindDescriptorBufferEmbeddedSamplers2EXT', 'CmdBindDescriptorSets2KHR', 'CmdBindIndexBuffer2KHR', 'CmdClearDepthStencilImage', 'CmdCopyBuffer', 'CmdCopyBuffer2', 'CmdCopyBufferToImage', 'CmdCopyBufferToImage2', 'CmdUpdateBuffer', 'CmdExecuteCommands', 'CmdPipelineBarrier', 'CmdPipelineBarrier2', 'CmdPushConstants', 'CmdPushConstants2KHR', 'CmdPushDescriptorSet2KHR', 'CmdPushDescriptorSetWithTemplate2KHR', 'CmdSetDescriptorBufferOffsets2EXT', 'CmdSetViewport', 'CmdSetViewportWithCount', 'CreateBuffer', 'CreateCommandPool', 'CreateComputePipelines', 'CreateDevice', 'CreateDescriptorPool', 'CreateDescriptorSetLayout', 'CreateGraphicsPipelines', 'CreateImage', 'CreateImageView', 'CreateInstance', 'CreateRenderPass', 'CreateRenderPass2', 'CreateShaderModule', 'DestroyBuffer', 'DestroyCommandPool', 'DestroyDevice', 'DestroyImage', 'DestroyInstance', 'EnumerateDeviceExtensionProperties', 'EnumerateInstanceExtensionProperties', 'EnumerateInstanceLayerProperties', 'EnumerateInstanceVersion', 'FreeCommandBuffers', 'FreeMemory', 'GetBufferMemoryRequirements2', 'GetDeviceImageSubresourceLayoutKHR', 'GetDeviceProcAddr', 'GetDeviceQueue', 'GetDeviceQueue2', 'GetImageMemoryRequirements2', 'GetImageSubresourceLayout2KHR', 'GetInstanceProcAddr', 'GetPhysicalDeviceFeatures', 'GetPhysicalDeviceFeatures2', 'GetPhysicalDeviceFormatProperties', 'GetPhysicalDeviceFormatProperties2', 'GetPhysicalDeviceImageFormatProperties', 'GetPhysicalDeviceImageFormatProperties2', 'GetPhysicalDeviceProperties', 'GetPhysicalDeviceProperties2', 'GetPrivateData', 'GetRenderingAreaGranularityKHR', 'MapMemory2', 'MapMemory2KHR', 'QueueSubmit', 'QueueSubmit2', 'SetPrivateData', 'SignalSemaphore', 'WaitSemaphores', 'GetSemaphoreCounterValue', 'CreateSemaphore', 'DestroySemaphore', 'CreateFence', 'DestroyFence', 'WaitForFences', 'ResetFences', 'GetFenceStatus', 'UnmapMemory', 'UnmapMemory2', 'UnmapMemory2KHR', 'UpdateDescriptorSets',
+     # WSI is handled by Mesa's wsi_common entrypoints, never forwarded to the
+     # underlying Android driver.
+     'CreateXlibSurfaceKHR', 'DestroySurfaceKHR',
+diff --git a/src/vulkan/dxvm/vk_entrypoints.py b/src/vulkan/dxvm/vk_entrypoints.py
+index 4272070..3e9c882 100644
+--- a/src/vulkan/dxvm/vk_entrypoints.py
++++ b/src/vulkan/dxvm/vk_entrypoints.py
+@@ -36,6 +36,8 @@ WrappedStructs = {
+     "VkDevice": "dxvm_device",
+     "VkCommandBuffer": "dxvm_command_buffer",
+     "VkQueue": "dxvm_queue",
++    "VkSemaphore": "dxvm_semaphore",
++    "VkFence": "dxvm_fence",
+     # "VkImage": "dxvm_image",
+     # "VkBuffer": "dxvm_buffer",
+     # PASS

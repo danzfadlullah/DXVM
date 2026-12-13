@@ -82,6 +82,17 @@ struct dxvm_queue {
 VK_DEFINE_HANDLE_CASTS(dxvm_queue, vk.base, VkQueue,
                        VK_OBJECT_TYPE_QUEUE)
 
+/* Native sync objects (phase 1, docs/architecture-native-driver.md).
+ * VkSemaphore/VkFence are Mesa objects owned by DXVM; the helpers map an
+ * app handle to the downstream handle of its permanent sync, or to
+ * VK_NULL_HANDLE when the active sync is a WSI temporary (already
+ * signaled). */
+struct vk_sync_type;
+extern const struct vk_sync_type *const dxvm_supported_sync_types[];
+VkSemaphore dxvm_semaphore_downstream(VkSemaphore semaphore);
+bool dxvm_semaphore_is_temporary(VkSemaphore semaphore);
+VkFence dxvm_fence_downstream(VkFence fence);
+
 // A struct to hold the state required by our interceptor
 typedef struct InterceptorState {
    VkDevice device;

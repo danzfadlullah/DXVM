@@ -115,6 +115,7 @@ dxvm_files = files(
   'dxvm_log.c',
   'dxvm_debug.c',
   'dxvm_present.c',
+  'dxvm_semaphore.c',
   'dxvm_objects.c',
   'spirv_edit.cpp',
   'graphics_env_hooks.cpp',

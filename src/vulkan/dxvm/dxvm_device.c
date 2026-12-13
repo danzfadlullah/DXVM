@@ -960,7 +960,64 @@ static void dxvm_bcn_rb_drain(VkQueue queue)
 DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
                     const VkSubmitInfo* pSubmits, VkFence fence)
 {
-   VkResult result = CHECK(QueueSubmit(_queue, submitCount, pSubmits, fence));
+   VK_FROM_HANDLE(dxvm_queue, queue, _queue);
+   struct dxvm_device *device = queue->device;
+
+   /* Convert app semaphores to downstream handles. A semaphore whose
+    * active sync is a WSI temporary (acquire, dummy "already signaled")
+    * is dropped from the wait list; its signal side still goes through. */
+   uint32_t total = 0;
+   for (uint32_t i = 0; i < submitCount; i++)
+      total += pSubmits[i].waitSemaphoreCount + pSubmits[i].signalSemaphoreCount;
+
+   VkSubmitInfo converted_stack[8];
+   VkSubmitInfo *converted = converted_stack;
+   VkSemaphore *scratch = NULL;
+   if (submitCount > ARRAY_SIZE(converted_stack) || total > 0) {
+      converted = malloc(sizeof(VkSubmitInfo) * (submitCount ? submitCount : 1));
+      scratch = total ? malloc(sizeof(VkSemaphore) * total) : NULL;
+      if (!converted || (total && !scratch)) {
+         if (converted != converted_stack)
+            free(converted);
+         free(scratch);
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      }
+   }
+
+   uint32_t off = 0;
+   VkResult result = VK_SUCCESS;
+   for (uint32_t i = 0; i < submitCount; i++) {
+      converted[i] = pSubmits[i];
+      uint32_t wn = 0;
+      for (uint32_t j = 0; j < pSubmits[i].waitSemaphoreCount; j++) {
+         if (dxvm_semaphore_is_temporary(pSubmits[i].pWaitSemaphores[j]))
+            continue;
+         scratch[off + wn++] = dxvm_semaphore_downstream(pSubmits[i].pWaitSemaphores[j]);
+      }
+      if (pSubmits[i].waitSemaphoreCount) {
+         converted[i].pWaitSemaphores = &scratch[off];
+         converted[i].waitSemaphoreCount = wn;
+         off += wn;
+      } else {
+         converted[i].pWaitSemaphores = NULL;
+         converted[i].waitSemaphoreCount = 0;
+      }
+      for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreCount; j++)
+         scratch[off + j] = dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphores[j]);
+      if (pSubmits[i].signalSemaphoreCount) {
+         converted[i].pSignalSemaphores = &scratch[off];
+         off += pSubmits[i].signalSemaphoreCount;
+      } else {
+         converted[i].pSignalSemaphores = NULL;
+      }
+   }
+
+   result = device->dispatch_table.QueueSubmit(queue->dispatch_handle,
+                                               submitCount, converted,
+                                               dxvm_fence_downstream(fence));
+   if (converted != converted_stack)
+      free(converted);
+   free(scratch);
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
       dxvm_bcn_rb_drain(_queue);
    return result;
@@ -969,7 +1026,62 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
 DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
                      const VkSubmitInfo2* pSubmits, VkFence fence)
 {
-   VkResult result = CHECK(QueueSubmit2(_queue, submitCount, pSubmits, fence));
+   VK_FROM_HANDLE(dxvm_queue, queue, _queue);
+   struct dxvm_device *device = queue->device;
+
+   uint32_t total = 0;
+   for (uint32_t i = 0; i < submitCount; i++)
+      total += pSubmits[i].waitSemaphoreInfoCount + pSubmits[i].signalSemaphoreInfoCount;
+
+   VkSubmitInfo2 converted_stack[8];
+   VkSubmitInfo2 *converted = converted_stack;
+   VkSemaphoreSubmitInfo *infos = NULL;
+   if (submitCount > ARRAY_SIZE(converted_stack) || total > 0) {
+      converted = malloc(sizeof(VkSubmitInfo2) * (submitCount ? submitCount : 1));
+      infos = total ? malloc(sizeof(VkSemaphoreSubmitInfo) * total) : NULL;
+      if (!converted || (total && !infos)) {
+         if (converted != converted_stack)
+            free(converted);
+         free(infos);
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      }
+   }
+
+   uint32_t off = 0;
+   for (uint32_t i = 0; i < submitCount; i++) {
+      converted[i] = pSubmits[i];
+      uint32_t wn = 0;
+      for (uint32_t j = 0; j < pSubmits[i].waitSemaphoreInfoCount; j++) {
+         VkSemaphore sem = pSubmits[i].pWaitSemaphoreInfos[j].semaphore;
+         if (dxvm_semaphore_is_temporary(sem))
+            continue;
+         VkSemaphore downstream = dxvm_semaphore_downstream(sem);
+         if (downstream == VK_NULL_HANDLE)
+            continue;
+         infos[off + wn] = pSubmits[i].pWaitSemaphoreInfos[j];
+         infos[off + wn].semaphore = downstream;
+         wn++;
+      }
+      converted[i].pWaitSemaphoreInfos = wn ? &infos[off] : NULL;
+      converted[i].waitSemaphoreInfoCount = wn;
+      off += wn;
+      uint32_t sn = 0;
+      for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreInfoCount; j++) {
+         infos[off + sn] = pSubmits[i].pSignalSemaphoreInfos[j];
+         infos[off + sn].semaphore =
+            dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphoreInfos[j].semaphore);
+         sn++;
+      }
+      converted[i].pSignalSemaphoreInfos = sn ? &infos[off] : NULL;
+      off += sn;
+   }
+
+   VkResult result = device->dispatch_table.QueueSubmit2(queue->dispatch_handle,
+                                                        submitCount, converted,
+                                                        dxvm_fence_downstream(fence));
+   if (converted != converted_stack)
+      free(converted);
+   free(infos);
    if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
       dxvm_bcn_rb_drain(_queue);
    return result;

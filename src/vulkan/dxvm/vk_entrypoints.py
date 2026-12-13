@@ -36,6 +36,8 @@ WrappedStructs = {
     "VkDevice": "dxvm_device",
     "VkCommandBuffer": "dxvm_command_buffer",
     "VkQueue": "dxvm_queue",
+    "VkSemaphore": "dxvm_semaphore",
+    "VkFence": "dxvm_fence",
     # "VkImage": "dxvm_image",
     # "VkBuffer": "dxvm_buffer",
     # PASS
