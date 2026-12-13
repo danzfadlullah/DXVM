@@ -21,8 +21,9 @@ DXVM bukan Vulkan layer. Loader melihatnya sebagai ICD, dan DXVM meneruskan kerj
 
 ## Status
 
-`v0.5.18` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
+`v0.5.19` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
 
+- **Dukungan driver eksternal (PanVK) masih eksperimental (v0.5.19).** Dengan downstream PanVK DXVM kini mencapai hasil setara baseline native (BCnBench DX9 29/0, DX11 65/3, DX12 91/2), tetapi jalurnya tetap eksperimental: tekstur BC dan pembuatan pipeline mengandalkan jalur native PanVK lewat passthrough DXVM (pass shader khusus Mali, flushing deskriptor, dan DX9 pipe guard tetap digate ke driver yang membutuhkannya), iklan extension disaring ke set Android-allowed runtime agar downstream Mesa yang ketat menerima pembuatan device, dan semaphore acquire WSI disinyalkan manual di wrapper acquire (WSI Mesa tidak pernah menyinyalkannya untuk handle passthrough). Wajar bila masih ada gerigi di jalur khusus PanVK (mis. kompilasi dingin pertama yang lambat dalam satu proses); blob Mali tetap menjadi target utama yang tervalidasi.
 - **Jalur pure legacy diperbaiki (v0.5.18).** Jalur BCn `pure` (decode CPU ke RGBA8) kini menangani BC6H/BC7, ukuran ganjil, dan upload 3D dengan benar; view sRGB BC7 mendarat pada format sRGB. Sisa keanehan khusus pure: kasus `lifecycle`/`image_to_image` gagal.
 - **Pemilih jalur BCn (v0.5.17).** `DXVM_BCN_PATH=full|hybrid|pure` memilih jalur emulasi (default `full`); jalur hybrid RGBA8 untuk tekstur array/3D tetap tersedia sebagai opt-in untuk sampling SRV full-array, yang juga ditangani jalur ASTC. Alias lama `DXVM_BCN_LEGACY=1` (=pure) dan `DXVM_NO_ARRAY_RGBA=1` (=full) tetap bekerja.
 - **Tekstur BCn array/3D di-routing ke RGBA8 secara default (v0.5.16).** Pembacaan tersampling dari image ASTC arrayed mengembalikan nol di blob Mali, dan sampling SRV per-layer pada array BC tetap hitam di semua bentuk; karena itu tekstur BC arrayed/3D kini didecode ke image RGBA8 (kill-switch `DXVM_NO_ARRAY_RGBA=1`). Sampling SRV full-array tervalidasi benar; tekstur BCn 2D tetap memakai transcode ASTC penuh.
@@ -49,13 +50,13 @@ DXVM mengemulasi tekstur BCn di Mali, yang tidak mendukung BC, dengan mengonvers
 | `hybrid` | Tekstur 2D memakai transcode ASTC penuh; tekstur BCn arrayed/3D didecode ke image RGBA8 (BC6H tetap di ASTC). | Sampling SRV full-array tetap bekerja melalui image RGBA8, sebagai hedge untuk konfigurasi di mana sampling array ASTC bermasalah. | Memori 4x untuk tekstur BCn array/3D; sampling per-layer SRV dan 3D tetap rusak di driver ini, jadi tidak ada keunggulan terukur atas `full` saat ini. |
 | `pure` | Setiap tekstur BCn didecode ke RGBA8 di CPU (RGBA16F untuk BC6H); tidak ada ASTC sama sekali. | Decode eksak tanpa kehilangan transcode (artefak tepi BC5 hilang); bekerja di tempat jalur ASTC tidak tersedia. | Memori tertinggi (64 byte per blok 4x4, 128 untuk BC6H); keanehan jalur legacy tersisa (kasus `lifecycle`/`image_to_image` gagal). |
 
-Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2) 0.5.18`.
+Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2) 0.5.19`.
 
 *DXVM saat ini hanya tervalidasi di perangkat di atas. Hasil di GPU Mali atau versi driver lain mungkin berbeda dan harus dianggap eksperimental; silakan laporkan apa yang kamu amati.*
 
 ## Pasang cepat
 
-1. Unduh `dxvm-v0.5.18.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Unduh `dxvm-v0.5.19.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Impor lewat Wrapper Manager di aplikasi, atau ekstrak `usr/` ke root imagefs container.
 3. Pilih **DXVM** sebagai Vulkan wrapper untuk container atau game.
 
@@ -164,7 +165,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.18.tzst
+  --out dxvm-v0.5.19.tzst
 ```
 
 Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/dxvm/` dan `scripts/verify_dxvm.sh`.
@@ -174,15 +175,15 @@ Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/d
 ## Batasan yang diketahui
 
 - Verifikasi BC4 dan BC5 (ATI1/ATI2) di D3D9 masih melaporkan selisih. Transcode BCn ke ASTC-nya sendiri terverifikasi benar; bedanya ada di jalur sampling dan readback D3D9.
-- View texture-array dan 3D BCn yang disampling melalui SRV per-layer masih hitam; sampling SRV full-array bekerja pada jalur ASTC (default v0.5.18) dan melalui jalur RGBA8 (`DXVM_BCN_PATH=hybrid`). Sampling BCn 2D sudah benar.
+- View texture-array dan 3D BCn yang disampling melalui SRV per-layer masih hitam; sampling SRV full-array bekerja pada jalur ASTC (default v0.5.19) dan melalui jalur RGBA8 (`DXVM_BCN_PATH=hybrid`). Sampling BCn 2D sudah benar.
 - Present AHB native (`DXVM_WSI_AHB=1`) dapat membekukan Need for Speed Most Wanted di DXVK 3.1.1. Biarkan software WSI default untuk game tersebut.
 - D3D12 butuh vkd3d-proton, bukan DXVK.
 
 ## Branch dan rilis
 
-- `main`: v0.5.18, jalur source DXVK 2.x/3.x.
+- `main`: v0.5.19, jalur source DXVK 2.x/3.x.
 - `mesa`: pohon Mesa lengkap dengan patch DXVM; dipakai membangun wrapper.
-- Tag rilis `dxvm-v0.5.18` adalah rilis saat ini.
+- Tag rilis `dxvm-v0.5.19` adalah rilis saat ini.
 
 ## Kredit dan lisensi
 

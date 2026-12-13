@@ -21,8 +21,9 @@ DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真�
 
 ## 状态
 
-**v0.5.18** 是当前版本（DXVK 2.x/3.x 支持线）。
+**v0.5.19** 是当前版本（DXVK 2.x/3.x 支持线）。
 
+- **外部驱动 (PanVK) 支持仍为实验性 (v0.5.19)。** 在 PanVK 下游下，DXVM 现已达到原生基线结果（BCnBench DX9 29/0、DX11 65/3、DX12 91/2），但该路径仍属实验性：BC 纹理与管道创建依赖 DXVM 透传下的 PanVK 原生路径（Mali 专用着色器处理、描述符刷新与 DX9 管道防护仅限于需要的驱动），扩展广播按运行时 Android 允许集过滤以使严格的 Mesa 下游接受设备创建，且 WSI acquire 信号量在 acquire 包装器中手动信号（Mesa WSI 从不为透传句柄信号）。PanVK 专有路径仍可能有粗糙之处（例如进程内首次冷编译较慢）；Mali blob 仍是主要验证目标。
 - **旧版 pure 路径已修复（v0.5.18）。** `pure` BCn 路径（CPU 解码至 RGBA8）现可正确处理 BC6H/BC7、奇数尺寸和 3D 上传；BC7 sRGB 视图会落到 sRGB 格式。仅剩 pure 特有的怪癖：`lifecycle`/`image_to_image` 用例失败。
 - **BCn 路径选择器（v0.5.17）。** `DXVM_BCN_PATH=full|hybrid|pure` 选择模拟路径（默认 `full`）；数组/3D 纹理的 hybrid RGBA8 路径仍可选择启用，用于全数组 SRV 采样，ASTC 路径同样可以处理。旧别名 `DXVM_BCN_LEGACY=1`（=pure）和 `DXVM_NO_ARRAY_RGBA=1`（=full）继续有效。
 - **数组/3D BCn 纹理默认路由到 RGBA8（v0.5.16）。** Mali blob 对阵列 ASTC 图像的采样读取返回零，且 BC 数组的逐层 SRV 采样在各种形式下均为黑色；因此数组/3D BC 纹理改用解码为 RGBA8 图像（关闭开关 `DXVM_NO_ARRAY_RGBA=1`）。全数组 SRV 采样已验证正确；2D BCn 纹理仍使用完整 ASTC 转码。
@@ -49,13 +50,13 @@ DXVM 通过在上传时转换来在不支持 BC 的 Mali 上模拟 BCn 纹理。
 | `hybrid` | 2D 纹理使用完整 ASTC 转码；数组/3D BCn 纹理改为解码为 RGBA8 图像（BC6H 仍使用 ASTC）。 | 通过 RGBA8 图像保持全数组 SRV 采样可用，作为 ASTC 数组采样异常配置的备选。 | 数组/3D BCn 纹理内存为 4 倍；逐层 SRV 和 3D 采样在该驱动上仍损坏，因此目前没有可测量的优于 `full` 之处。 |
 | `pure` | 每个 BCn 纹理在 CPU 上解码为 RGBA8（BC6H 为 RGBA16F）；完全不使用 ASTC。 | 解码精确、无转码损失（BC5 边缘伪影消失）；在 ASTC 路径不可用时仍可工作。 | 内存最高（每 4x4 块 64 字节，BC6H 为 128 字节）；仍有旧版路径怪癖（`lifecycle`/`image_to_image` 用例失败）。 |
 
-已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.5.18`。
+已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.5.19`。
 
 *DXVM 目前仅在上述设备上经过验证。在其他 Mali GPU 或驱动版本上的结果可能不同，应视为实验性；欢迎反馈你的观察结果。*
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.5.18.tzst`。
+1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.5.19.tzst`。
 2. 通过应用内的 Wrapper Manager 导入，或将 `usr/` 解压到容器的 imagefs 根目录。
 3. 为容器或游戏选择 **DXVM** 作为 Vulkan wrapper。
 
@@ -163,7 +164,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.18.tzst
+  --out dxvm-v0.5.19.tzst
 ```
 
 主机 smoke 构建以及 entrypoint、dispatch、contract 测试位于 `tests/dxvm/` 和 `scripts/verify_dxvm.sh`。
@@ -173,15 +174,15 @@ python3 ../DXVM/scripts/package_dxvm.py \
 ## 已知限制
 
 - D3D9 上 BC4 和 BC5（ATI1/ATI2）的验证仍会报告不一致。BCn 到 ASTC 的转码本身已验证正确；差异在 D3D9 的采样和回读路径。
-- 通过逐层 SRV 采样的 BCn 纹理数组与 3D 视图仍为黑色；全数组 SRV 采样在 ASTC 路径（v0.5.18 默认）和 RGBA8 路径（`DXVM_BCN_PATH=hybrid`）上均可正常工作。2D BCn 采样正确。
+- 通过逐层 SRV 采样的 BCn 纹理数组与 3D 视图仍为黑色；全数组 SRV 采样在 ASTC 路径（v0.5.19 默认）和 RGBA8 路径（`DXVM_BCN_PATH=hybrid`）上均可正常工作。2D BCn 采样正确。
 - 原生 AHB 呈现（`DXVM_WSI_AHB=1`）可能在 DXVK 3.1.1 下冻结 Need for Speed Most Wanted。该游戏请使用默认软件 WSI。
 - D3D12 需要 vkd3d-proton，而非 DXVK。
 
 ## 分支和发布
 
-- `main`：v0.5.18，DXVK 2.x/3.x 源码线。
+- `main`：v0.5.19，DXVK 2.x/3.x 源码线。
 - `mesa`：应用了 DXVM 补丁的完整 Mesa 树；用于构建 wrapper。
-- 发布标签 `dxvm-v0.5.18` 是当前版本。
+- 发布标签 `dxvm-v0.5.19` 是当前版本。
 
 ## 致谢和许可
 
