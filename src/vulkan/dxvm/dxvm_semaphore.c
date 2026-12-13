@@ -16,9 +16,6 @@
  *    downstream handles, and drops waits on a semaphore whose active sync is
  *    a WSI temporary that stands for "already signaled" (the X11/AHB path
  *    uses the dummy sync fallback in wsi_signal_semaphore_for_image).
- *
- * Kill-switch: DXVM_NO_NATIVE_SYNC=1 keeps the old passthrough behavior
- * (supported_sync_types stays NULL and the manual acquire signal is used).
  */
 
 #include "dxvm_private.h"
@@ -339,18 +336,6 @@ DXVM_CreateSemaphore(VkDevice _device,
                      const VkAllocationCallbacks *pAllocator,
                      VkSemaphore *pSemaphore)
 {
-   static unsigned sync_diag_sem;
-   if (sync_diag_sem < 16) {
-      const VkSemaphoreTypeCreateInfo *type_info =
-         vk_find_struct_const(pCreateInfo->pNext, SEMAPHORE_TYPE_CREATE_INFO);
-      const VkExportSemaphoreCreateInfo *export_info =
-         vk_find_struct_const(pCreateInfo->pNext, EXPORT_SEMAPHORE_CREATE_INFO);
-      sync_diag_sem++;
-      WLOGE("[SYNC-DIAG] CreateSemaphore type=%d exportTypes=0x%x",
-            type_info ? (int) type_info->semaphoreType
-                      : (int) VK_SEMAPHORE_TYPE_BINARY,
-            export_info ? export_info->handleTypes : 0);
-   }
    return vk_common_CreateSemaphore(_device, pCreateInfo, pAllocator,
                                     pSemaphore);
 }
@@ -370,14 +355,6 @@ DXVM_DestroySemaphore(VkDevice _device, VkSemaphore semaphore,
 DXVM_CreateFence(VkDevice _device, const VkFenceCreateInfo *pCreateInfo,
                  const VkAllocationCallbacks *pAllocator, VkFence *pFence)
 {
-   static unsigned sync_diag_fence;
-   if (sync_diag_fence < 16) {
-      const VkExportFenceCreateInfo *export_info =
-         vk_find_struct_const(pCreateInfo->pNext, EXPORT_FENCE_CREATE_INFO);
-      sync_diag_fence++;
-      WLOGE("[SYNC-DIAG] CreateFence exportTypes=0x%x",
-            export_info ? export_info->handleTypes : 0);
-   }
    return vk_common_CreateFence(_device, pCreateInfo, pAllocator, pFence);
 }
 
