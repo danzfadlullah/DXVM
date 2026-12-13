@@ -186,4 +186,4 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## الشكر والترخيص
 
-مُستمد من [Mesa](https://gitlab.freedesktop.org/mesa/mesa) و[leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper) وSPIRV-Tools وVulkan Loader. الأجزاء المولّدة بالذكاء الاصطناعي تحمل trailer الالتزام `Generated-by: LLM` كما يشترط `AGENTS.md` في Mesa. يتبع DXVM تراخيص مصادره الأصلية؛ راجع رؤوس SPDX في كل ملف و[LICENSE](LICENSE).
+مُستمد من [Mesa](https://gitlab.freedesktop.org/mesa/mesa) و[leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper) وSPIRV-Tools وVulkan Loader. يتبع DXVM تراخيص مصادره الأصلية؛ راجع رؤوس SPDX في كل ملف و[LICENSE](LICENSE) و[NOTICE](NOTICE) لملاحظات الاشتقاق من المصدر وتأليف الذكاء الاصطناعي.

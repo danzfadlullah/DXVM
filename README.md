@@ -187,4 +187,4 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 
 ## Credits and license
 
-Ported from [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools, and the Vulkan Loader. AI-generated portions carry the `Generated-by: LLM` commit trailer as required by Mesa's `AGENTS.md`. DXVM follows the licenses of its upstream sources; see the SPDX headers in individual files and [LICENSE](LICENSE).
+Ported from [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools, and the Vulkan Loader. DXVM follows the licenses of its upstream sources; see the SPDX headers in individual files, [LICENSE](LICENSE), and [NOTICE](NOTICE) for upstream derivation and AI-authorship notes.

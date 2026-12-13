@@ -186,4 +186,4 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## 致谢和许可
 
-移植自 [Mesa](https://gitlab.freedesktop.org/mesa/mesa)、[leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper)、SPIRV-Tools 和 Vulkan Loader。AI 生成的部分带有 `Generated-by: LLM` 提交 trailer，符合 Mesa 的 `AGENTS.md` 要求。DXVM 遵循其上游来源的许可；参见各文件中的 SPDX 头以及 [LICENSE](LICENSE)。
+移植自 [Mesa](https://gitlab.freedesktop.org/mesa/mesa)、[leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper)、SPIRV-Tools 和 Vulkan Loader。DXVM 遵循其上游来源的许可；参见各文件中的 SPDX 头、[LICENSE](LICENSE)，以及 [NOTICE](NOTICE) 中的上游来源和 AI 作者说明。

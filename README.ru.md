@@ -34,7 +34,7 @@ DXVM не является Vulkan layer. Loader видит его как ICD, а
 - **sRGB-views для BCn сохраняются.** D3D9 включает sRGB через sampler state на ресурсе UNORM. Перезапись ASTC теперь хранит форматы view UNORM и sRGB и переводит запрошенный view, поэтому декодирование sRGB снова работает.
 - **Запросы раскладки maintenance5 эмулируются.** В блобе Mali отсутствует `vkGetDeviceImageSubresourceLayoutKHR`, который DXVK 3.x вызывает без проверки на NULL для DIRECT-текстур; теперь wrapper отвечает на него через временное изображение. Это исправило крэш в Naruto Storm 3 (DX11). Релизный пакет также проходит strip и собирается с `-Os` (около 4.9 MB).
 - **Direct3D 12 работает через vkd3d-proton.** Создание устройства FL 12.1 на Mali проходит успешно: wrapper предоставляет поверхность, жёстко требуемую vkd3d-proton (делитель вершинных атрибутов, push-дескрипторы, индексация дескрипторов с лимитом update-after-bind в 1 млн), и эмулирует push-дескрипторы. Проверено набором DX12 в BCnBench; мешейдерные шейдеры и рейтрейсинг на этом ГП не поддерживаются.
-- **Хотите проверить сами?** Возьмите [BCnBench](https://github.com/danzfadlullah/BCnBench) — бенчмарк BCn-текстур, использованный для проверок DX9/DX11 выше.
+- **Хотите проверить сами?** Возьмите [BCnBench](https://github.com/danzfadlullah/BCnBench): бенчмарк BCn-текстур, использованный для проверок DX9/DX11 выше.
 - **`VK_KHR_present_wait` отключён по умолчанию**, потому что blob Mali падает в `vkWaitForPresentKHR`. Задайте `NO_PRESENT_WAIT=0`, чтобы включить его снова.
 - **Исправление аспекта stencil в `vkCmdPipelineBarrier2`**, а также более широкое перенаправление maintenance5/6, нужное DXVK 2.x/3.x.
 - **Чтение загрузок BCn идёт через собственную карту приложения**, а staging-буферы уничтожаются только после опустошения очереди. Это убрало периодическое повреждение текстур под DXVK 3.1.1.
@@ -186,4 +186,4 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## Благодарности и лицензия
 
-Портировано из [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools и Vulkan Loader. Части, созданные ИИ, несут трейлер коммита `Generated-by: LLM`, как требует `AGENTS.md` Mesa. DXVM следует лицензиям своих исходных проектов; см. заголовки SPDX в отдельных файлах и [LICENSE](LICENSE).
+Портировано из [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools и Vulkan Loader. DXVM следует лицензиям своих исходных проектов; см. заголовки SPDX в отдельных файлах, [LICENSE](LICENSE) и [NOTICE](NOTICE) о происхождении из апстрима и авторстве ИИ.

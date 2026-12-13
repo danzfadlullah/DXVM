@@ -187,4 +187,4 @@ Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/d
 
 ## Kredit dan lisensi
 
-Di-port dari [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools, dan Vulkan Loader. Bagian yang dibuat AI memakai trailer commit `Generated-by: LLM` sesuai `AGENTS.md` Mesa. DXVM mengikuti lisensi upstream; lihat header SPDX pada masing-masing file dan [LICENSE](LICENSE).
+Di-port dari [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools, dan Vulkan Loader. DXVM mengikuti lisensi upstream; lihat header SPDX pada masing-masing file, [LICENSE](LICENSE), dan [NOTICE](NOTICE) untuk catatan derivasi upstream dan kepenulisan AI.

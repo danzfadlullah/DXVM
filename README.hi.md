@@ -13,7 +13,7 @@
 
 ## यह क्या है
 
-DXVM, DXVK और असली Mali ड्राइवर के बीच बैठता है। यह Mali द्वारा उजागर न की गई Vulkan सुविधाएँ — जैसे block-compressed टेक्सचर, clip और cull दूरी, dual-source blend, और multi-viewport — कवर करता है, फिर बाकी ड्राइवर को फ़ॉरवर्ड करता है। यह Mesa के X11 WSI के माध्यम से प्रस्तुत करता है (डिफ़ॉल्ट रूप से software; native AHardwareBuffer WSI `DXVM_WSI_AHB=1` के साथ opt-in है)।
+DXVM, DXVK और असली Mali ड्राइवर के बीच बैठता है। यह Mali द्वारा उजागर न की गई Vulkan सुविधाएँ (जैसे block-compressed टेक्सचर, clip और cull दूरी, dual-source blend, और multi-viewport) कवर करता है, फिर बाकी ड्राइवर को फ़ॉरवर्ड करता है। यह Mesa के X11 WSI के माध्यम से प्रस्तुत करता है (डिफ़ॉल्ट रूप से software; native AHardwareBuffer WSI `DXVM_WSI_AHB=1` के साथ opt-in है)।
 
 DXVM Vulkan layer नहीं है। Loader इसे ICD के रूप में देखता है, और DXVM काम असली ड्राइवर को फ़ॉरवर्ड करता है।
 
@@ -187,4 +187,4 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## क्रेडिट और लाइसेंस
 
-[Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools, और Vulkan Loader से पोर्ट किया गया। AI-जनित भाग Mesa के `AGENTS.md` द्वारा आवश्यक `Generated-by: LLM` कमिट ट्रेलर धारण करते हैं। DXVM अपने अपस्ट्रीम स्रोतों के लाइसेंसों का पालन करता है; व्यक्तिगत फ़ाइलों में SPDX हेडर और [LICENSE](LICENSE) देखें।
+[Mesa](https://gitlab.freedesktop.org/mesa/mesa), [leegao/bionic-vulkan-wrapper](https://github.com/leegao/bionic-vulkan-wrapper), SPIRV-Tools, और Vulkan Loader से पोर्ट किया गया। DXVM अपने अपस्ट्रीम स्रोतों के लाइसेंसों का पालन करता है; व्यक्तिगत फ़ाइलों में SPDX हेडर, [LICENSE](LICENSE), और अपस्ट्रीम स्रोत व AI-लेखन नोट्स के लिए [NOTICE](NOTICE) देखें।

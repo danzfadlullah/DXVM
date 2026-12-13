@@ -1,3 +1,11 @@
 DXVM includes portions derived from Mesa, bionic-vulkan-wrapper,
 SPIRV-Tools and the Vulkan Loader. Those portions remain under their respective
 upstream licenses; see the original source headers for details.
+
+AI-assisted authorship
+
+Parts of this codebase were generated with AI assistance under the project
+owner's direction; the owner reviewed, integrated, tested and maintains the
+result. AI-assisted code can still contain mistakes, so please report any
+problems you find. Commits carrying AI-generated portions use the
+`Generated-by: LLM` trailer, as Mesa's AGENTS.md requires.
