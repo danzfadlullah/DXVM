@@ -297,7 +297,10 @@ VkSemaphore
 dxvm_semaphore_downstream(VkSemaphore semaphore)
 {
    struct vk_semaphore *sem = vk_semaphore_from_handle(semaphore);
-   if (!sem)
+   /* Foreign (downstream) handles must never be dereferenced as DXVM
+    * objects; treat anything that is not a DXVM semaphore as having no
+    * downstream counterpart instead of reading garbage fields. */
+   if (!sem || sem->base.type != VK_OBJECT_TYPE_SEMAPHORE)
       return VK_NULL_HANDLE;
    struct vk_sync *active = vk_semaphore_get_active_sync(sem);
    if (active->type != &dxvm_timeline_type && active->type != &dxvm_binary_type)
@@ -309,14 +312,15 @@ bool
 dxvm_semaphore_is_temporary(VkSemaphore semaphore)
 {
    struct vk_semaphore *sem = vk_semaphore_from_handle(semaphore);
-   return sem != NULL && sem->temporary != NULL;
+   return sem != NULL && sem->base.type == VK_OBJECT_TYPE_SEMAPHORE &&
+          sem->temporary != NULL;
 }
 
 VkFence
 dxvm_fence_downstream(VkFence fence)
 {
    struct vk_fence *f = vk_fence_from_handle(fence);
-   if (!f)
+   if (!f || f->base.type != VK_OBJECT_TYPE_FENCE)
       return VK_NULL_HANDLE;
    struct vk_sync *active = vk_fence_get_active_sync(f);
    if (active->type != &dxvm_fence_type)
@@ -375,6 +379,12 @@ DXVM_WaitSemaphores(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
                     uint64_t timeout)
 {
    VK_FROM_HANDLE(dxvm_device, device, _device);
+   static unsigned sync_diag_waits;
+   const bool sync_diag =
+      CHECK_FLAG("DXVM_SYNC_DIAG") && sync_diag_waits++ < 32;
+   if (sync_diag)
+      WLOG("[SYNC-DIAG] WaitSemaphores entry count=%u timeout=%" PRIu64,
+           pWaitInfo->semaphoreCount, (uint64_t) timeout);
    VkSemaphore semaphores[8];
    uint64_t values[8];
    VkSemaphore *sem_ptr = semaphores;
@@ -411,6 +421,9 @@ DXVM_WaitSemaphores(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
       free(sem_ptr);
       free(val_ptr);
    }
+   if (sync_diag)
+      WLOG("[SYNC-DIAG] WaitSemaphores exit result=%d downstreamCount=%u",
+           result, count);
    return result;
 }
 
@@ -446,6 +459,12 @@ DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
                    const VkFence *pFences, VkBool32 waitAll, uint64_t timeout)
 {
    VK_FROM_HANDLE(dxvm_device, device, _device);
+   static unsigned sync_diag_fences;
+   const bool sync_diag =
+      CHECK_FLAG("DXVM_SYNC_DIAG") && sync_diag_fences++ < 32;
+   if (sync_diag)
+      WLOG("[SYNC-DIAG] WaitForFences entry count=%u waitAll=%d timeout=%" PRIu64,
+           fenceCount, (int) waitAll, (uint64_t) timeout);
    VkFence fences[8];
    VkFence *fence_ptr = fences;
    if (fenceCount > ARRAY_SIZE(fences)) {
@@ -459,8 +478,13 @@ DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
       /* A fence carrying a WSI temporary is already satisfied. */
       if (downstream != VK_NULL_HANDLE)
          fence_ptr[count++] = downstream;
-      else if (!waitAll)
+      else if (!waitAll) {
+         if (sync_diag)
+            WLOG("[SYNC-DIAG] WaitForFences exit(ANY-temporary) result=0");
+         if (fence_ptr != fences)
+            free(fence_ptr);
          return VK_SUCCESS; /* ANY: the satisfied one wins */
+      }
    }
    VkResult result = VK_SUCCESS;
    if (count > 0)
@@ -469,6 +493,9 @@ DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
                                                     timeout);
    if (fence_ptr != fences)
       free(fence_ptr);
+   if (sync_diag)
+      WLOG("[SYNC-DIAG] WaitForFences exit result=%d downstreamCount=%u",
+           result, count);
    return result;
 }
 

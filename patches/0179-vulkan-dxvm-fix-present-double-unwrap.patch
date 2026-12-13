@@ -1,0 +1,201 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index 98c039e..9cf4c5a 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -992,24 +992,26 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
+       for (uint32_t j = 0; j < pSubmits[i].waitSemaphoreCount; j++) {
+          if (dxvm_semaphore_is_temporary(pSubmits[i].pWaitSemaphores[j]))
+             continue;
+-         scratch[off + wn++] = dxvm_semaphore_downstream(pSubmits[i].pWaitSemaphores[j]);
+-      }
+-      if (pSubmits[i].waitSemaphoreCount) {
+-         converted[i].pWaitSemaphores = &scratch[off];
+-         converted[i].waitSemaphoreCount = wn;
+-         off += wn;
+-      } else {
+-         converted[i].pWaitSemaphores = NULL;
+-         converted[i].waitSemaphoreCount = 0;
++         VkSemaphore downstream =
++            dxvm_semaphore_downstream(pSubmits[i].pWaitSemaphores[j]);
++         if (downstream == VK_NULL_HANDLE)
++            continue;
++         scratch[off + wn++] = downstream;
+       }
+-      for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreCount; j++)
+-         scratch[off + j] = dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphores[j]);
+-      if (pSubmits[i].signalSemaphoreCount) {
+-         converted[i].pSignalSemaphores = &scratch[off];
+-         off += pSubmits[i].signalSemaphoreCount;
+-      } else {
+-         converted[i].pSignalSemaphores = NULL;
++      converted[i].pWaitSemaphores = wn ? &scratch[off] : NULL;
++      converted[i].waitSemaphoreCount = wn;
++      off += wn;
++      uint32_t sn = 0;
++      for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreCount; j++) {
++         VkSemaphore downstream =
++            dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphores[j]);
++         if (downstream == VK_NULL_HANDLE)
++            continue;
++         scratch[off + sn++] = downstream;
+       }
++      converted[i].pSignalSemaphores = sn ? &scratch[off] : NULL;
++      converted[i].signalSemaphoreCount = sn;
++      off += sn;
+    }
+ 
+    result = device->dispatch_table.QueueSubmit(queue->dispatch_handle,
+@@ -1067,12 +1069,16 @@ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
+       off += wn;
+       uint32_t sn = 0;
+       for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreInfoCount; j++) {
++         VkSemaphore downstream = dxvm_semaphore_downstream(
++            pSubmits[i].pSignalSemaphoreInfos[j].semaphore);
++         if (downstream == VK_NULL_HANDLE)
++            continue;
+          infos[off + sn] = pSubmits[i].pSignalSemaphoreInfos[j];
+-         infos[off + sn].semaphore =
+-            dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphoreInfos[j].semaphore);
++         infos[off + sn].semaphore = downstream;
+          sn++;
+       }
+       converted[i].pSignalSemaphoreInfos = sn ? &infos[off] : NULL;
++      converted[i].signalSemaphoreInfoCount = sn;
+       off += sn;
+    }
+ 
+diff --git a/src/vulkan/dxvm/dxvm_present.c b/src/vulkan/dxvm/dxvm_present.c
+index a9fc0ed..09d70e0 100644
+--- a/src/vulkan/dxvm/dxvm_present.c
++++ b/src/vulkan/dxvm/dxvm_present.c
+@@ -11,28 +11,13 @@ static unsigned dxvm_acquire_logged;
+ VKAPI_ATTR VkResult VKAPI_CALL
+ dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
+ {
+-   /* Unwrap the render-complete semaphores the app queues with the present;
+-    * they are DXVM objects now (see dxvm_semaphore.c). */
+-   VkPresentInfoKHR info = *pPresentInfo;
+-   VkSemaphore waits[8];
+-   VkSemaphore *wait_ptr = waits;
+-   if (pPresentInfo->waitSemaphoreCount > ARRAY_SIZE(waits)) {
+-      wait_ptr = malloc(sizeof(VkSemaphore) * pPresentInfo->waitSemaphoreCount);
+-      if (!wait_ptr)
+-         return VK_ERROR_OUT_OF_HOST_MEMORY;
+-   }
+-   uint32_t wait_count = 0;
+-   for (uint32_t i = 0; i < pPresentInfo->waitSemaphoreCount; i++) {
+-      VkSemaphore downstream = dxvm_semaphore_downstream(pPresentInfo->pWaitSemaphores[i]);
+-      if (downstream != VK_NULL_HANDLE)
+-         wait_ptr[wait_count++] = downstream;
+-   }
+-   info.pWaitSemaphores = wait_ptr;
+-   info.waitSemaphoreCount = wait_count;
+-
+-   VkResult result = wsi_QueuePresentKHR(queue, &info);
+-   if (wait_ptr != waits)
+-      free(wait_ptr);
++   /* Pass the app's DXVM semaphore objects through unchanged.  Mesa WSI
++    * forwards them into its internal QueueSubmit2, which re-enters
++    * DXVM_QueueSubmit2 through the device dispatch table; converting here
++    * as well would map the already-downstream handles to VK_NULL_HANDLE
++    * (their permanent sync is not a DXVM sync type) and silently drop the
++    * present waits.  The single conversion point is the submit path. */
++   VkResult result = wsi_QueuePresentKHR(queue, pPresentInfo);
+ 
+    if (result != VK_SUCCESS || dxvm_present_logged < 8) {
+       dxvm_present_logged++;
+diff --git a/src/vulkan/dxvm/dxvm_semaphore.c b/src/vulkan/dxvm/dxvm_semaphore.c
+index ffbffdd..00f6557 100644
+--- a/src/vulkan/dxvm/dxvm_semaphore.c
++++ b/src/vulkan/dxvm/dxvm_semaphore.c
+@@ -297,7 +297,10 @@ VkSemaphore
+ dxvm_semaphore_downstream(VkSemaphore semaphore)
+ {
+    struct vk_semaphore *sem = vk_semaphore_from_handle(semaphore);
+-   if (!sem)
++   /* Foreign (downstream) handles must never be dereferenced as DXVM
++    * objects; treat anything that is not a DXVM semaphore as having no
++    * downstream counterpart instead of reading garbage fields. */
++   if (!sem || sem->base.type != VK_OBJECT_TYPE_SEMAPHORE)
+       return VK_NULL_HANDLE;
+    struct vk_sync *active = vk_semaphore_get_active_sync(sem);
+    if (active->type != &dxvm_timeline_type && active->type != &dxvm_binary_type)
+@@ -309,14 +312,15 @@ bool
+ dxvm_semaphore_is_temporary(VkSemaphore semaphore)
+ {
+    struct vk_semaphore *sem = vk_semaphore_from_handle(semaphore);
+-   return sem != NULL && sem->temporary != NULL;
++   return sem != NULL && sem->base.type == VK_OBJECT_TYPE_SEMAPHORE &&
++          sem->temporary != NULL;
+ }
+ 
+ VkFence
+ dxvm_fence_downstream(VkFence fence)
+ {
+    struct vk_fence *f = vk_fence_from_handle(fence);
+-   if (!f)
++   if (!f || f->base.type != VK_OBJECT_TYPE_FENCE)
+       return VK_NULL_HANDLE;
+    struct vk_sync *active = vk_fence_get_active_sync(f);
+    if (active->type != &dxvm_fence_type)
+@@ -375,6 +379,12 @@ DXVM_WaitSemaphores(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
+                     uint64_t timeout)
+ {
+    VK_FROM_HANDLE(dxvm_device, device, _device);
++   static unsigned sync_diag_waits;
++   const bool sync_diag =
++      CHECK_FLAG("DXVM_SYNC_DIAG") && sync_diag_waits++ < 32;
++   if (sync_diag)
++      WLOG("[SYNC-DIAG] WaitSemaphores entry count=%u timeout=%" PRIu64,
++           pWaitInfo->semaphoreCount, (uint64_t) timeout);
+    VkSemaphore semaphores[8];
+    uint64_t values[8];
+    VkSemaphore *sem_ptr = semaphores;
+@@ -411,6 +421,9 @@ DXVM_WaitSemaphores(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
+       free(sem_ptr);
+       free(val_ptr);
+    }
++   if (sync_diag)
++      WLOG("[SYNC-DIAG] WaitSemaphores exit result=%d downstreamCount=%u",
++           result, count);
+    return result;
+ }
+ 
+@@ -446,6 +459,12 @@ DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
+                    const VkFence *pFences, VkBool32 waitAll, uint64_t timeout)
+ {
+    VK_FROM_HANDLE(dxvm_device, device, _device);
++   static unsigned sync_diag_fences;
++   const bool sync_diag =
++      CHECK_FLAG("DXVM_SYNC_DIAG") && sync_diag_fences++ < 32;
++   if (sync_diag)
++      WLOG("[SYNC-DIAG] WaitForFences entry count=%u waitAll=%d timeout=%" PRIu64,
++           fenceCount, (int) waitAll, (uint64_t) timeout);
+    VkFence fences[8];
+    VkFence *fence_ptr = fences;
+    if (fenceCount > ARRAY_SIZE(fences)) {
+@@ -459,8 +478,13 @@ DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
+       /* A fence carrying a WSI temporary is already satisfied. */
+       if (downstream != VK_NULL_HANDLE)
+          fence_ptr[count++] = downstream;
+-      else if (!waitAll)
++      else if (!waitAll) {
++         if (sync_diag)
++            WLOG("[SYNC-DIAG] WaitForFences exit(ANY-temporary) result=0");
++         if (fence_ptr != fences)
++            free(fence_ptr);
+          return VK_SUCCESS; /* ANY: the satisfied one wins */
++      }
+    }
+    VkResult result = VK_SUCCESS;
+    if (count > 0)
+@@ -469,6 +493,9 @@ DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
+                                                     timeout);
+    if (fence_ptr != fences)
+       free(fence_ptr);
++   if (sync_diag)
++      WLOG("[SYNC-DIAG] WaitForFences exit result=%d downstreamCount=%u",
++           result, count);
+    return result;
+ }
+ 

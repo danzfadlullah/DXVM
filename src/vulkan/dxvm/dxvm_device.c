@@ -992,24 +992,26 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
       for (uint32_t j = 0; j < pSubmits[i].waitSemaphoreCount; j++) {
          if (dxvm_semaphore_is_temporary(pSubmits[i].pWaitSemaphores[j]))
             continue;
-         scratch[off + wn++] = dxvm_semaphore_downstream(pSubmits[i].pWaitSemaphores[j]);
+         VkSemaphore downstream =
+            dxvm_semaphore_downstream(pSubmits[i].pWaitSemaphores[j]);
+         if (downstream == VK_NULL_HANDLE)
+            continue;
+         scratch[off + wn++] = downstream;
       }
-      if (pSubmits[i].waitSemaphoreCount) {
-         converted[i].pWaitSemaphores = &scratch[off];
-         converted[i].waitSemaphoreCount = wn;
-         off += wn;
-      } else {
-         converted[i].pWaitSemaphores = NULL;
-         converted[i].waitSemaphoreCount = 0;
+      converted[i].pWaitSemaphores = wn ? &scratch[off] : NULL;
+      converted[i].waitSemaphoreCount = wn;
+      off += wn;
+      uint32_t sn = 0;
+      for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreCount; j++) {
+         VkSemaphore downstream =
+            dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphores[j]);
+         if (downstream == VK_NULL_HANDLE)
+            continue;
+         scratch[off + sn++] = downstream;
       }
-      for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreCount; j++)
-         scratch[off + j] = dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphores[j]);
-      if (pSubmits[i].signalSemaphoreCount) {
-         converted[i].pSignalSemaphores = &scratch[off];
-         off += pSubmits[i].signalSemaphoreCount;
-      } else {
-         converted[i].pSignalSemaphores = NULL;
-      }
+      converted[i].pSignalSemaphores = sn ? &scratch[off] : NULL;
+      converted[i].signalSemaphoreCount = sn;
+      off += sn;
    }
 
    result = device->dispatch_table.QueueSubmit(queue->dispatch_handle,
@@ -1067,12 +1069,16 @@ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
       off += wn;
       uint32_t sn = 0;
       for (uint32_t j = 0; j < pSubmits[i].signalSemaphoreInfoCount; j++) {
+         VkSemaphore downstream = dxvm_semaphore_downstream(
+            pSubmits[i].pSignalSemaphoreInfos[j].semaphore);
+         if (downstream == VK_NULL_HANDLE)
+            continue;
          infos[off + sn] = pSubmits[i].pSignalSemaphoreInfos[j];
-         infos[off + sn].semaphore =
-            dxvm_semaphore_downstream(pSubmits[i].pSignalSemaphoreInfos[j].semaphore);
+         infos[off + sn].semaphore = downstream;
          sn++;
       }
       converted[i].pSignalSemaphoreInfos = sn ? &infos[off] : NULL;
+      converted[i].signalSemaphoreInfoCount = sn;
       off += sn;
    }
 
