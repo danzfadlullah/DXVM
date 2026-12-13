@@ -1,0 +1,49 @@
+diff --git a/src/vulkan/dxvm/dxvm_device.c b/src/vulkan/dxvm/dxvm_device.c
+index e9f97c3..52dd30a 100644
+--- a/src/vulkan/dxvm/dxvm_device.c
++++ b/src/vulkan/dxvm/dxvm_device.c
+@@ -360,7 +360,12 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
+    vk_device_dispatch_table_load(&device->dispatch_table, gdpa,
+                                  device->dispatch_handle);
+ 
+-   // Initialize the BCn interceptor states
++   // Initialize the BCn interceptor states. Skipped entirely when
++   // the downstream supports BC natively (PanVK): the transcode
++   // interceptors are never used there, and compiling their three
++   // compute pipelines per device creation is pure overhead that
++   // also contends with the application's own pipeline compiles.
++   if (physical_device->needs_bc1_emulation || physical_device->needs_bc4_emulation) {
+    bool validate_bcn = get_validate_bcn_masks() > 0;
+    bool dump_artifacts = (get_dump_bcn_masks() > 0) || validate_bcn;
+    bool use_image_view = use_image_view_mode() && !dump_artifacts;
+@@ -392,6 +397,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
+       WLOGE("Failed to initialize InterceptorState for bc7");
+       return vk_error(physical_device, result);
+    }
++   }
+ 
+    result = dxvm_create_device_queue(device, pCreateInfo);
+    if (result != VK_SUCCESS) {
+@@ -702,11 +708,18 @@ dxvm_emulated_CmdBindDescriptorSets2(VkCommandBuffer commandBuffer,
+     * previous graphics cbuffer into the compute set. On device,
+     * sim_d11_phase2_compute_uav passes with the flush disabled and
+     * fails with it on, while graphics BC sampling needs it. */
+-   if (!CHECK_FLAG("DXVM_NO_BINDFLUSH") &&
+-       !(info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)) {
++   {
+       VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+-      for (uint32_t i = 0; i < info->descriptorSetCount; i++)
+-         dxvm_flush_tracked_ubos((VkDevice)wcb->device, info->pDescriptorSets[i]);
++      /* PanVK reads descriptors at execution time like standard
++       * Vulkan drivers; the flush is a Mali-blob snapshot quirk
++       * workaround only. Fail-safe: keep it for Mali and unknown
++       * downstreams, skip only for proven-safe PanVK. */
++      if (!CHECK_FLAG("DXVM_NO_BINDFLUSH") &&
++          wcb->device->physical->driver != DXVM_DRIVER_PANVK &&
++          !(info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)) {
++         for (uint32_t i = 0; i < info->descriptorSetCount; i++)
++            dxvm_flush_tracked_ubos((VkDevice)wcb->device, info->pDescriptorSets[i]);
++      }
+    }
+    VkPipelineBindPoint bindPoint =
+       (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT)
