@@ -329,6 +329,49 @@ int dxvm_diag_lookup_bc_view_type(VkImageView view);
 void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize buffer_offset);
 void dxvm_track_ubo_desc(VkDescriptorSet set, uint32_t binding, int descriptor_type,
                          VkBuffer buffer, VkDeviceSize offset, VkDeviceSize range);
+
+/* nullDescriptor emulation for descriptor update templates (dxvm_compat.c). */
+VKAPI_ATTR VkResult VKAPI_CALL
+dxvm_compat_CreateDescriptorUpdateTemplate(VkDevice device,
+                                           const VkDescriptorUpdateTemplateCreateInfo *pCreateInfo,
+                                           const VkAllocationCallbacks *pAllocator,
+                                           VkDescriptorUpdateTemplate *pDescriptorUpdateTemplate);
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_DestroyDescriptorUpdateTemplate(VkDevice device,
+                                            VkDescriptorUpdateTemplate descriptorUpdateTemplate,
+                                            const VkAllocationCallbacks *pAllocator);
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_UpdateDescriptorSetWithTemplate(VkDevice device,
+                                            VkDescriptorSet descriptorSet,
+                                            VkDescriptorUpdateTemplate descriptorUpdateTemplate,
+                                            const void *pData);
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_CmdPushDescriptorSetWithTemplate(VkCommandBuffer commandBuffer,
+                                             VkDescriptorUpdateTemplate descriptorUpdateTemplate,
+                                             VkPipelineLayout layout,
+                                             uint32_t set,
+                                             const void *pData);
+VKAPI_ATTR VkResult VKAPI_CALL
+dxvm_compat_CreatePipelineLayout(VkDevice device,
+                                 const VkPipelineLayoutCreateInfo *pCreateInfo,
+                                 const VkAllocationCallbacks *pAllocator,
+                                 VkPipelineLayout *pPipelineLayout);
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_DestroyPipelineLayout(VkDevice device, VkPipelineLayout layout,
+                                  const VkAllocationCallbacks *pAllocator);
+
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_CmdBindPipeline(VkCommandBuffer commandBuffer,
+                            VkPipelineBindPoint pipelineBindPoint,
+                            VkPipeline pipeline);
+
+VKAPI_ATTR void VKAPI_CALL
+dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
+                                      VkPipelineBindPoint pipelineBindPoint,
+                                      VkDescriptorSetLayout layout,
+                                      uint32_t set,
+                                      uint32_t descriptorWriteCount,
+                                      const VkWriteDescriptorSet *pDescriptorWrites);
 unsigned dxvm_flush_tracked_ubos(VkDevice device, VkDescriptorSet set);
 void dxvm_diag_apply_ubo_sentinel(struct dxvm_device *wdev, VkCommandPool pool, struct dxvm_queue *queue);
 unsigned dxvm_diag_scan_bc_desc(const VkWriteDescriptorSet *writes,

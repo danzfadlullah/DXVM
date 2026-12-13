@@ -251,6 +251,33 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    vk_device_dispatch_table_from_entrypoints(
       &dispatch_table, &dxvm_device_trampolines, false);
 
+   /* nullDescriptor emulation for descriptor update templates.  Zink writes
+    * VK_NULL_HANDLE sampler/imageView values through templates (allowed by the
+    * robustness2 feature DXVM advertises), and the Mali blob hangs on them.
+    * DXVM_UpdateDescriptorSets already substitutes dummy resources for the
+    * non-template path; do the same for the template entrypoints. */
+   if (physical_device->driver != DXVM_DRIVER_PANVK) {
+      dispatch_table.CreateDescriptorUpdateTemplate =
+         dxvm_compat_CreateDescriptorUpdateTemplate;
+      dispatch_table.CreateDescriptorUpdateTemplateKHR =
+         dxvm_compat_CreateDescriptorUpdateTemplate;
+      dispatch_table.DestroyDescriptorUpdateTemplate =
+         dxvm_compat_DestroyDescriptorUpdateTemplate;
+      dispatch_table.DestroyDescriptorUpdateTemplateKHR =
+         dxvm_compat_DestroyDescriptorUpdateTemplate;
+      dispatch_table.UpdateDescriptorSetWithTemplate =
+         dxvm_compat_UpdateDescriptorSetWithTemplate;
+      dispatch_table.UpdateDescriptorSetWithTemplateKHR =
+         dxvm_compat_UpdateDescriptorSetWithTemplate;
+      dispatch_table.CmdPushDescriptorSetWithTemplate =
+         dxvm_compat_CmdPushDescriptorSetWithTemplate;
+      dispatch_table.CmdPushDescriptorSetWithTemplateKHR =
+         dxvm_compat_CmdPushDescriptorSetWithTemplate;
+   }
+   dispatch_table.CmdBindPipeline = dxvm_compat_CmdBindPipeline;
+   dispatch_table.CreatePipelineLayout = dxvm_compat_CreatePipelineLayout;
+   dispatch_table.DestroyPipelineLayout = dxvm_compat_DestroyPipelineLayout;
+
    VkPhysicalDeviceFaultFeaturesEXT fault_features_ext = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT,
       .pNext = (void*) dxvm_create_info.pNext,
@@ -520,7 +547,7 @@ dxvm_emulated_CmdBindVertexBuffers2(VkCommandBuffer commandBuffer,
  * updates it through the normal path, and binds it. Pools are retired
  * by dxvm_drain_push_pools once the queues go idle, since recorded
  * commands may still reference their sets. */
-static VKAPI_ATTR void VKAPI_CALL
+VKAPI_ATTR void VKAPI_CALL
 dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
                                       VkPipelineBindPoint pipelineBindPoint,
                                       VkDescriptorSetLayout layout,
@@ -604,16 +631,37 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
       WLOGE("Push descriptor emulation: pool allocation failed");
       return;
    }
-
    dxvm_diag_scan_bc_desc(pDescriptorWrites, descriptorWriteCount, "push");
+
+   /* The writes carried by a push descriptor call may have dstSet unset
+    * (push calls ignore it).  The descriptor-set path needs the real set,
+    * or the downstream driver dereferences a null descriptor set. */
+   struct temporary_objects push_temp;
+   list_inithead(&push_temp.objects);
+   VkWriteDescriptorSet *push_writes = TEMP_ARRAY(
+      device, &push_temp, VkWriteDescriptorSet, descriptorWriteCount,
+      pDescriptorWrites);
+   for (uint32_t i = 0; i < descriptorWriteCount; i++)
+      push_writes[i].dstSet = descriptor_set;
    WCHECKV(UpdateDescriptorSets((VkDevice) device, descriptorWriteCount,
-                                pDescriptorWrites, 0, NULL));
+                                push_writes, 0, NULL));
+   free_temp_objects(&push_temp);
 
    /* Binding needs a pipeline layout, which push descriptors do not
     * carry. Synthesize one per (set layout, set index): empty layouts
     * fill the preceding slots, the real layout sits at the push set
     * index. Layouts are cached on the device and freed with the
     * pools above once the queues are idle. */
+   /* The list head is only valid once list_inithead ran (the device is
+    * zero-allocated, i.e. a NULL head, which list iteration dereferences). */
+   if (!device->push_layouts_ready) {
+      simple_mtx_lock(&device->resource_mutex);
+      if (!device->push_layouts_ready) {
+         list_inithead(&device->push_layouts);
+         device->push_layouts_ready = true;
+      }
+      simple_mtx_unlock(&device->resource_mutex);
+   }
    VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
    list_for_each_entry(struct dxvm_push_layout, node, &device->push_layouts, link) {
       if (node->set_layout == layout && node->set_index == set) {
@@ -623,10 +671,6 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
    }
    if (pipeline_layout == VK_NULL_HANDLE && set < 32) {
       simple_mtx_lock(&device->resource_mutex);
-      if (!device->push_layouts_ready) {
-         list_inithead(&device->push_layouts);
-         device->push_layouts_ready = true;
-      }
       if (!device->push_empty_layout) {
          const VkDescriptorSetLayoutCreateInfo empty_info = {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -819,6 +863,7 @@ DXVM_GetDeviceProcAddr(VkDevice _device, const char* pName) {
    }
 
    if (!CHECK_FLAG("DXVM_NO_PUSH_DESCRIPTOR") && pName &&
+       !device->physical->base_supported_extensions.KHR_push_descriptor &&
        strcmp(pName, "vkCmdPushDescriptorSetKHR") == 0) {
       WLOG("DXVM: emulating vkCmdPushDescriptorSetKHR with allocated descriptor set");
       return (PFN_vkVoidFunction) dxvm_emulated_CmdPushDescriptorSetKHR;

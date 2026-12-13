@@ -184,7 +184,7 @@ dxvm_free_push_pools(struct dxvm_device *device, bool wait_idle)
    if (wait_idle && device->queues_alive) {
       list_for_each_entry(struct dxvm_queue, queue, &device->vk.queues, vk.link) {
          if (queue->dispatch_handle)
-            CHECKV(QueueWaitIdle(queue->dispatch_handle));
+            CHECKV(QueueWaitIdle((VkQueue) queue));
       }
    }
    if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL free start pools=%u has_layouts=%d wait=%d queues_alive=%d",
@@ -196,7 +196,11 @@ dxvm_free_push_pools(struct dxvm_device *device, bool wait_idle)
          list_first_entry(pools, struct dxvm_buffer_descriptor_pool, link);
       list_del(&node->link);
       device->push_desc_pool_count--;
-      CHECKV(DestroyDescriptorPool((VkDevice) device, node->pool, NULL));
+      if (device->physical->driver == DXVM_DRIVER_PANVK) {
+         WLOGD("Skipping explicit push-descriptor pool destroy on PanVK");
+      } else {
+         CHECKV(DestroyDescriptorPool((VkDevice) device, node->pool, NULL));
+      }
       vk_free(&device->vk.alloc, node);
    }
    if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL pools-done destroying layouts");
@@ -246,7 +250,7 @@ dxvm_trim_staging_graveyard(struct dxvm_device *device)
     * copy); wait for all of them before destroying tracked resources. */
    for (uint32_t i = 0; i < device->queueCount; i++) {
       if (device->queues[i])
-         CHECKV(QueueWaitIdle(device->queues[i]->dispatch_handle));
+         CHECKV(QueueWaitIdle((VkQueue) device->queues[i]));
    }
    dxvm_drain_staging_graveyard(device);
 }

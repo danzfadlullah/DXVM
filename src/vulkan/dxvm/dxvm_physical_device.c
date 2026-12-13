@@ -107,7 +107,14 @@ dxvm_setup_device_extensions(struct dxvm_physical_device *pdevice) {
    exts->EXT_custom_border_color = true;
    if (!dxvm_is_dxvk_1_10_3(pdevice) && !CHECK_FLAG("DXVM_NO_DEPTH_CLIP_ENABLE"))
       exts->EXT_depth_clip_enable = true;
-   exts->EXT_robustness2 = true;
+   exts->EXT_robustness2 = pdevice->base_supported_extensions.EXT_robustness2;
+   exts->KHR_robustness2 = pdevice->base_supported_extensions.KHR_robustness2;
+   if (pdevice->driver == DXVM_DRIVER_PANVK) {
+      exts->EXT_robustness2 = pdevice->base_supported_extensions.EXT_robustness2;
+      exts->KHR_robustness2 = pdevice->base_supported_extensions.KHR_robustness2;
+   } else {
+      exts->EXT_robustness2 = true;
+   }
    /* The Mali blob does not expose VK_EXT_vertex_attribute_divisor, but
     * vkd3d-proton refuses device creation without it. Present it and
     * report divisor features; instance-rate bindings then advance one
@@ -300,7 +307,10 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       supported_features->depthBiasClamp = true;
       supported_features->memoryMapPlaced = true;
       supported_features->memoryUnmapReserve = true;
-      supported_features->textureCompressionBC = true;
+      supported_features->textureCompressionBC =
+         pdevice->driver == DXVM_DRIVER_PANVK
+            ? pdevice->base_supported_features.textureCompressionBC
+            : true;
       supported_features->fillModeNonSolid = true;
       supported_features->shaderClipDistance = true;
       supported_features->shaderCullDistance = true;
@@ -323,10 +333,12 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
          supported_features->maintenance5 = true;
          supported_features->maintenance6 = true;
          supported_features->depthClipEnable = true;
-         supported_features->robustBufferAccess2 = true;
-         supported_features->robustImageAccess2 =
-            supported_features->robustImageAccess2 || supported_features->robustBufferAccess;
-         supported_features->nullDescriptor = true;
+         if (pdevice->driver != DXVM_DRIVER_PANVK) {
+            supported_features->robustBufferAccess2 = true;
+            supported_features->robustImageAccess2 =
+               supported_features->robustImageAccess2 || supported_features->robustBufferAccess;
+            supported_features->nullDescriptor = true;
+         }
          supported_features->vertexAttributeInstanceRateDivisor = true;
          supported_features->vertexAttributeInstanceRateZeroDivisor = true;
       }
@@ -765,8 +777,11 @@ DXVM_GetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice,
 DXVM_GetPhysicalDeviceProperties(VkPhysicalDevice physicalDevice,
                                    VkPhysicalDeviceProperties* pProperties)
 {
+   VK_FROM_HANDLE(dxvm_physical_device, pdevice, physicalDevice);
    vk_common_GetPhysicalDeviceProperties(physicalDevice, pProperties);
    dxvm_spoof_core_properties(pProperties);
+   if (pdevice->driver == DXVM_DRIVER_PANVK)
+      pProperties->apiVersion = VK_MAKE_API_VERSION(0, 1, 3, 255);
 }
 
 DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
@@ -796,6 +811,8 @@ DXVM_GetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice,
    /* Identify this ICD as DXVM(<GPU>) and raise the DXVK-probed limits;
     * the legacy Properties query applies the same helper below. */
    dxvm_spoof_core_properties(&pProperties->properties);
+   if (pdevice->driver == DXVM_DRIVER_PANVK)
+      pProperties->properties.apiVersion = VK_MAKE_API_VERSION(0, 1, 3, 255);
 
    vk_foreach_struct(_stype, prop, pProperties->pNext) {
       switch (((const VkBaseInStructure *) prop)->sType) {

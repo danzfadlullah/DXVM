@@ -103,6 +103,42 @@ typedef struct InterceptorState {
    VkDeviceMemory constantsBufferMemory;
 } InterceptorState;
 
+/* VK_EXT_robustness2 nullDescriptor emulation for descriptor update
+ * templates.  Mali rejects (and in practice hangs on) VK_NULL_HANDLE
+ * descriptor handles, so the template payload is copied and nulls are
+ * replaced with the dummy resources before the downstream call.  The
+ * entry layout has to be remembered when the template is created because
+ * pData is opaque at update time. */
+#define DXVM_MAX_UPDATE_TEMPLATES 128
+#define DXVM_MAX_TEMPLATE_ENTRIES 32
+
+struct dxvm_template_entry {
+   uint32_t binding;
+   uint32_t array_element;
+   uint32_t offset;
+   uint32_t count;
+   VkDescriptorType type;
+};
+
+struct dxvm_template_info {
+   VkDescriptorUpdateTemplate handle;
+   uint32_t entry_count;
+   struct dxvm_template_entry entries[DXVM_MAX_TEMPLATE_ENTRIES];
+};
+
+/* vkCmdPushDescriptorSetWithTemplate names a pipeline layout plus a set
+ * index, while the descriptor-set emulation needs that set's descriptor
+ * set layout.  Remember the layouts of every pipeline layout the app
+ * creates so the template push can be emulated. */
+#define DXVM_MAX_PIPELINE_LAYOUTS 256
+#define DXVM_MAX_PIPELINE_LAYOUT_SETS 16
+
+struct dxvm_pipeline_layout_info {
+   VkPipelineLayout handle;
+   uint32_t set_count;
+   VkDescriptorSetLayout sets[DXVM_MAX_PIPELINE_LAYOUT_SETS];
+};
+
 struct dxvm_device {
     struct vk_device vk;
 
@@ -144,6 +180,14 @@ struct dxvm_device {
     VkImageView null_image_view;
     VkSampler null_sampler;
 
+    /* Descriptor update templates created through DXVM (see the struct
+     * comment above).  Only the entry layout is stored; the handle stays
+     * the downstream object. */
+    struct dxvm_template_info update_templates[DXVM_MAX_UPDATE_TEMPLATES];
+    uint32_t update_template_count;
+    struct dxvm_pipeline_layout_info pipeline_layouts[DXVM_MAX_PIPELINE_LAYOUTS];
+    uint32_t pipeline_layout_count;
+
     /* Deferred destruction for staging resources (see dxvm_objects.c). */
     struct list_head staging_graveyard;
     uint32_t staging_graveyard_count;
@@ -171,6 +215,11 @@ struct dxvm_command_buffer {
    COMMON_FIELDS(VkCommandBuffer);
 
    VkCommandPool pool;
+
+   /* Bind point of the most recently bound pipeline.  Push descriptor
+    * commands do not carry it, but the descriptor-set emulation that
+    * replaces Mali's missing push support needs it. */
+   VkPipelineBindPoint last_bind_point;
 
    // VkCommandBuffer bcnBuffer;
    // VkFence bcnBufferFinished;

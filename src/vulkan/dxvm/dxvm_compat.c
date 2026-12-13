@@ -611,3 +611,425 @@ DXVM_CmdSetViewportWithCount(VkCommandBuffer commandBuffer,
    }
    CHECKV(CmdSetViewportWithCount(commandBuffer, viewportCount, pViewports));
 }
+
+/* --- nullDescriptor emulation for descriptor update templates ----------
+ *
+ * vkUpdateDescriptorSets goes through DXVM_UpdateDescriptorSets, which
+ * swaps VK_NULL_HANDLE handles for the dummy resources.  The template
+ * entrypoints (used by Zink's fast descriptor path) forwarded pData
+ * untouched, so a null sampler/imageView reached the Mali blob, which
+ * hangs inside the update call.  Remember each template's entry layout
+ * at create time and rewrite a copy of the payload before forwarding. */
+
+static struct dxvm_template_info *
+dxvm_find_update_template(struct dxvm_device *dev,
+                          VkDescriptorUpdateTemplate tmpl)
+{
+   for (uint32_t i = 0; i < dev->update_template_count; i++) {
+      if (dev->update_templates[i].handle == tmpl)
+         return &dev->update_templates[i];
+   }
+   return NULL;
+}
+
+static void
+dxvm_record_update_template(struct dxvm_device *dev,
+                            VkDescriptorUpdateTemplate tmpl,
+                            const VkDescriptorUpdateTemplateCreateInfo *ci)
+{
+   if (!ci || !ci->descriptorUpdateEntryCount)
+      return;
+   struct dxvm_template_info *info = dxvm_find_update_template(dev, tmpl);
+   if (!info) {
+      if (dev->update_template_count >= DXVM_MAX_UPDATE_TEMPLATES) {
+         memmove(&dev->update_templates[0], &dev->update_templates[1],
+                 sizeof(dev->update_templates[0]) *
+                    (DXVM_MAX_UPDATE_TEMPLATES - 1));
+         dev->update_template_count = DXVM_MAX_UPDATE_TEMPLATES - 1;
+      }
+      info = &dev->update_templates[dev->update_template_count++];
+   }
+   memset(info, 0, sizeof(*info));
+   info->handle = tmpl;
+   uint32_t count = ci->descriptorUpdateEntryCount;
+   if (count > DXVM_MAX_TEMPLATE_ENTRIES)
+      count = DXVM_MAX_TEMPLATE_ENTRIES;
+   info->entry_count = count;
+   for (uint32_t i = 0; i < count; i++) {
+      const VkDescriptorUpdateTemplateEntry *e = &ci->pDescriptorUpdateEntries[i];
+      info->entries[i].binding = e->dstBinding;
+      info->entries[i].array_element = e->dstArrayElement;
+      info->entries[i].offset = e->offset;
+      info->entries[i].count = e->descriptorCount;
+      info->entries[i].type = e->descriptorType;
+   }
+}
+
+static void
+dxvm_forget_update_template(struct dxvm_device *dev,
+                            VkDescriptorUpdateTemplate tmpl)
+{
+   for (uint32_t i = 0; i < dev->update_template_count; i++) {
+      if (dev->update_templates[i].handle != tmpl)
+         continue;
+      memmove(&dev->update_templates[i], &dev->update_templates[i + 1],
+              sizeof(dev->update_templates[0]) *
+                 (dev->update_template_count - i - 1));
+      dev->update_template_count--;
+      return;
+   }
+}
+
+/* Size of one payload element for the given app-side descriptor type,
+ * 0 for types this helper does not rewrite. */
+static size_t
+dxvm_template_item_size(VkDescriptorType type)
+{
+   /* Template entries carry standard Vulkan type values (this build's
+    * headers are standard-numbered too), so compare directly. */
+   switch ((int) type) {
+   case VK_DESCRIPTOR_TYPE_SAMPLER:
+   case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+   case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+   case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+   case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
+      return sizeof(VkDescriptorImageInfo);
+   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+      return sizeof(VkDescriptorBufferInfo);
+   default:
+      return 0;
+   }
+}
+
+static bool
+dxvm_template_is_buffer(VkDescriptorType type)
+{
+   switch ((int) type) {
+   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
+   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
+      return true;
+   default:
+      return false;
+   }
+}
+
+/* Returns either pData or a device-allocated copy (owned by temp) whose
+ * null handles were replaced with the dummy resources. */
+static const void *
+dxvm_fix_template_payload(struct dxvm_device *dev,
+                          VkDescriptorUpdateTemplate tmpl,
+                          const void *pData,
+                          struct temporary_objects *temp)
+{
+   struct dxvm_template_info *info = dxvm_find_update_template(dev, tmpl);
+   if (!info || !pData)
+      return pData;
+
+   size_t total = 0;
+   for (uint32_t i = 0; i < info->entry_count; i++) {
+      const struct dxvm_template_entry *e = &info->entries[i];
+      size_t item = dxvm_template_item_size(e->type);
+      if (!item || !e->count)
+         continue;
+      size_t end = (size_t) e->offset + item * e->count;
+      if (end > total)
+         total = end;
+   }
+   if (!total)
+      return pData;
+
+   bool need_null = false;
+   for (uint32_t i = 0; i < info->entry_count && !need_null; i++) {
+      const struct dxvm_template_entry *e = &info->entries[i];
+      size_t item = dxvm_template_item_size(e->type);
+      if (!item || !e->count)
+         continue;
+      if (dxvm_template_is_buffer(e->type)) {
+         const VkDescriptorBufferInfo *bi =
+            (const void *) ((const uint8_t *) pData + e->offset);
+         for (uint32_t j = 0; j < e->count; j++) {
+            if (bi[j].buffer == VK_NULL_HANDLE) {
+               need_null = true;
+               break;
+            }
+         }
+      } else {
+         const VkDescriptorImageInfo *ii =
+            (const void *) ((const uint8_t *) pData + e->offset);
+         for (uint32_t j = 0; j < e->count; j++) {
+            if (ii[j].imageView == VK_NULL_HANDLE ||
+                ii[j].sampler == VK_NULL_HANDLE) {
+               need_null = true;
+               break;
+            }
+         }
+      }
+   }
+   if (!need_null)
+      return pData;
+
+   uint8_t *copy = TEMP_ALLOC(dev, temp, uint8_t, total);
+   if (!copy)
+      return pData;
+   memcpy(copy, pData, total);
+
+   dxvm_ensure_null_descriptors(dev);
+
+   for (uint32_t i = 0; i < info->entry_count; i++) {
+      const struct dxvm_template_entry *e = &info->entries[i];
+      size_t item = dxvm_template_item_size(e->type);
+      if (!item || !e->count)
+         continue;
+      if (dxvm_template_is_buffer(e->type)) {
+         VkDescriptorBufferInfo *bi = (void *) (copy + e->offset);
+         for (uint32_t j = 0; j < e->count; j++) {
+            if (bi[j].buffer == VK_NULL_HANDLE) {
+               bi[j].buffer = dev->null_buffer;
+               bi[j].offset = 0;
+               bi[j].range = VK_WHOLE_SIZE;
+            }
+         }
+         continue;
+      }
+      int t = (int) e->type;
+      VkDescriptorImageInfo *ii = (void *) (copy + e->offset);
+      for (uint32_t j = 0; j < e->count; j++) {
+         if ((t == VK_DESCRIPTOR_TYPE_SAMPLER ||
+              t == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) &&
+             ii[j].sampler == VK_NULL_HANDLE)
+            ii[j].sampler = dev->null_sampler;
+         if (t != VK_DESCRIPTOR_TYPE_SAMPLER &&
+             ii[j].imageView == VK_NULL_HANDLE) {
+            ii[j].imageView = dev->null_image_view;
+            if (ii[j].imageLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+               ii[j].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+         }
+      }
+   }
+   return copy;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+dxvm_compat_CreateDescriptorUpdateTemplate(
+   VkDevice device,
+   const VkDescriptorUpdateTemplateCreateInfo *pCreateInfo,
+   const VkAllocationCallbacks *pAllocator,
+   VkDescriptorUpdateTemplate *pDescriptorUpdateTemplate)
+{
+   VK_FROM_HANDLE(dxvm_device, dev, device);
+   VkResult result = dev->dispatch_table.CreateDescriptorUpdateTemplate(
+      dev->dispatch_handle, pCreateInfo, pAllocator,
+      pDescriptorUpdateTemplate);
+   if (result == VK_SUCCESS && pDescriptorUpdateTemplate)
+      dxvm_record_update_template(dev, *pDescriptorUpdateTemplate,
+                                  pCreateInfo);
+   return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_DestroyDescriptorUpdateTemplate(
+   VkDevice device,
+   VkDescriptorUpdateTemplate descriptorUpdateTemplate,
+   const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(dxvm_device, dev, device);
+   dxvm_forget_update_template(dev, descriptorUpdateTemplate);
+   dev->dispatch_table.DestroyDescriptorUpdateTemplate(
+      dev->dispatch_handle, descriptorUpdateTemplate, pAllocator);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_UpdateDescriptorSetWithTemplate(
+   VkDevice device,
+   VkDescriptorSet descriptorSet,
+   VkDescriptorUpdateTemplate descriptorUpdateTemplate,
+   const void *pData)
+{
+   VK_FROM_HANDLE(dxvm_device, dev, device);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+   const void *data = dxvm_fix_template_payload(dev, descriptorUpdateTemplate,
+                                                pData, &temp);
+   dev->dispatch_table.UpdateDescriptorSetWithTemplate(
+      dev->dispatch_handle, descriptorSet, descriptorUpdateTemplate, data);
+   free_temp_objects(&temp);
+}
+
+
+static struct dxvm_pipeline_layout_info *
+dxvm_find_pipeline_layout(struct dxvm_device *dev, VkPipelineLayout layout)
+{
+   for (uint32_t i = 0; i < dev->pipeline_layout_count; i++) {
+      if (dev->pipeline_layouts[i].handle == layout)
+         return &dev->pipeline_layouts[i];
+   }
+   return NULL;
+}
+
+static void
+dxvm_record_pipeline_layout(struct dxvm_device *dev, VkPipelineLayout layout,
+                            const VkPipelineLayoutCreateInfo *ci)
+{
+   if (!ci || !layout)
+      return;
+   struct dxvm_pipeline_layout_info *info =
+      dxvm_find_pipeline_layout(dev, layout);
+   if (!info) {
+      if (dev->pipeline_layout_count >= DXVM_MAX_PIPELINE_LAYOUTS) {
+         memmove(&dev->pipeline_layouts[0], &dev->pipeline_layouts[1],
+                 sizeof(dev->pipeline_layouts[0]) *
+                    (DXVM_MAX_PIPELINE_LAYOUTS - 1));
+         dev->pipeline_layout_count = DXVM_MAX_PIPELINE_LAYOUTS - 1;
+      }
+      info = &dev->pipeline_layouts[dev->pipeline_layout_count++];
+   }
+   memset(info, 0, sizeof(*info));
+   info->handle = layout;
+   uint32_t count = ci->setLayoutCount;
+   if (count > DXVM_MAX_PIPELINE_LAYOUT_SETS)
+      count = DXVM_MAX_PIPELINE_LAYOUT_SETS;
+   info->set_count = count;
+   for (uint32_t i = 0; i < count; i++)
+      info->sets[i] = ci->pSetLayouts[i];
+}
+
+static void
+dxvm_forget_pipeline_layout(struct dxvm_device *dev, VkPipelineLayout layout)
+{
+   for (uint32_t i = 0; i < dev->pipeline_layout_count; i++) {
+      if (dev->pipeline_layouts[i].handle != layout)
+         continue;
+      memmove(&dev->pipeline_layouts[i], &dev->pipeline_layouts[i + 1],
+              sizeof(dev->pipeline_layouts[0]) *
+                 (dev->pipeline_layout_count - i - 1));
+      dev->pipeline_layout_count--;
+      return;
+   }
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+dxvm_compat_CreatePipelineLayout(VkDevice device,
+                                 const VkPipelineLayoutCreateInfo *pCreateInfo,
+                                 const VkAllocationCallbacks *pAllocator,
+                                 VkPipelineLayout *pPipelineLayout)
+{
+   VK_FROM_HANDLE(dxvm_device, dev, device);
+   VkResult result = dev->dispatch_table.CreatePipelineLayout(
+      dev->dispatch_handle, pCreateInfo, pAllocator, pPipelineLayout);
+   if (result == VK_SUCCESS && pPipelineLayout)
+      dxvm_record_pipeline_layout(dev, *pPipelineLayout, pCreateInfo);
+   return result;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_DestroyPipelineLayout(VkDevice device, VkPipelineLayout layout,
+                                  const VkAllocationCallbacks *pAllocator)
+{
+   VK_FROM_HANDLE(dxvm_device, dev, device);
+   dxvm_forget_pipeline_layout(dev, layout);
+   dev->dispatch_table.DestroyPipelineLayout(dev->dispatch_handle, layout,
+                                             pAllocator);
+}
+
+/* Build vkWriteDescriptorSet entries from a push-descriptor template so the
+ * descriptor-set emulation can be used.  Returns the number of writes. */
+static uint32_t
+dxvm_template_to_writes(struct dxvm_device *dev,
+                        const struct dxvm_template_info *info,
+                        const void *data,
+                        VkWriteDescriptorSet *writes,
+                        struct temporary_objects *temp)
+{
+   (void) temp;
+   uint32_t count = 0;
+   for (uint32_t i = 0; i < info->entry_count; i++) {
+      const struct dxvm_template_entry *e = &info->entries[i];
+      if (!e->count || !dxvm_template_item_size(e->type))
+         continue;
+      VkWriteDescriptorSet *w = &writes[count++];
+      memset(w, 0, sizeof(*w));
+      w->sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      w->dstBinding = e->binding;
+      w->dstArrayElement = e->array_element;
+      w->descriptorCount = e->count;
+      w->descriptorType = e->type;
+      const void *payload = (const uint8_t *) data + e->offset;
+      if (dxvm_template_is_buffer(e->type))
+         w->pBufferInfo = payload;
+      else
+         w->pImageInfo = payload;
+   }
+   (void) dev;
+   return count;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_CmdPushDescriptorSetWithTemplate(
+   VkCommandBuffer commandBuffer,
+   VkDescriptorUpdateTemplate descriptorUpdateTemplate,
+   VkPipelineLayout layout,
+   uint32_t set,
+   const void *pData)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, cmd, commandBuffer);
+   struct dxvm_device *dev = cmd->device;
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+   const void *data = dxvm_fix_template_payload(dev, descriptorUpdateTemplate,
+                                                pData, &temp);
+   struct dxvm_template_info *info =
+      dxvm_find_update_template(dev, descriptorUpdateTemplate);
+
+   /* The Mali blob has no push descriptor support at all: the dispatch
+    * entry for this command is NULL, so forwarding it faults.  Emulate it
+    * through a descriptor set built from the template entries. */
+   if (dev->dispatch_table.CmdPushDescriptorSetWithTemplate == NULL &&
+       info && info->entry_count) {
+      uint32_t total = 0;
+      for (uint32_t i = 0; i < info->entry_count; i++) {
+         if (info->entries[i].count && dxvm_template_item_size(info->entries[i].type))
+            total += 1;
+      }
+      if (total) {
+         VkWriteDescriptorSet *writes =
+            TEMP_ALLOC(dev, &temp, VkWriteDescriptorSet,
+                       sizeof(VkWriteDescriptorSet) * total);
+         if (writes) {
+            uint32_t write_count =
+               dxvm_template_to_writes(dev, info, data, writes, &temp);
+            struct dxvm_pipeline_layout_info *pl =
+               dxvm_find_pipeline_layout(dev, layout);
+            VkDescriptorSetLayout set_layout =
+               (pl && set < pl->set_count) ? pl->sets[set] : VK_NULL_HANDLE;
+            if (write_count && set_layout != VK_NULL_HANDLE) {
+               dxvm_emulated_CmdPushDescriptorSetKHR(commandBuffer,
+                                                    cmd->last_bind_point,
+                                                    set_layout, set,
+                                                    write_count, writes);
+               free_temp_objects(&temp);
+               return;
+            }
+         }
+      }
+   }
+
+   dev->dispatch_table.CmdPushDescriptorSetWithTemplate(
+      cmd->dispatch_handle, descriptorUpdateTemplate, layout, set, data);
+   free_temp_objects(&temp);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+dxvm_compat_CmdBindPipeline(VkCommandBuffer commandBuffer,
+                            VkPipelineBindPoint pipelineBindPoint,
+                            VkPipeline pipeline)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, cmd, commandBuffer);
+   cmd->last_bind_point = pipelineBindPoint;
+   cmd->device->dispatch_table.CmdBindPipeline(cmd->dispatch_handle,
+                                               pipelineBindPoint, pipeline);
+}
