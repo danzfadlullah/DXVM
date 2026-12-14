@@ -6,6 +6,7 @@
 // VkBuffer -> dxvm_buffer
 // VkCommandPool -> dxvm_command_pool
 // VkDescriptorPool -> dxvm_descriptor_pool (tracking, fase 2 slice 1)
+// VkDescriptorSetLayout -> dxvm_descriptor_set_layout (Mesa base, fase 2 slice 2)
 
 #define MAKE_GET_FUNCTION(wtype, vtype, map) \
 struct wtype * get_##wtype(struct dxvm_device *device, vtype handle) { \
@@ -91,6 +92,60 @@ MAKE_CREATE_FUNCTION(dxvm_descriptor_pool, VkDescriptorPool, descriptor_pool_map
 MAKE_DESTROY_FUNCTION(dxvm_descriptor_pool, descriptor_pool_map, {
     vk_free2(&device->vk.alloc, NULL, obj);
 });
+
+MAKE_GET_FUNCTION(dxvm_descriptor_set_layout, VkDescriptorSetLayout, descriptor_set_layout_map);
+
+/* The runtime zalloc helper initializes the vk_descriptor_set_layout base
+ * in place (it allocates the temporary multialloc itself), so the registry
+ * create macro cannot use it as a plain init statement: allocate through
+ * the helper and copy the base into the tracking object instead. */
+struct dxvm_descriptor_set_layout *
+dxvm_descriptor_set_layout_create(struct dxvm_device *device,
+                                  const VkDescriptorSetLayoutCreateInfo *pCreateInfo,
+                                  VkDescriptorSetLayout dispatch_handle)
+{
+   struct dxvm_descriptor_set_layout *obj =
+      vk_zalloc2(&device->vk.alloc, NULL, sizeof(struct dxvm_descriptor_set_layout), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!obj)
+      return NULL;
+   struct vk_descriptor_set_layout *base =
+      vk_descriptor_set_layout_zalloc(&device->vk, sizeof(struct vk_descriptor_set_layout), pCreateInfo);
+   if (!base) {
+      vk_free2(&device->vk.alloc, NULL, obj);
+      return NULL;
+   }
+   /* Copy the initialized base by value. The temp allocation is freed
+    * here because vk_descriptor_set_layout_destroy() frees the layout
+    * pointer itself (vk_object_free) and must never be called on this
+    * copy; destroy below only frees the tracking object. */
+   obj->vk = *base;
+   vk_free2(&device->vk.alloc, NULL, base);
+   obj->device = device;
+   obj->dispatch_handle = dispatch_handle;
+   list_inithead(&obj->staging_resources);
+   simple_mtx_init(&obj->resource_mutex, mtx_plain);
+   simple_mtx_lock(&device->resource_mutex);
+   static uint32_t obj_id = 0;
+   obj->obj_id = obj_id++;
+   _mesa_hash_table_u64_insert(device->descriptor_set_layout_map, (uint64_t) dispatch_handle, obj);
+   simple_mtx_unlock(&device->resource_mutex);
+   return obj;
+}
+
+void
+dxvm_descriptor_set_layout_destroy(struct dxvm_device *device, struct dxvm_descriptor_set_layout *obj)
+{
+   free_staging_resources_final(device, obj, &obj->staging_resources);
+   simple_mtx_destroy(&obj->resource_mutex);
+   simple_mtx_lock(&device->resource_mutex);
+   _mesa_hash_table_u64_remove(device->descriptor_set_layout_map, (uint64_t) obj->dispatch_handle);
+   simple_mtx_unlock(&device->resource_mutex);
+   /* Do NOT call vk_descriptor_set_layout_destroy() here: it frees the
+    * layout pointer via vk_object_free(), and obj->vk is a by-value copy
+    * inside this allocation, not the zalloc result. Freeing only this
+    * tracking object is correct; the temp base was freed at create. */
+   vk_free2(&device->vk.alloc, NULL, obj);
+}
 
 // Staging resource tracking and GC
 

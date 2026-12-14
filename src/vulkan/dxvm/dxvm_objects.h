@@ -9,6 +9,7 @@
 #include "vulkan/runtime/vk_command_buffer.h"
 #include "vulkan/runtime/vk_command_pool.h"
 #include "vulkan/runtime/vk_buffer.h"
+#include "vulkan/runtime/vk_descriptor_set_layout.h"
 #include "vulkan/runtime/vk_image.h"
 #include "vulkan/runtime/vk_log.h"
 #include "vulkan/runtime/vk_render_pass.h"
@@ -151,6 +152,7 @@ struct dxvm_device {
     struct hash_table_u64* buffer_map;
     struct hash_table_u64* command_pool_map;
     struct hash_table_u64* descriptor_pool_map;
+    struct hash_table_u64* descriptor_set_layout_map;
 
     struct dxvm_physical_device *physical;
     struct vk_device_dispatch_table dispatch_table;
@@ -382,6 +384,18 @@ struct dxvm_descriptor_pool {
 };
 
 MAKE_PROTOTYPES(dxvm_descriptor_pool, VkDescriptorPool);
+
+/* Fase 2 slice 2: descriptor set layouts as Mesa objects keyed by the
+ * downstream handle (app-visible handles unchanged). The embedded Mesa
+ * base is initialized by the runtime zalloc helper; bindings/flags stay
+ * owned by the downstream layout for now. */
+struct dxvm_descriptor_set_layout {
+   struct vk_descriptor_set_layout vk;
+
+   COMMON_FIELDS(VkDescriptorSetLayout);
+};
+
+MAKE_PROTOTYPES(dxvm_descriptor_set_layout, VkDescriptorSetLayout);
 
 #ifdef __cplusplus
 }

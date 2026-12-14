@@ -241,6 +241,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    device->buffer_map = _mesa_hash_table_u64_create(NULL);
    device->command_pool_map = _mesa_hash_table_u64_create(NULL);
    device->descriptor_pool_map = _mesa_hash_table_u64_create(NULL);
+   device->descriptor_set_layout_map = _mesa_hash_table_u64_create(NULL);
 
    simple_mtx_init(&device->resource_mutex, mtx_plain);
    device->physical = physical_device;
@@ -1396,6 +1397,14 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
 
+   if (device->descriptor_set_layout_map) {
+      hash_table_u64_foreach(device->descriptor_set_layout_map, entry) {
+         struct dxvm_descriptor_set_layout *obj = (struct dxvm_descriptor_set_layout *) entry.data;
+         dxvm_descriptor_set_layout_destroy(device, obj);
+      }
+      _mesa_hash_table_u64_destroy(device->descriptor_set_layout_map);
+      device->descriptor_set_layout_map = NULL;
+   }
    if (device->descriptor_pool_map) {
       hash_table_u64_foreach(device->descriptor_pool_map, entry) {
          struct dxvm_descriptor_pool *obj = (struct dxvm_descriptor_pool *) entry.data;
@@ -3405,8 +3414,25 @@ DXVM_CreateDescriptorSetLayout(VkDevice device,
       ci.pBindings = bindings;
    }
    VkResult result = CHECK(CreateDescriptorSetLayout(device, &ci, pAllocator, pSetLayout));
+   if (result == VK_SUCCESS && pSetLayout && *pSetLayout)
+      dxvm_descriptor_set_layout_create(wdev, &ci, *pSetLayout);
    free_temp_objects(&temp);
    return result;
+}
+
+DXVM_DestroyDescriptorSetLayout(VkDevice device,
+                                VkDescriptorSetLayout descriptorSetLayout,
+                                const VkAllocationCallbacks* pAllocator)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   if (!descriptorSetLayout)
+      return;
+   struct dxvm_descriptor_set_layout *wlayout =
+      get_dxvm_descriptor_set_layout(wdev, descriptorSetLayout);
+   if (wlayout)
+      dxvm_descriptor_set_layout_destroy(wdev, wlayout);
+   wdev->dispatch_table.DestroyDescriptorSetLayout(wdev->dispatch_handle,
+                                                    descriptorSetLayout, pAllocator);
 }
 
 DXVM_CreateDescriptorPool(VkDevice device,
