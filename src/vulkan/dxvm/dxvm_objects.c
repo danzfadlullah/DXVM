@@ -5,6 +5,7 @@
 // VkImage -> dxvm_image
 // VkBuffer -> dxvm_buffer
 // VkCommandPool -> dxvm_command_pool
+// VkDescriptorPool -> dxvm_descriptor_pool (tracking, fase 2 slice 1)
 
 #define MAKE_GET_FUNCTION(wtype, vtype, map) \
 struct wtype * get_##wtype(struct dxvm_device *device, vtype handle) { \
@@ -76,6 +77,19 @@ MAKE_CREATE_FUNCTION(dxvm_command_pool, VkCommandPool, command_pool_map,
 MAKE_DESTROY_FUNCTION(dxvm_command_pool, command_pool_map, {
     vk_command_pool_finish(&obj->vk);
     vk_free2(&obj->vk.alloc, NULL, obj);
+});
+
+/* Fase 2 slice 1: no Mesa base init exists for descriptor pools in the
+ * runtime, so the create init is intentionally empty; the object only
+ * tracks the downstream handle (and create flags) for now. */
+MAKE_GET_FUNCTION(dxvm_descriptor_pool, VkDescriptorPool, descriptor_pool_map);
+
+MAKE_CREATE_FUNCTION(dxvm_descriptor_pool, VkDescriptorPool, descriptor_pool_map,
+                     VK_OBJECT_TYPE_DESCRIPTOR_POOL,
+                     {});
+
+MAKE_DESTROY_FUNCTION(dxvm_descriptor_pool, descriptor_pool_map, {
+    vk_free2(&device->vk.alloc, NULL, obj);
 });
 
 // Staging resource tracking and GC

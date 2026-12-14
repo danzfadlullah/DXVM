@@ -240,6 +240,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    device->image_map = _mesa_hash_table_u64_create(NULL);
    device->buffer_map = _mesa_hash_table_u64_create(NULL);
    device->command_pool_map = _mesa_hash_table_u64_create(NULL);
+   device->descriptor_pool_map = _mesa_hash_table_u64_create(NULL);
 
    simple_mtx_init(&device->resource_mutex, mtx_plain);
    device->physical = physical_device;
@@ -1393,6 +1394,15 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
    list_for_each_entry_safe(struct vk_queue, queue, &device->vk.queues, link) {
       vk_queue_finish(queue);
       vk_free2(&device->vk.alloc, pAllocator, queue);
+   }
+
+   if (device->descriptor_pool_map) {
+      hash_table_u64_foreach(device->descriptor_pool_map, entry) {
+         struct dxvm_descriptor_pool *obj = (struct dxvm_descriptor_pool *) entry.data;
+         dxvm_descriptor_pool_destroy(device, obj);
+      }
+      _mesa_hash_table_u64_destroy(device->descriptor_pool_map);
+      device->descriptor_pool_map = NULL;
    }
 
    if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12DESTROY stage=pools-done queues-alive=%d", device->queues_alive);
@@ -3417,8 +3427,31 @@ DXVM_CreateDescriptorPool(VkDevice device,
       ci.pPoolSizes = sizes;
    }
    VkResult result = CHECK(CreateDescriptorPool(device, &ci, pAllocator, pDescriptorPool));
+   if (result == VK_SUCCESS && pDescriptorPool && *pDescriptorPool) {
+      /* Fase 2 slice 1: track the pool as a DXVM object keyed by its
+       * downstream handle. App-visible handle semantics are unchanged. */
+      struct dxvm_descriptor_pool *wpool =
+         dxvm_descriptor_pool_create(wdev, &ci, *pDescriptorPool);
+      if (wpool)
+         wpool->flags = ci.flags;
+   }
    free_temp_objects(&temp);
    return result;
+}
+
+DXVM_DestroyDescriptorPool(VkDevice device,
+                            VkDescriptorPool descriptorPool,
+                            const VkAllocationCallbacks* pAllocator)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   if (!descriptorPool)
+      return;
+   struct dxvm_descriptor_pool *wpool =
+      get_dxvm_descriptor_pool(wdev, descriptorPool);
+   if (wpool)
+      dxvm_descriptor_pool_destroy(wdev, wpool);
+   wdev->dispatch_table.DestroyDescriptorPool(wdev->dispatch_handle,
+                                               descriptorPool, pAllocator);
 }
 
 /* Diag: GPU-path sentinel for tracked UBO texSize slots. Written via a

@@ -150,6 +150,7 @@ struct dxvm_device {
     struct hash_table_u64* image_map;
     struct hash_table_u64* buffer_map;
     struct hash_table_u64* command_pool_map;
+    struct hash_table_u64* descriptor_pool_map;
 
     struct dxvm_physical_device *physical;
     struct vk_device_dispatch_table dispatch_table;
@@ -369,6 +370,18 @@ struct dxvm_command_pool {
 };
 
 MAKE_PROTOTYPES(dxvm_command_pool, VkCommandPool);
+
+/* Fase 2 slice 1: descriptor pools tracked as DXVM objects keyed by the
+ * downstream handle (app-visible handles unchanged). The Mesa runtime has
+ * no generic vk_descriptor_pool base to init, so this is a tracking object
+ * with a downstream backing handle until the pool model formalizes. */
+struct dxvm_descriptor_pool {
+   COMMON_FIELDS(VkDescriptorPool);
+
+   uint32_t flags;
+};
+
+MAKE_PROTOTYPES(dxvm_descriptor_pool, VkDescriptorPool);
 
 #ifdef __cplusplus
 }
