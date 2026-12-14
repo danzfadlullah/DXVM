@@ -7,6 +7,7 @@
 // VkCommandPool -> dxvm_command_pool
 // VkDescriptorPool -> dxvm_descriptor_pool (tracking, fase 2 slice 1)
 // VkDescriptorSetLayout -> dxvm_descriptor_set_layout (Mesa base, fase 2 slice 2)
+// VkDescriptorSet -> dxvm_descriptor_set (tracking, fase 2 slice 4)
 
 #define MAKE_GET_FUNCTION(wtype, vtype, map) \
 struct wtype * get_##wtype(struct dxvm_device *device, vtype handle) { \
@@ -144,6 +145,47 @@ dxvm_descriptor_set_layout_destroy(struct dxvm_device *device, struct dxvm_descr
     * layout pointer via vk_object_free(), and obj->vk is a by-value copy
     * inside this allocation, not the zalloc result. Freeing only this
     * tracking object is correct; the temp base was freed at create. */
+   vk_free2(&device->vk.alloc, NULL, obj);
+}
+
+/* Fase 2 slice 4: descriptor-set tracking create/destroy. The create
+ * signature differs from the registry macro (no VkDescriptorSetCreateInfo
+ * exists), so these are written out, following the same locking and
+ * hash-insert pattern as the macro-generated functions. */
+MAKE_GET_FUNCTION(dxvm_descriptor_set, VkDescriptorSet, descriptor_set_map);
+
+struct dxvm_descriptor_set *
+dxvm_descriptor_set_create(struct dxvm_device *device,
+                           VkDescriptorPool pool,
+                           VkDescriptorSetLayout layout,
+                           VkDescriptorSet dispatch_handle)
+{
+   struct dxvm_descriptor_set *obj =
+      vk_zalloc2(&device->vk.alloc, NULL, sizeof(struct dxvm_descriptor_set), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!obj)
+      return NULL;
+   obj->device = device;
+   obj->dispatch_handle = dispatch_handle;
+   obj->pool = pool;
+   obj->layout = layout;
+   list_inithead(&obj->staging_resources);
+   simple_mtx_init(&obj->resource_mutex, mtx_plain);
+   simple_mtx_lock(&device->resource_mutex);
+   static uint32_t obj_id = 0;
+   obj->obj_id = obj_id++;
+   _mesa_hash_table_u64_insert(device->descriptor_set_map, (uint64_t) dispatch_handle, obj);
+   simple_mtx_unlock(&device->resource_mutex);
+   return obj;
+}
+
+void
+dxvm_descriptor_set_destroy(struct dxvm_device *device, struct dxvm_descriptor_set *obj)
+{
+   free_staging_resources_final(device, obj, &obj->staging_resources);
+   simple_mtx_destroy(&obj->resource_mutex);
+   simple_mtx_lock(&device->resource_mutex);
+   _mesa_hash_table_u64_remove(device->descriptor_set_map, (uint64_t) obj->dispatch_handle);
+   simple_mtx_unlock(&device->resource_mutex);
    vk_free2(&device->vk.alloc, NULL, obj);
 }
 

@@ -153,6 +153,7 @@ struct dxvm_device {
     struct hash_table_u64* command_pool_map;
     struct hash_table_u64* descriptor_pool_map;
     struct hash_table_u64* descriptor_set_layout_map;
+    struct hash_table_u64* descriptor_set_map;
 
     struct dxvm_physical_device *physical;
     struct vk_device_dispatch_table dispatch_table;
@@ -401,6 +402,27 @@ struct dxvm_descriptor_set_layout {
 };
 
 MAKE_PROTOTYPES(dxvm_descriptor_set_layout, VkDescriptorSetLayout);
+
+/* Fase 2 slice 4: descriptor sets tracked as DXVM objects keyed by the
+ * downstream handle (app-visible handles unchanged). The Mesa runtime has
+ * no generic vk_descriptor_set base to init (sets are downstream
+ * allocations), so this is a tracking object holding the downstream set
+ * and its pool/layout for the native update/bind paths. */
+struct dxvm_descriptor_set {
+   COMMON_FIELDS(VkDescriptorSet);
+
+   VkDescriptorPool pool;
+   VkDescriptorSetLayout layout;
+};
+
+/* Manual prototypes: MAKE_PROTOTYPES would reference a nonexistent
+ * VkDescriptorSetCreateInfo (sets have no create-info struct). */
+struct dxvm_descriptor_set *get_dxvm_descriptor_set(struct dxvm_device *device, VkDescriptorSet handle);
+struct dxvm_descriptor_set *dxvm_descriptor_set_create(struct dxvm_device *device,
+                                                       VkDescriptorPool pool,
+                                                       VkDescriptorSetLayout layout,
+                                                       VkDescriptorSet dispatch_handle);
+void dxvm_descriptor_set_destroy(struct dxvm_device *device, struct dxvm_descriptor_set *obj);
 
 #ifdef __cplusplus
 }

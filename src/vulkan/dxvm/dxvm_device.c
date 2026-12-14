@@ -242,6 +242,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    device->command_pool_map = _mesa_hash_table_u64_create(NULL);
    device->descriptor_pool_map = _mesa_hash_table_u64_create(NULL);
    device->descriptor_set_layout_map = _mesa_hash_table_u64_create(NULL);
+   device->descriptor_set_map = _mesa_hash_table_u64_create(NULL);
 
    simple_mtx_init(&device->resource_mutex, mtx_plain);
    device->physical = physical_device;
@@ -1400,6 +1401,14 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
 
+   if (device->descriptor_set_map) {
+      hash_table_u64_foreach(device->descriptor_set_map, entry) {
+         struct dxvm_descriptor_set *obj = (struct dxvm_descriptor_set *) entry.data;
+         dxvm_descriptor_set_destroy(device, obj);
+      }
+      _mesa_hash_table_u64_destroy(device->descriptor_set_map);
+      device->descriptor_set_map = NULL;
+   }
    if (device->descriptor_set_layout_map) {
       hash_table_u64_foreach(device->descriptor_set_layout_map, entry) {
          struct dxvm_descriptor_set_layout *obj = (struct dxvm_descriptor_set_layout *) entry.data;
@@ -3465,6 +3474,108 @@ DXVM_CreateDescriptorPool(VkDevice device,
          wpool->flags = ci.flags;
    }
    free_temp_objects(&temp);
+   return result;
+}
+
+/* Fase 2 slice 4: own allocate/free/reset for descriptor sets. Allocation
+ * forwards to the downstream dispatch (the app's layout names a DXVM
+ * set-layout object whose downstream handle is in dispatch_handle) and
+ * records each returned set as a tracked object. Free/reset only forget
+ * tracking; the downstream call owns the actual set lifetime. The pool
+ * retire list and reset-pool drain in dxvm_free_push_pools keep using
+ * their existing downstream calls. */
+DXVM_AllocateDescriptorSets(VkDevice device,
+                            const VkDescriptorSetAllocateInfo* pAllocateInfo,
+                            VkDescriptorSet* pDescriptorSets)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+   VkDescriptorSetAllocateInfo ai = *pAllocateInfo;
+   if (ai.descriptorSetCount > 0) {
+      VkDescriptorSetLayout *layouts = TEMP_ARRAY(wdev, &temp, VkDescriptorSetLayout,
+                                                  ai.descriptorSetCount, ai.pSetLayouts);
+      for (uint32_t i = 0; i < ai.descriptorSetCount; i++) {
+         struct dxvm_descriptor_set_layout *wl = get_dxvm_descriptor_set_layout(wdev, layouts[i]);
+         if (wl)
+            layouts[i] = wl->dispatch_handle;
+      }
+      ai.pSetLayouts = layouts;
+   }
+   VkDescriptorPool pool_handle = ai.descriptorPool;
+   struct dxvm_descriptor_pool *wpool = get_dxvm_descriptor_pool(wdev, pool_handle);
+   if (wpool)
+      ai.descriptorPool = wpool->dispatch_handle;
+   VkResult result = wdev->dispatch_table.AllocateDescriptorSets(wdev->dispatch_handle, &ai, pDescriptorSets);
+   if (result == VK_SUCCESS && pDescriptorSets) {
+      for (uint32_t i = 0; i < ai.descriptorSetCount; i++) {
+         if (pDescriptorSets[i])
+            dxvm_descriptor_set_create(wdev, ai.descriptorPool, ai.pSetLayouts[i], pDescriptorSets[i]);
+      }
+   }
+   free_temp_objects(&temp);
+   return result;
+}
+
+DXVM_FreeDescriptorSets(VkDevice device,
+                        VkDescriptorPool descriptorPool,
+                        uint32_t descriptorSetCount,
+                        const VkDescriptorSet* pDescriptorSets)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   for (uint32_t i = 0; i < descriptorSetCount; i++) {
+      struct dxvm_descriptor_set *wset = get_dxvm_descriptor_set(wdev, pDescriptorSets[i]);
+      if (wset)
+         dxvm_descriptor_set_destroy(wdev, wset);
+   }
+   VkDescriptorPool pool_handle = descriptorPool;
+   struct dxvm_descriptor_pool *wpool = get_dxvm_descriptor_pool(wdev, pool_handle);
+   if (wpool)
+      pool_handle = wpool->dispatch_handle;
+   return wdev->dispatch_table.FreeDescriptorSets(wdev->dispatch_handle, pool_handle,
+                                                  descriptorSetCount, pDescriptorSets);
+}
+
+DXVM_ResetDescriptorPool(VkDevice device,
+                         VkDescriptorPool descriptorPool,
+                         VkDescriptorPoolResetFlags flags)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   struct dxvm_descriptor_pool *wpool = get_dxvm_descriptor_pool(wdev, descriptorPool);
+   VkDescriptorPool pool_handle = wpool ? wpool->dispatch_handle : descriptorPool;
+   /* Sets from this pool are invalidated by the reset; forget their
+    * tracking objects first (collect handles, destroy outside the pool
+    * mutex order used by the macro helpers). */
+   VkDescriptorSet *stale = NULL;
+   uint32_t stale_count = 0;
+   if (wpool) {
+      simple_mtx_lock(&wdev->resource_mutex);
+      hash_table_u64_foreach(wdev->descriptor_set_map, entry) {
+         struct dxvm_descriptor_set *obj = (struct dxvm_descriptor_set *) entry.data;
+         if (obj->pool == pool_handle)
+            stale_count++;
+      }
+      if (stale_count) {
+         stale = vk_alloc(&wdev->vk.alloc, stale_count * sizeof(VkDescriptorSet), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+         uint32_t n = 0;
+         hash_table_u64_foreach(wdev->descriptor_set_map, entry) {
+            struct dxvm_descriptor_set *obj = (struct dxvm_descriptor_set *) entry.data;
+            if (obj->pool == pool_handle)
+               stale[n++] = obj->dispatch_handle;
+         }
+      }
+      simple_mtx_unlock(&wdev->resource_mutex);
+   }
+   VkResult result = wdev->dispatch_table.ResetDescriptorPool(wdev->dispatch_handle, pool_handle, flags);
+   if (result == VK_SUCCESS && stale) {
+      for (uint32_t i = 0; i < stale_count; i++) {
+         struct dxvm_descriptor_set *wset = get_dxvm_descriptor_set(wdev, stale[i]);
+         if (wset)
+            dxvm_descriptor_set_destroy(wdev, wset);
+      }
+   }
+   if (stale)
+      vk_free(&wdev->vk.alloc, stale);
    return result;
 }
 
