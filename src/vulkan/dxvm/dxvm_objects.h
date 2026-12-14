@@ -381,6 +381,11 @@ struct dxvm_descriptor_pool {
    COMMON_FIELDS(VkDescriptorPool);
 
    uint32_t flags;
+   /* Fase 2 slice 3: membership in the device push-pool retire list.
+    * Emulated push pools are these same tracked objects, linked here
+    * until dxvm_free_push_pools drains them after the queues go idle. */
+   struct list_head retire_link;
+   bool in_push_list;
 };
 
 MAKE_PROTOTYPES(dxvm_descriptor_pool, VkDescriptorPool);

@@ -261,16 +261,25 @@ dxvm_free_push_pools(struct dxvm_device *device, bool wait_idle)
             device->queues_alive);
    if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL destroying pools");
    while (!list_is_empty(pools)) {
-      struct dxvm_buffer_descriptor_pool *node =
-         list_first_entry(pools, struct dxvm_buffer_descriptor_pool, link);
-      list_del(&node->link);
+      /* Fase 2 slice 3: retired push pools are the tracked DXVM pool
+       * objects themselves (linked via retire_link), not separate
+       * handle-only nodes. */
+      struct dxvm_descriptor_pool *wpool =
+         list_first_entry(pools, struct dxvm_descriptor_pool, retire_link);
+      list_del(&wpool->retire_link);
+      wpool->in_push_list = false;
       device->push_desc_pool_count--;
+      VkDescriptorPool pool_handle = wpool->dispatch_handle;
       if (device->physical->driver == DXVM_DRIVER_PANVK) {
          WLOGD("Skipping explicit push-descriptor pool destroy on PanVK");
+         dxvm_descriptor_pool_destroy(device, wpool);
       } else {
-         CHECKV(DestroyDescriptorPool((VkDevice) device, node->pool, NULL));
+         /* Forget the tracking object first, then destroy downstream
+          * through the own DXVM_DestroyDescriptorPool would recurse into
+          * the same forget; call the downstream dispatch directly. */
+         dxvm_descriptor_pool_destroy(device, wpool);
+         device->dispatch_table.DestroyDescriptorPool(device->dispatch_handle, pool_handle, NULL);
       }
-      vk_free(&device->vk.alloc, node);
    }
    if (CHECK_FLAG("DXVM_DX12_DIAG")) WLOGE("DX12POOL pools-done destroying layouts");
    if (device->push_layouts_ready) {
