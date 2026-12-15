@@ -218,22 +218,23 @@ jobs:
           set -euo pipefail
           git -C "$MESA_DIR" config user.email "ci@dxvm.invalid"
           git -C "$MESA_DIR" config user.name "DXVM CI"
-          # The series is mixed: 0001-0063 are git-format-patch mailboxes and
-          # 0064-0070 are plain diffs of files the overlay below replaces.
-          # `git am` on a plain diff fails with a misleading "empty ident name",
-          # so classify each file by its first line.
-          mailbox=0
-          plain=0
-          for p in "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch; do
-            if head -1 "$p" | grep -q '^From '; then
-              git -C "$MESA_DIR" am --quiet "$p"
-              mailbox=$((mailbox + 1))
-            else
-              git -C "$MESA_DIR" apply --whitespace=nowarn "$p"
-              plain=$((plain + 1))
-            fi
+          # The series is mixed: 0001-0063 are git-format-patch mailboxes that
+          # carry Mesa-side files (module wiring, WSI), and 0064-0070 are plain
+          # diffs that only touch src/vulkan/dxvm and tests/dxvm, which the
+          # overlay step replaces wholesale. `git am` reads a plain diff as a
+          # message with no headers ("empty ident name"), and applying one with
+          # `git apply` leaves the index stale so the next `git am` refuses with
+          # "does not match index". So: one `git am` over the mailboxes, and the
+          # plain diffs skipped out loud, never silently.
+          mapfile -t mailbox < <(for p in "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch; do
+            head -1 "$p" | grep -q '^From ' && echo "$p"; done)
+          mapfile -t plain < <(for p in "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch; do
+            head -1 "$p" | grep -q '^From ' || echo "$p"; done)
+          echo "mailbox patches: ${#mailbox[@]}; plain diffs: ${#plain[@]}"
+          /usr/bin/time -f 'git am elapsed %E' git -C "$MESA_DIR" am --quiet "${mailbox[@]}"
+          for p in "${plain[@]}"; do
+            echo "skipped (superseded by the source overlay): $(basename "$p")"
           done
-          echo "patch series applied: $mailbox mailbox, $plain plain diffs"
           git -C "$MESA_DIR" log --oneline -1
 
       - name: Overlay the repository sources
