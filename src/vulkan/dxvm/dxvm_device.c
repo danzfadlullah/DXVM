@@ -590,11 +590,9 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
       }
    }
 
-   /* NOTE: do not hold resource_mutex across CreateDescriptorPool /
-    * AllocateDescriptorSets / DestroyDescriptorPool below: those own
-    * entrypoints record tracking objects and take the same
-    * non-recursive mutex, so holding it here self-deadlocks (DX12/Mali
-    * stall). The lock covers only the retire-list insert at the end. */
+   /* Deadlock fix: do not hold resource_mutex across the create/allocate
+    * calls below; those own entrypoints record tracking objects and take
+    * the same non-recursive mutex. Lock only around the retire insert. */
    for (uint32_t attempt = 0; attempt < 3 && pool == VK_NULL_HANDLE; attempt++) {
       VkDescriptorPoolSize sizes[16];
       const uint32_t scale = attempt == 0 ? 4096 : attempt == 1 ? 16384 : 65536;
@@ -632,8 +630,8 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
    if (pool != VK_NULL_HANDLE) {
       /* Fase 2 slice 3: retire the tracked DXVM pool object created by
        * DXVM_CreateDescriptorPool above, instead of a separate
-       * handle-only node. Lookup first (the getter takes the lock
-       * itself); lock only around the list insert. */
+       * handle-only node. Lookup first (getter locks internally); lock
+       * only around the list insert. */
       struct dxvm_descriptor_pool *wpool = get_dxvm_descriptor_pool(device, pool);
       if (wpool) {
          simple_mtx_lock(&device->resource_mutex);
