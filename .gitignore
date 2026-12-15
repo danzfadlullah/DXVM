@@ -8,3 +8,4 @@ __pycache__/
 
 # catatan khusus workspace, jangan di-push
 /docs/HANDOFF.md
+/docs/superpowers/
