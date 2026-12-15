@@ -409,9 +409,10 @@ typedef enum {
     DXVM_BCN_PATH_PURE = 2,   /* legacy RGBA8/compute decode everywhere */
 } dxvm_bcn_path_mode;
 
-/* Single selector for the three BCn emulation paths.
- * DXVM_BCN_PATH=full|hybrid|pure wins; legacy aliases apply when unset:
- * DXVM_BCN_LEGACY=1 -> pure, DXVM_NO_ARRAY_RGBA=1 -> full. */
+/* Single selector for the two BCn emulation paths that exist.
+ * DXVM_BCN_PATH=full|pure wins; legacy aliases apply when unset:
+ * DXVM_BCN_LEGACY=1 -> pure, DXVM_NO_ARRAY_RGBA=1 -> full.
+ * DXVM_BCN_PATH=hybrid is not selected here, so it lands on full. */
 static inline dxvm_bcn_path_mode dxvm_bcn_path(void) {
     static int mode = -1;
     if (mode < 0) {

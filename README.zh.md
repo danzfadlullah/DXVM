@@ -26,7 +26,7 @@ DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真�
 - **原生同步对象 (v0.5.20)。** `VkSemaphore` 和 `VkFence` 现为 DXVM 自有的 Mesa 对象，其永久同步由下游信号量或栅栏支持（见 `docs/architecture-native-driver.md` 第一阶段）。Mesa WSI 将其临时对象附加到 DXVM 自己的对象上，因此 acquire 信号量可原生信号，手动信号已移除。提交转换转发下游句柄，并丢弃对 WSI 临时对象的等待（其表示已信号）。已在 PanVK (DX9 32/0、DX11 69/3) 和 Mali blob 上验证，与 v0.5.15 基线相比无逐例回归。
 - **外部驱动 (PanVK) 支持仍为实验性 (v0.5.20)。** 在 PanVK 下游下，DXVM 现已达到原生基线结果（BCnBench DX9 32/0、DX11 69/3、DX12 93/1），但该路径仍属实验性：BC 纹理与管道创建依赖 DXVM 透传下的 PanVK 原生路径（Mali 专用着色器处理、描述符刷新与 DX9 管道防护仅限于需要的驱动），扩展广播按运行时 Android 允许集过滤以使严格的 Mesa 下游接受设备创建，且 WSI acquire 信号量通过 DXVM 自有的同步对象原生信号。PanVK 专有路径仍可能有粗糙之处（例如进程内首次冷编译较慢）；Mali blob 仍是主要验证目标。
 - **旧版 pure 路径已修复（v0.5.18）。** `pure` BCn 路径（CPU 解码至 RGBA8）现可正确处理 BC6H/BC7、奇数尺寸和 3D 上传；BC7 sRGB 视图会落到 sRGB 格式。仅剩 pure 特有的怪癖：`lifecycle`/`image_to_image` 用例失败。
-- **BCn 路径选择器（v0.5.17）。** `DXVM_BCN_PATH=full|hybrid|pure` 选择模拟路径（默认 `full`）；数组/3D 纹理的 hybrid RGBA8 路径仍可选择启用，用于全数组 SRV 采样，ASTC 路径同样可以处理。旧别名 `DXVM_BCN_LEGACY=1`（=pure）和 `DXVM_NO_ARRAY_RGBA=1`（=full）继续有效。
+- **BCn 路径选择器（v0.5.17）。** `DXVM_BCN_PATH=full|pure` 选择模拟路径（默认 `full`）。旧别名 `DXVM_BCN_LEGACY=1`（=pure）与 `DXVM_NO_ARRAY_RGBA=1`（=full）仍然有效。
 - **数组/3D BCn 纹理默认路由到 RGBA8（v0.5.16）。** Mali blob 对阵列 ASTC 图像的采样读取返回零，且 BC 数组的逐层 SRV 采样在各种形式下均为黑色；因此数组/3D BC 纹理改用解码为 RGBA8 图像（关闭开关 `DXVM_NO_ARRAY_RGBA=1`）。全数组 SRV 采样已验证正确；2D BCn 纹理仍使用完整 ASTC 转码。
 - **DX9 不再因 FFP/实例化管线崩溃 (v0.5.15)。** DXVK-D3D9 固定功能管线在实例速率绑定上带有许多占位属性，会使 Mali 编译器崩溃；wrapper 现在会优雅地拒绝这种精确签名（可用 `DXVM_NO_DX9_PIPE_GUARD=1` 关闭），DX9 测试套件因此能够完成，相关用例只是失败而不会导致进程死亡。DX11/DX12 不受影响。
 - **DXVK 3.1.1 可在 Mali 上运行。** D3D11 和 D3D9 游戏能够启动、渲染和呈现。已用 [BCnBench](https://github.com/danzfadlullah/BCnBench) x64（DX11 和 DX9）以及 Need for Speed Most Wanted Black Edition（D3D9）验证。
@@ -48,7 +48,6 @@ DXVM 通过在上传时转换来在不支持 BC 的 Mali 上模拟 BCn 纹理。
 | 路径 | 工作原理 | 优点 | 缺点 |
 |---|---|---|---|
 | `full`（默认） | 每个 BCn 纹理在上传时转码为 ASTC 4x4（BC6H 转为 ASTC HDR）。 | 内存最低（每 4x4 块 16 字节，与 BCn 相同）；原生 ASTC 采样速度；全数组 SRV 采样可正常工作。 | BC 数组的逐层 SRV 采样和 3D 体积采样在 Mali blob 上返回黑色/垃圾值（见已知限制）。 |
-| `hybrid` | 2D 纹理使用完整 ASTC 转码；数组/3D BCn 纹理改为解码为 RGBA8 图像（BC6H 仍使用 ASTC）。 | 通过 RGBA8 图像保持全数组 SRV 采样可用，作为 ASTC 数组采样异常配置的备选。 | 数组/3D BCn 纹理内存为 4 倍；逐层 SRV 和 3D 采样在该驱动上仍损坏，因此目前没有可测量的优于 `full` 之处。 |
 | `pure` | 每个 BCn 纹理在 CPU 上解码为 RGBA8（BC6H 为 RGBA16F）；完全不使用 ASTC。 | 解码精确、无转码损失（BC5 边缘伪影消失）；在 ASTC 路径不可用时仍可工作。 | 内存最高（每 4x4 块 64 字节，BC6H 为 128 字节）；仍有旧版路径怪癖（`lifecycle`/`image_to_image` 用例失败）。 |
 
 已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.6.0`。
@@ -112,22 +111,27 @@ DXVK 3.1.1 已用 [BCnBench](https://github.com/danzfadlullah/BCnBench) x64 和 
 
 Mesa 软件 WSI 默认开启；无需 `DXVM_WSI_AHB`。仅在需要原生 AHB 呈现路径时设置 `DXVM_WSI_AHB=1`。
 
-| 变量 | 含义 |
-|---|---|
-| `DXVM_WSI_AHB` | `1` 强制原生 AHB WSI（可选启用）；`0`（默认）使用 Mesa 软件 WSI |
-| `DXVM_BCN_LEGACY` | `1` 使用旧的 BCn compute shader 路径，而非 ASTC 转码 |
-| `DXVM_BCN_PATH` | `full`（默认）：处处 ASTC；`hybrid`：2D BCn 使用 ASTC 转码，数组/3D 使用 RGBA8 解码；`pure`：处处使用旧版 RGBA8/compute 解码（与 `DXVM_BCN_LEGACY=1` 相同） |
-| `DXVM_NO_ARRAY_RGBA` | `1` 强制使用完整 ASTC 路径（与 `DXVM_BCN_PATH=full` 相同） |
-| `DXVM_NO_BINDFLUSH` | `1` 禁用绑定前的 uniform-buffer 描述符刷新（故障排查开关） |
-| `DXVM_BCN_ASTC_DIAG` | `1` 打印 `[BCN-ASTC]` 转码标记 |
-| `DXVM_BCN_ARTIFACTS` | `1` 导出转码 artifact |
-| `ADRENOTOOLS_DRIVER_PATH` | 真实 Vulkan 驱动的目录或文件 |
-| `ADRENOTOOLS_DRIVER_NAME` | 该目录内的驱动文件名 |
-| `ADRENOTOOLS_HOOKS_PATH` | adrenotools hook 库所在目录 |
-| `USE_VVL` | 启用被拦截的 Vulkan Validation Layers 路径 |
-| `DXVM_LOG_LEVEL` / `DXVM_CMD_LOG_LEVEL` | 仅调试日志；为最大 FPS 取消设置 |
-| `DXVK_LOG_LEVEL` / `DXVK_HUD` | 仅调试和 HUD；为最大 FPS 取消设置 |
-| `MESA_LOG` / `MESA_LOG_FILE` | 可选的 Mesa WSI 诊断 |
+| 变量 | 取值 | 含义 |
+|---|---|---|
+| `DXVM_WSI_AHB` | `1`, `0`（默认） | `1` 强制原生 AHB 呈现路径；`0` 或未设置使用 Mesa 软件 WSI |
+| `DXVM_BCN_PATH` | `full`（默认）, `pure` | `full`：所有 BCn 纹理转码为 ASTC。`pure`：用 CPU 解码为 RGBA8 |
+| `DXVM_BCN_LEGACY` | `1`, `0`（默认） | `1` 使用旧的 compute shader 路径，等同于 `DXVM_BCN_PATH=pure` |
+| `DXVM_NO_ARRAY_RGBA` | `1`, `0`（默认） | `1` 强制 `DXVM_BCN_PATH=full` |
+| `DXVM_NO_BINDFLUSH` | `1`, `0`（默认） | `1` 跳过 graphics 绑定前的 uniform-buffer 描述符刷新（故障排查开关） |
+| `DXVM_BCN_ASTC_DIAG` | `1`, `0`（默认） | `1` 打印 `[BCN-ASTC]` 转码标记 |
+| `DXVM_BCN_ARTIFACTS` | `1`, `0`（默认） | `1` 将转码 artifact 写入磁盘 |
+| `ADRENOTOOLS_DRIVER_PATH` | 目录或文件路径 | 真实 Vulkan 驱动所在位置：目录或驱动文件本身 |
+| `ADRENOTOOLS_DRIVER_NAME` | 驱动文件名，例如 `libvulkan_panvk.so` | `ADRENOTOOLS_DRIVER_PATH` 内的驱动文件名 |
+| `ADRENOTOOLS_HOOKS_PATH` | 目录路径 | adrenotools hook 库所在目录 |
+| `USE_VVL` | `1`, `0`（默认） | `1` 走被拦截的 Vulkan Validation Layers 路径 |
+| `DXVM_LOG_LEVEL` | `error`（默认）, `trace`, `debug`, `verbose`, `all` | wrapper 日志详细程度。未设置即为 `error`；其他值关闭日志 |
+| `DXVM_CMD_LOG_LEVEL` | `none`（默认）, `name`, `all` | 命令日志详细程度。`name` 只记录入口名，`all` 连参数一起记录，会明显拖慢帧 |
+| `DXVK_HUD` | `0`（默认）, `1`, 或 DXVK HUD 列表 | DXVK 的 HUD 显示。为最大 FPS 保持未设置 |
+| `DXVK_LOG_LEVEL` | DXVK 的级别，例如 `none`, `error`, `warn`, `info`, `debug` | DXVK 日志详细程度 |
+| `MESA_LOG` | 逗号分隔的 Mesa 调试标志，例如 `wsi` | Mesa 诊断 |
+| `MESA_LOG_FILE` | 文件路径 | 接收 Mesa 日志的文件 |
+
+布尔变量只读取 `1` 和 `0`。其他文本或未设置都会保持默认值。
 
 为获得干净的运行，将 Environment Variables 留空。取消设置 `DXVK_HUD`、`DXVK_LOG_LEVEL`、`DXVM_LOG_LEVEL` 和 `DXVM_CMD_LOG_LEVEL`。
 
@@ -175,7 +179,7 @@ python3 ../DXVM/scripts/package_dxvm.py \
 ## 已知限制
 
 - D3D9 上 BC4 和 BC5（ATI1/ATI2）的验证仍会报告不一致。BCn 到 ASTC 的转码本身已验证正确；差异在 D3D9 的采样和回读路径。
-- 通过逐层 SRV 采样的 BCn 纹理数组与 3D 视图仍为黑色；全数组 SRV 采样在 ASTC 路径（v0.5.19 默认）和 RGBA8 路径（`DXVM_BCN_PATH=hybrid`）上均可正常工作。2D BCn 采样正确。
+- 通过逐层 SRV 采样的 BCn 纹理数组与 3D 视图仍为黑色；全数组 SRV 采样在 ASTC 路径（v0.5.19 默认）和 RGBA8 路径（`DXVM_BCN_PATH=pure`）上均可正常工作。2D BCn 采样正确。
 - 原生 AHB 呈现（`DXVM_WSI_AHB=1`）可能在 DXVK 3.1.1 下冻结 Need for Speed Most Wanted。该游戏请使用默认软件 WSI。
 - D3D12 需要 vkd3d-proton，而非 DXVK。
 
