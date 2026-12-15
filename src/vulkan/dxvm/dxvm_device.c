@@ -1577,6 +1577,10 @@ DXVM_CreateBuffer(
    if (!CHECK_FLAG("DXVM_NO_BUFFER_STORAGE"))
       _pCreateInfo.usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
    VkResult result = CHECK(CreateBuffer(device, &_pCreateInfo, pAllocator, pBuffer));
+   /* Fase 4 slice 3: register only on success — a failed create must not
+    * leave a tracked object for a handle that never existed. */
+   if (result != VK_SUCCESS)
+      return result;
    dxvm_buffer *wbuf = dxvm_buffer_create(base, &_pCreateInfo, *pBuffer);
    if (wbuf == NULL) {
       WLOGE("dxvm_buffer_create failed");

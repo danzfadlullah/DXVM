@@ -58,6 +58,9 @@ MAKE_CREATE_FUNCTION(dxvm_image, VkImage, image_map,
                      vk_image_init(&device->vk, &obj->vk, pCreateInfo));
 
 MAKE_DESTROY_FUNCTION(dxvm_image, image_map, {
+    /* Fase 4 slice 3: finish the Mesa base before freeing (was leaking
+     * base-owned state on every image destroy). */
+    vk_image_finish(&obj->vk);
     vk_image_destroy(&device->vk, NULL, &obj->vk);
 });
 
@@ -68,6 +71,8 @@ MAKE_CREATE_FUNCTION(dxvm_buffer, VkBuffer, buffer_map,
                      vk_buffer_init(&device->vk, &obj->vk, pCreateInfo));
 
 MAKE_DESTROY_FUNCTION(dxvm_buffer, buffer_map, {
+   /* Fase 4 slice 3: finish the Mesa base before freeing. */
+   vk_buffer_finish(&obj->vk);
    vk_buffer_destroy(&device->vk, NULL, &obj->vk);
 });
 
