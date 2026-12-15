@@ -218,23 +218,32 @@ jobs:
           set -euo pipefail
           git -C "$MESA_DIR" config user.email "ci@dxvm.invalid"
           git -C "$MESA_DIR" config user.name "DXVM CI"
-          # The series is mixed: 0001-0063 are git-format-patch mailboxes that
-          # carry Mesa-side files (module wiring, WSI), and 0064-0070 are plain
-          # diffs that only touch src/vulkan/dxvm and tests/dxvm, which the
-          # overlay step replaces wholesale. `git am` reads a plain diff as a
-          # message with no headers ("empty ident name"), and applying one with
-          # `git apply` leaves the index stale so the next `git am` refuses with
-          # "does not match index". So: one `git am` over the mailboxes, and the
-          # plain diffs skipped out loud, never silently.
-          mapfile -t mailbox < <(for p in "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch; do
-            head -1 "$p" | grep -q '^From ' && echo "$p"; done)
-          mapfile -t plain < <(for p in "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch; do
-            head -1 "$p" | grep -q '^From ' || echo "$p"; done)
-          echo "mailbox patches: ${#mailbox[@]}; plain diffs: ${#plain[@]}"
-          /usr/bin/time -f 'git am elapsed %E' git -C "$MESA_DIR" am --quiet "${mailbox[@]}"
-          for p in "${plain[@]}"; do
-            echo "skipped (superseded by the source overlay): $(basename "$p")"
+          # The series changes format at 0064. Everything before is a
+          # git-format-patch mailbox that also carries Mesa-side files (module
+          # wiring, WSI). From there on the files are either plain diffs or a
+          # mailbox stacked on those diffs, and every one of them touches only
+          # src/vulkan/dxvm and tests/dxvm, which the overlay replaces. So stop
+          # at the first non-mailbox instead of mixing formats: git am reads a
+          # plain diff as a message with no headers ("empty ident name"), and
+          # git apply leaves the index stale so the next git am refuses with
+          # "does not match index". Verified locally: 63 patches apply clean to
+          # 681b4df9 and the dxvm module materialises.
+          series=()
+          skipped=()
+          for p in "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch; do
+            if [ ${#skipped[@]} -eq 0 ] && head -1 "$p" | grep -q '^From '; then
+              series+=("$p")
+            else
+              skipped+=("$p")
+            fi
           done
+          echo "applying ${#series[@]} Mesa-side patches, skipping ${#skipped[@]} dxvm-only patches"
+          /usr/bin/time -f 'git am elapsed %E' \
+            git -C "$MESA_DIR" am --quiet --whitespace=nowarn "${series[@]}"
+          for p in "${skipped[@]}"; do
+            echo "skipped (dxvm-only, replaced by the overlay): $(basename "$p")"
+          done
+          test -d "$MESA_DIR/src/vulkan/dxvm"
           git -C "$MESA_DIR" log --oneline -1
 
       - name: Overlay the repository sources
