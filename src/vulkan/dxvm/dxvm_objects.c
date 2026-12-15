@@ -8,6 +8,7 @@
 // VkDescriptorPool -> dxvm_descriptor_pool (tracking, fase 2 slice 1)
 // VkDescriptorSetLayout -> dxvm_descriptor_set_layout (Mesa base, fase 2 slice 2)
 // VkDescriptorSet -> dxvm_descriptor_set (tracking, fase 2 slice 4)
+// VkShaderModule -> dxvm_shader_module (Mesa base, fase 3 slice 1)
 
 #define MAKE_GET_FUNCTION(wtype, vtype, map) \
 struct wtype * get_##wtype(struct dxvm_device *device, vtype handle) { \
@@ -185,6 +186,46 @@ dxvm_descriptor_set_destroy(struct dxvm_device *device, struct dxvm_descriptor_s
    simple_mtx_destroy(&obj->resource_mutex);
    simple_mtx_lock(&device->resource_mutex);
    _mesa_hash_table_u64_remove(device->descriptor_set_map, (uint64_t) obj->dispatch_handle);
+   simple_mtx_unlock(&device->resource_mutex);
+   vk_free2(&device->vk.alloc, NULL, obj);
+}
+
+MAKE_GET_FUNCTION(dxvm_shader_module, VkShaderModule, shader_module_map);
+
+/* Fase 3 slice 1: vk_shader_module_init copies the SPIR-V into
+ * module->data[], so the allocation must have room for the code past the
+ * struct — same shape as vk_common_CreateShaderModule. */
+struct dxvm_shader_module *
+dxvm_shader_module_create(struct dxvm_device *device,
+                          const VkShaderModuleCreateInfo *pCreateInfo,
+                          VkShaderModule dispatch_handle)
+{
+   struct dxvm_shader_module *obj =
+      vk_zalloc2(&device->vk.alloc, NULL,
+                 sizeof(struct dxvm_shader_module) + pCreateInfo->codeSize,
+                 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!obj)
+      return NULL;
+   vk_shader_module_init(&device->vk, &obj->vk, pCreateInfo);
+   obj->device = device;
+   obj->dispatch_handle = dispatch_handle;
+   list_inithead(&obj->staging_resources);
+   simple_mtx_init(&obj->resource_mutex, mtx_plain);
+   simple_mtx_lock(&device->resource_mutex);
+   static uint32_t obj_id = 0;
+   obj->obj_id = obj_id++;
+   _mesa_hash_table_u64_insert(device->shader_module_map, (uint64_t) dispatch_handle, obj);
+   simple_mtx_unlock(&device->resource_mutex);
+   return obj;
+}
+
+void
+dxvm_shader_module_destroy(struct dxvm_device *device, struct dxvm_shader_module *obj)
+{
+   free_staging_resources_final(device, obj, &obj->staging_resources);
+   simple_mtx_destroy(&obj->resource_mutex);
+   simple_mtx_lock(&device->resource_mutex);
+   _mesa_hash_table_u64_remove(device->shader_module_map, (uint64_t) obj->dispatch_handle);
    simple_mtx_unlock(&device->resource_mutex);
    vk_free2(&device->vk.alloc, NULL, obj);
 }

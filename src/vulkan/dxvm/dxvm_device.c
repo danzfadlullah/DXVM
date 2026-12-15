@@ -243,6 +243,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    device->descriptor_pool_map = _mesa_hash_table_u64_create(NULL);
    device->descriptor_set_layout_map = _mesa_hash_table_u64_create(NULL);
    device->descriptor_set_map = _mesa_hash_table_u64_create(NULL);
+   device->shader_module_map = _mesa_hash_table_u64_create(NULL);
 
    simple_mtx_init(&device->resource_mutex, mtx_plain);
    device->physical = physical_device;
@@ -1401,6 +1402,14 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
 
+   if (device->shader_module_map) {
+      hash_table_u64_foreach(device->shader_module_map, entry) {
+         struct dxvm_shader_module *obj = (struct dxvm_shader_module *) entry.data;
+         dxvm_shader_module_destroy(device, obj);
+      }
+      _mesa_hash_table_u64_destroy(device->shader_module_map);
+      device->shader_module_map = NULL;
+   }
    if (device->descriptor_set_map) {
       hash_table_u64_foreach(device->descriptor_set_map, entry) {
          struct dxvm_descriptor_set *obj = (struct dxvm_descriptor_set *) entry.data;
@@ -4079,7 +4088,28 @@ if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
    if (spirv2) free(spirv2);
    if (spirv3) free(spirv3);
 
+   if (result == VK_SUCCESS && pShaderModule && *pShaderModule) {
+      /* Fase 3 slice 1: record the module object. The base is initialized
+       * from the ORIGINAL create info (pre-lowering bytecode), matching
+       * how a native Mesa driver hashes/stores its module; lowering only
+       * affected the copy sent downstream above. */
+      dxvm_shader_module_create(wdev, pCreateInfo, *pShaderModule);
+   }
+
    return result;
+}
+
+DXVM_DestroyShaderModule(VkDevice device,
+                         VkShaderModule shaderModule,
+                         const VkAllocationCallbacks* pAllocator)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   if (!shaderModule)
+      return;
+   struct dxvm_shader_module *wmod = get_dxvm_shader_module(wdev, shaderModule);
+   if (wmod)
+      dxvm_shader_module_destroy(wdev, wmod);
+   wdev->dispatch_table.DestroyShaderModule(wdev->dispatch_handle, shaderModule, pAllocator);
 }
 
 /* --- DXVK 3.x compatibility helpers ------------------------------------- */

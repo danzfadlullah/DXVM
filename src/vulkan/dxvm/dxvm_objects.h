@@ -10,6 +10,7 @@
 #include "vulkan/runtime/vk_command_pool.h"
 #include "vulkan/runtime/vk_buffer.h"
 #include "vulkan/runtime/vk_descriptor_set_layout.h"
+#include "vulkan/runtime/vk_shader_module.h"
 #include "vulkan/runtime/vk_image.h"
 #include "vulkan/runtime/vk_log.h"
 #include "vulkan/runtime/vk_render_pass.h"
@@ -154,6 +155,7 @@ struct dxvm_device {
     struct hash_table_u64* descriptor_pool_map;
     struct hash_table_u64* descriptor_set_layout_map;
     struct hash_table_u64* descriptor_set_map;
+    struct hash_table_u64* shader_module_map;
 
     struct dxvm_physical_device *physical;
     struct vk_device_dispatch_table dispatch_table;
@@ -423,6 +425,22 @@ struct dxvm_descriptor_set *dxvm_descriptor_set_create(struct dxvm_device *devic
                                                        VkDescriptorSetLayout layout,
                                                        VkDescriptorSet dispatch_handle);
 void dxvm_descriptor_set_destroy(struct dxvm_device *device, struct dxvm_descriptor_set *obj);
+
+/* Fase 3 slice 1: shader modules as Mesa objects keyed by the downstream
+ * handle (app-visible handles unchanged). The embedded base is
+ * initialized from the original create info; SPIR-V lowering stays in
+ * DXVM_CreateShaderModule and only affects what is sent downstream. */
+struct dxvm_shader_module {
+   struct vk_shader_module vk;
+
+   COMMON_FIELDS(VkShaderModule);
+};
+
+struct dxvm_shader_module *get_dxvm_shader_module(struct dxvm_device *device, VkShaderModule handle);
+struct dxvm_shader_module *dxvm_shader_module_create(struct dxvm_device *device,
+                                                     const VkShaderModuleCreateInfo *pCreateInfo,
+                                                     VkShaderModule dispatch_handle);
+void dxvm_shader_module_destroy(struct dxvm_device *device, struct dxvm_shader_module *obj);
 
 #ifdef __cplusplus
 }
