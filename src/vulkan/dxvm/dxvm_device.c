@@ -4184,12 +4184,14 @@ dxvm_strip_pipeline_flags2(struct dxvm_device *wdev,
 /* VK_KHR_maintenance5 lets an application chain VkShaderModuleCreateInfo into
  * VkPipelineShaderStageCreateInfo::pNext instead of creating a separate shader
  * module. DXVM advertises maintenance5 for DXVK 3.x, but the Mali blob does not
- * implement it, so resolve the chained module here: create an explicit module
- * through DXVM's normal shader module path (which also applies the Mali SPIR-V
- * rewrites), then drop the chained struct from the copied chain before the
- * driver call. The caller destroys the module once pipeline creation finished. */
+ * implement it. Fase 3 slice 2: materialize the chained struct through the
+ * native shader-module create path (dxvm_CreateShaderModule, which applies
+ * the per-driver SPIR-V lowering and records the dxvm_shader_module object),
+ * then drop the chained struct from the copied chain before the driver call.
+ * The caller destroys the module once pipeline creation finished. */
+
 static VkResult
-dxvm_resolve_chained_shader_module(struct dxvm_device *wdev,
+dxvm_materialize_chained_shader_module(struct dxvm_device *wdev,
                                    struct temporary_objects *temp,
                                    VkPipelineShaderStageCreateInfo *stage,
                                    VkShaderModule *module_out)
@@ -4371,7 +4373,7 @@ DXVM_CreateGraphicsPipelines(
       ci->pStages = stages;
       for (uint32_t j = 0; j < ci->stageCount; j++) {
          VkShaderModule module = VK_NULL_HANDLE;
-         result = dxvm_resolve_chained_shader_module(
+         result = dxvm_materialize_chained_shader_module(
             wdev, &temp, &stages[j], &module);
          if (result != VK_SUCCESS)
             break;
@@ -4503,7 +4505,7 @@ DXVM_CreateComputePipelines(
       VkShaderModule module = VK_NULL_HANDLE;
       if (CHECK_FLAG("DXVM_STRIP_M5_PIPELINE_STRUCTS"))
          dxvm_strip_pipeline_flags2(wdev, &temp, (VkBaseInStructure **) &create_infos[i].pNext);
-      result = dxvm_resolve_chained_shader_module(
+      result = dxvm_materialize_chained_shader_module(
          wdev, &temp, &create_infos[i].stage, &module);
       if (result != VK_SUCCESS)
          break;
