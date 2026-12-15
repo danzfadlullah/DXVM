@@ -250,8 +250,21 @@ dxvm_pipeline_cache_create(struct dxvm_device *device,
                            const VkPipelineCacheCreateInfo *pCreateInfo,
                            VkPipelineCache dispatch_handle)
 {
+   /* The tracking base must NOT parse the application's initial data:
+    * that blob belongs to the downstream driver's cache format, and
+    * feeding it to the runtime deserializer aborts in
+    * vk_raw_data_cache_object_deserialize (GL/Zink startup crash).
+    * Create the base from an empty create-info; the real cache (with
+    * its initial data) is the downstream one. */
+   VkPipelineCacheCreateInfo empty_ci = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+      .pNext = NULL,
+      .flags = pCreateInfo ? pCreateInfo->flags : 0,
+      .initialDataSize = 0,
+      .pInitialData = NULL,
+   };
    struct vk_pipeline_cache_create_info info = {
-      .pCreateInfo = pCreateInfo,
+      .pCreateInfo = &empty_ci,
       .force_enable = false,
       .weak_ref = false,
       .skip_disk_cache = true,
