@@ -11,6 +11,8 @@
 // VkShaderModule -> dxvm_shader_module (Mesa base, fase 3 slice 1)
 // VkPipelineCache -> dxvm_pipeline_cache (Mesa base, fase 3 slice 3)
 // VkPipeline -> dxvm_pipeline (tracking, fase 3 slice 4)
+// VkQueryPool -> dxvm_query_pool (Mesa base, fase 4 slice 1)
+// VkEvent -> dxvm_event (tracking, fase 4 slice 1)
 
 #define MAKE_GET_FUNCTION(wtype, vtype, map) \
 struct wtype * get_##wtype(struct dxvm_device *device, vtype handle) { \
@@ -321,6 +323,77 @@ dxvm_pipeline_destroy(struct dxvm_device *device, struct dxvm_pipeline *obj)
    simple_mtx_destroy(&obj->resource_mutex);
    simple_mtx_lock(&device->resource_mutex);
    _mesa_hash_table_u64_remove(device->pipeline_map, (uint64_t) obj->dispatch_handle);
+   simple_mtx_unlock(&device->resource_mutex);
+   vk_free2(&device->vk.alloc, NULL, obj);
+}
+
+MAKE_GET_FUNCTION(dxvm_query_pool, VkQueryPool, query_pool_map);
+
+struct dxvm_query_pool *
+dxvm_query_pool_create(struct dxvm_device *device,
+                       const VkQueryPoolCreateInfo *pCreateInfo,
+                       VkQueryPool dispatch_handle)
+{
+   struct dxvm_query_pool *obj =
+      vk_zalloc2(&device->vk.alloc, NULL, sizeof(struct dxvm_query_pool), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!obj)
+      return NULL;
+   vk_query_pool_init(&device->vk, &obj->vk, pCreateInfo);
+   obj->device = device;
+   obj->dispatch_handle = dispatch_handle;
+   list_inithead(&obj->staging_resources);
+   simple_mtx_init(&obj->resource_mutex, mtx_plain);
+   simple_mtx_lock(&device->resource_mutex);
+   static uint32_t obj_id = 0;
+   obj->obj_id = obj_id++;
+   _mesa_hash_table_u64_insert(device->query_pool_map, (uint64_t) dispatch_handle, obj);
+   simple_mtx_unlock(&device->resource_mutex);
+   return obj;
+}
+
+void
+dxvm_query_pool_destroy(struct dxvm_device *device, struct dxvm_query_pool *obj)
+{
+   free_staging_resources_final(device, obj, &obj->staging_resources);
+   simple_mtx_destroy(&obj->resource_mutex);
+   simple_mtx_lock(&device->resource_mutex);
+   _mesa_hash_table_u64_remove(device->query_pool_map, (uint64_t) obj->dispatch_handle);
+   simple_mtx_unlock(&device->resource_mutex);
+   vk_query_pool_finish(&obj->vk);
+   vk_free2(&device->vk.alloc, NULL, obj);
+}
+
+MAKE_GET_FUNCTION(dxvm_event, VkEvent, event_map);
+
+struct dxvm_event *
+dxvm_event_create(struct dxvm_device *device,
+                  const VkEventCreateInfo *pCreateInfo,
+                  VkEvent dispatch_handle)
+{
+   struct dxvm_event *obj =
+      vk_zalloc2(&device->vk.alloc, NULL, sizeof(struct dxvm_event), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!obj)
+      return NULL;
+   obj->device = device;
+   obj->dispatch_handle = dispatch_handle;
+   obj->flags = pCreateInfo ? pCreateInfo->flags : 0;
+   list_inithead(&obj->staging_resources);
+   simple_mtx_init(&obj->resource_mutex, mtx_plain);
+   simple_mtx_lock(&device->resource_mutex);
+   static uint32_t obj_id = 0;
+   obj->obj_id = obj_id++;
+   _mesa_hash_table_u64_insert(device->event_map, (uint64_t) dispatch_handle, obj);
+   simple_mtx_unlock(&device->resource_mutex);
+   return obj;
+}
+
+void
+dxvm_event_destroy(struct dxvm_device *device, struct dxvm_event *obj)
+{
+   free_staging_resources_final(device, obj, &obj->staging_resources);
+   simple_mtx_destroy(&obj->resource_mutex);
+   simple_mtx_lock(&device->resource_mutex);
+   _mesa_hash_table_u64_remove(device->event_map, (uint64_t) obj->dispatch_handle);
    simple_mtx_unlock(&device->resource_mutex);
    vk_free2(&device->vk.alloc, NULL, obj);
 }

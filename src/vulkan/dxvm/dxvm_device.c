@@ -246,6 +246,8 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    device->shader_module_map = _mesa_hash_table_u64_create(NULL);
    device->pipeline_cache_map = _mesa_hash_table_u64_create(NULL);
    device->pipeline_map = _mesa_hash_table_u64_create(NULL);
+   device->query_pool_map = _mesa_hash_table_u64_create(NULL);
+   device->event_map = _mesa_hash_table_u64_create(NULL);
 
    simple_mtx_init(&device->resource_mutex, mtx_plain);
    device->physical = physical_device;
@@ -1404,6 +1406,22 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
 
+   if (device->query_pool_map) {
+      hash_table_u64_foreach(device->query_pool_map, entry) {
+         struct dxvm_query_pool *obj = (struct dxvm_query_pool *) entry.data;
+         dxvm_query_pool_destroy(device, obj);
+      }
+      _mesa_hash_table_u64_destroy(device->query_pool_map);
+      device->query_pool_map = NULL;
+   }
+   if (device->event_map) {
+      hash_table_u64_foreach(device->event_map, entry) {
+         struct dxvm_event *obj = (struct dxvm_event *) entry.data;
+         dxvm_event_destroy(device, obj);
+      }
+      _mesa_hash_table_u64_destroy(device->event_map);
+      device->event_map = NULL;
+   }
    if (device->pipeline_map) {
       hash_table_u64_foreach(device->pipeline_map, entry) {
          struct dxvm_pipeline *obj = (struct dxvm_pipeline *) entry.data;
@@ -4378,6 +4396,56 @@ dxvm_patch_pipeline_dxvk3(struct dxvm_device *wdev,
       if (atts[i].dstAlphaBlendFactor == VK_BLEND_FACTOR_SRC1_ALPHA)
          atts[i].dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
    }
+}
+
+DXVM_CreateQueryPool(VkDevice device,
+                     const VkQueryPoolCreateInfo* pCreateInfo,
+                     const VkAllocationCallbacks* pAllocator,
+                     VkQueryPool* pQueryPool)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   VkResult result = wdev->dispatch_table.CreateQueryPool(wdev->dispatch_handle, pCreateInfo, pAllocator, pQueryPool);
+   if (result == VK_SUCCESS && pQueryPool && *pQueryPool)
+      dxvm_query_pool_create(wdev, pCreateInfo, *pQueryPool);
+   return result;
+}
+
+DXVM_DestroyQueryPool(VkDevice device,
+                      VkQueryPool queryPool,
+                      const VkAllocationCallbacks* pAllocator)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   if (!queryPool)
+      return;
+   struct dxvm_query_pool *wpool = get_dxvm_query_pool(wdev, queryPool);
+   if (wpool)
+      dxvm_query_pool_destroy(wdev, wpool);
+   wdev->dispatch_table.DestroyQueryPool(wdev->dispatch_handle, queryPool, pAllocator);
+}
+
+DXVM_CreateEvent(VkDevice device,
+                 const VkEventCreateInfo* pCreateInfo,
+                 const VkAllocationCallbacks* pAllocator,
+                 VkEvent* pEvent)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   VkResult result = wdev->dispatch_table.CreateEvent(wdev->dispatch_handle, pCreateInfo, pAllocator, pEvent);
+   if (result == VK_SUCCESS && pEvent && *pEvent)
+      dxvm_event_create(wdev, pCreateInfo, *pEvent);
+   return result;
+}
+
+DXVM_DestroyEvent(VkDevice device,
+                  VkEvent event,
+                  const VkAllocationCallbacks* pAllocator)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   if (!event)
+      return;
+   struct dxvm_event *we = get_dxvm_event(wdev, event);
+   if (we)
+      dxvm_event_destroy(wdev, we);
+   wdev->dispatch_table.DestroyEvent(wdev->dispatch_handle, event, pAllocator);
 }
 
 DXVM_DestroyPipeline(VkDevice device,

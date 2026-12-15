@@ -11,6 +11,7 @@
 #include "vulkan/runtime/vk_buffer.h"
 #include "vulkan/runtime/vk_descriptor_set_layout.h"
 #include "vulkan/runtime/vk_pipeline_cache.h"
+#include "vulkan/runtime/vk_query_pool.h"
 #include "vulkan/runtime/vk_shader_module.h"
 #include "vulkan/runtime/vk_image.h"
 #include "vulkan/runtime/vk_log.h"
@@ -159,6 +160,8 @@ struct dxvm_device {
     struct hash_table_u64* shader_module_map;
     struct hash_table_u64* pipeline_cache_map;
     struct hash_table_u64* pipeline_map;
+    struct hash_table_u64* query_pool_map;
+    struct hash_table_u64* event_map;
 
     struct dxvm_physical_device *physical;
     struct vk_device_dispatch_table dispatch_table;
@@ -479,6 +482,33 @@ struct dxvm_pipeline *dxvm_pipeline_create(struct dxvm_device *device,
                                            VkPipelineCache cache,
                                            VkPipeline dispatch_handle);
 void dxvm_pipeline_destroy(struct dxvm_device *device, struct dxvm_pipeline *obj);
+
+/* Fase 4 slice 1: query pools as Mesa objects (runtime base init/finish)
+ * and events as tracking objects (no generic runtime vk_event base;
+ * events stay downstream-backed), both keyed by downstream handle. */
+struct dxvm_query_pool {
+   struct vk_query_pool vk;
+
+   COMMON_FIELDS(VkQueryPool);
+};
+
+struct dxvm_query_pool *get_dxvm_query_pool(struct dxvm_device *device, VkQueryPool handle);
+struct dxvm_query_pool *dxvm_query_pool_create(struct dxvm_device *device,
+                                               const VkQueryPoolCreateInfo *pCreateInfo,
+                                               VkQueryPool dispatch_handle);
+void dxvm_query_pool_destroy(struct dxvm_device *device, struct dxvm_query_pool *obj);
+
+struct dxvm_event {
+   COMMON_FIELDS(VkEvent);
+
+   VkEventCreateFlags flags;
+};
+
+struct dxvm_event *get_dxvm_event(struct dxvm_device *device, VkEvent handle);
+struct dxvm_event *dxvm_event_create(struct dxvm_device *device,
+                                      const VkEventCreateInfo *pCreateInfo,
+                                      VkEvent dispatch_handle);
+void dxvm_event_destroy(struct dxvm_device *device, struct dxvm_event *obj);
 
 #ifdef __cplusplus
 }
