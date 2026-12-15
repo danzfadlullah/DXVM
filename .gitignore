@@ -1,10 +1,21 @@
 /build*/
+/build-android-cross.txt
 /dxvm-v*.tzst
 /out/
 *.o
 *.so
 *.a
 __pycache__/
+
+# prebuilt helper libraries shipped in the release package
+!vendor/helpers/*.so
+
+# CI scratch directories (workflow only)
+/.ccache/
+/.ndk/
+/.x11-pc/
+/.x11-stubs/
+/mesa/
 
 # catatan khusus workspace, jangan di-push
 /docs/HANDOFF.md

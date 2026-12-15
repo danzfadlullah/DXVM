@@ -1,0 +1,419 @@
+# Reproducible DXVM release build.
+#
+# The artifact this workflow produces is the shippable package; local builds
+# are for experiments only. Nothing here is triggered by a normal push: run it
+# by hand with `gh workflow run build`, or push a `dxvm-v*` tag.
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      spirv_tools_ref:
+        description: SPIRV-Tools tag, branch or commit for the static libraries
+        type: string
+        default: v2024.4
+      publish_release:
+        description: Upload the built package to the release of the checked-out tag
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'dxvm-v*'
+
+# A superseded run is useless for a release build; stop it instead of letting
+# it burn minutes.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SPIRV_TOOLS_REF: ${{ github.event.inputs.spirv_tools_ref || 'v2024.4' }}
+  # Repository variables, all optional:
+  #   DXVM_SPIRV_TOOLS_URL     patched fork of SPIRV-Tools (empty = upstream)
+  #   DXVM_PATCHED_SPIRV_TOOLS "true" when that fork provides the Mali passes
+  DXVM_SPIRV_TOOLS_URL: ${{ vars.DXVM_SPIRV_TOOLS_URL }}
+  DXVM_PATCHED_SPIRV_TOOLS: ${{ vars.DXVM_PATCHED_SPIRV_TOOLS }}
+  NDK_VERSION: r27c
+  # Mesa at patches/mesa-revision.txt requires >= 1.7.0.
+  MESON_VERSION: '1.7.0'
+  NDK_ROOT: ${{ github.workspace }}/.ndk
+  X11_PC_DIR: ${{ github.workspace }}/.x11-pc
+  X11_STUB_DIR: ${{ github.workspace }}/.x11-stubs
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_COMPILERCHECK: content
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  CCACHE_NOHASHDIR: '1'
+  CCACHE_MAXSIZE: 2G
+  MESA_DIR: ${{ github.workspace }}/mesa
+  BUILD_DIR: ${{ github.workspace }}/mesa/build-dxvm-android
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bison ccache clang-18 cmake curl flex gcc git lld-18 llvm-18 \
+            ninja-build pkg-config python3 python3-mako \
+            python3-pip python3-packaging python3-setuptools python3-yaml \
+            rsync time unzip zstd \
+            glslang-tools \
+            libdrm-dev libx11-dev libx11-xcb-dev libxcb1-dev libxcb-dri3-dev \
+            libxcb-present-dev libxcb-randr-dev libxcb-shm0-dev \
+            libxcb-sync-dev libxcb-xfixes0-dev libxext-dev libxrandr-dev \
+            libxshmfence-dev zlib1g-dev
+
+      # Mesa at the pinned revision requires Meson >= 1.7.0; the Ubuntu 24.04
+      # package is 1.3.2, so take the pinned release from PyPI.
+      - name: Install Meson
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user --break-system-packages \
+            "meson==${{ env.MESON_VERSION }}"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/meson" --version
+
+      - name: Tool versions
+        id: versions
+        run: |
+          set -euo pipefail
+          {
+            echo "clang=$(clang-18 --version | head -1 | tr -d ' ')"
+            echo "meson=$(meson --version)"
+            echo "ccache=$(ccache --version | head -1 | tr -d ' ')"
+            echo "cmake=$(cmake --version | head -1 | tr -d ' ')"
+          } | tee -a "$GITHUB_OUTPUT"
+          uname -a
+
+      # ---------------------------------------------------------------------
+      # NDK: cached on its version string, downloaded at most once per cache
+      # window.
+      # ---------------------------------------------------------------------
+      - name: Restore Android NDK
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.NDK_ROOT }}
+          key: ndk-${{ runner.os }}-${{ env.NDK_VERSION }}
+
+      - name: Download Android NDK
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          echo "NDK cache miss (${{ env.NDK_VERSION }}): downloading"
+          /usr/bin/time -f 'ndk download elapsed %E' \
+            curl -fsSL -o "$RUNNER_TEMP/ndk.zip" \
+            "https://dl.google.com/android/repository/android-ndk-${{ env.NDK_VERSION }}-linux.zip"
+          /usr/bin/time -f 'ndk extract elapsed %E' \
+            unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          mkdir -p "$(dirname "$NDK_ROOT")"
+          mv "$RUNNER_TEMP/android-ndk-${{ env.NDK_VERSION }}" "$NDK_ROOT"
+          rm -f "$RUNNER_TEMP/ndk.zip"
+
+      - name: Configure NDK paths
+        run: |
+          set -euo pipefail
+          NDK_TOOLCHAIN="$NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64"
+          # r27c ships Clang 18; pick whatever resource directory the NDK has
+          # instead of hardcoding the version.
+          NDK_RESOURCE_DIR="$(find "$NDK_TOOLCHAIN/lib/clang" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          test -d "$NDK_RESOURCE_DIR"
+          test -x "$NDK_TOOLCHAIN/bin/aarch64-linux-android33-clang"
+          {
+            echo "NDK_TOOLCHAIN=$NDK_TOOLCHAIN"
+            echo "NDK_RESOURCE_DIR=$NDK_RESOURCE_DIR"
+            echo "NDK_SYSROOT=$NDK_TOOLCHAIN/sysroot"
+          } >> "$GITHUB_ENV"
+          echo "NDK_TOOLCHAIN=$NDK_TOOLCHAIN"
+          echo "NDK_RESOURCE_DIR=$NDK_RESOURCE_DIR"
+          echo "NDK_SYSROOT=$NDK_TOOLCHAIN/sysroot"
+
+      # ---------------------------------------------------------------------
+      # SPIRV-Tools: the four static archives the DXVM meson file looks up in
+      # src/vulkan/dxvm/lib. Cached on the resolved ref so a repeat run skips
+      # the CMake build entirely.
+      # ---------------------------------------------------------------------
+      - name: Restore SPIRV-Tools static libraries
+        id: spirv-cache
+        uses: actions/cache@v4
+        with:
+          path: src/vulkan/dxvm/lib
+          key: spirv-tools-${{ runner.os }}-${{ env.SPIRV_TOOLS_REF }}-${{ hashFiles('scripts/build_spirv_tools.sh') }}
+
+      - name: Build SPIRV-Tools static libraries
+        env:
+          ANDROID_ABI: arm64-v8a
+          ANDROID_PLATFORM: android-33
+        run: |
+          set -euo pipefail
+          # $NDK_ROOT is a workflow env value; the toolchain file lives at the
+          # NDK root, not under toolchains/llvm/prebuilt.
+          export CMAKE_TOOLCHAIN_FILE="$NDK_ROOT/build/cmake/android.toolchain.cmake"
+          test -f "$CMAKE_TOOLCHAIN_FILE"
+          missing=0
+          for name in SPIRV-Tools SPIRV-Tools-opt SPIRV-Tools-link SPIRV-Tools-diff; do
+            [ -f "src/vulkan/dxvm/lib/lib$name.a" ] || missing=1
+          done
+          if [ "$missing" -eq 0 ]; then
+            echo "SPIRV-Tools cache hit (${{ steps.spirv-cache.outputs.cache-hit }}): skipping CMake build"
+            ls -l src/vulkan/dxvm/lib
+            exit 0
+          fi
+          echo "SPIRV-Tools cache miss: building $SPIRV_TOOLS_REF"
+          /usr/bin/time -f 'spirv-tools build elapsed %E' \
+            bash scripts/build_spirv_tools.sh "$SPIRV_TOOLS_REF" src/vulkan/dxvm/lib
+          for name in SPIRV-Tools SPIRV-Tools-opt SPIRV-Tools-link SPIRV-Tools-diff; do
+            test -f "src/vulkan/dxvm/lib/lib$name.a"
+          done
+
+      # ---------------------------------------------------------------------
+      # Mesa: depth-1 fetch of the pinned revision, then the patch series.
+      # ---------------------------------------------------------------------
+      - name: Fetch Mesa
+        run: |
+          set -euo pipefail
+          revision="$(cat patches/mesa-revision.txt | tr -d '[:space:]')"
+          echo "Mesa revision $revision"
+          git init --quiet "$MESA_DIR"
+          git -C "$MESA_DIR" remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          /usr/bin/time -f 'mesa fetch elapsed %E' \
+            git -C "$MESA_DIR" fetch --quiet --depth 1 origin "$revision"
+          git -C "$MESA_DIR" checkout --quiet --detach FETCH_HEAD
+          git -C "$MESA_DIR" rev-parse HEAD
+
+      - name: Apply the DXVM patch series
+        run: |
+          set -euo pipefail
+          git -C "$MESA_DIR" config user.email "ci@dxvm.invalid"
+          git -C "$MESA_DIR" config user.name "DXVM CI"
+          # git -C changes directory, so the patch paths must be absolute.
+          /usr/bin/time -f 'git am elapsed %E' \
+            git -C "$MESA_DIR" am "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch
+
+      - name: Overlay the repository sources
+        run: |
+          set -euo pipefail
+          # Same as the local recipe (`cp -a DXVM/src/vulkan/dxvm mesa/src/vulkan/`):
+          # the repository tree wins, files the patch series added stay.
+          rsync -a src/vulkan/dxvm/ "$MESA_DIR/src/vulkan/dxvm/"
+          git -C "$MESA_DIR" status --short | head -40
+
+      # ---------------------------------------------------------------------
+      # X11/XCB/libdrm/zlib link stubs.
+      #
+      # The documented Android build uses -Dplatforms=android,x11. On Android
+      # those libraries live in the imagefs at runtime, so the build only needs
+      # their headers plus empty shared objects that record DT_NEEDED entries.
+      # src/vulkan/dxvm/meson.build additionally hardcodes
+      # -L/tmp/opencode/x11-stubs, so that path is provided too.
+      # ---------------------------------------------------------------------
+      - name: Prepare X11 pkg-config stubs
+        run: |
+          set -euo pipefail
+          mkdir -p "$X11_STUB_DIR" "$X11_PC_DIR"
+          cat > "$RUNNER_TEMP/gen_x11_stubs.sh" <<'STUBS'
+          # Empty aarch64 shared objects: on Android these libraries live in the
+          # imagefs at runtime, so the build only needs the DT_NEEDED record and
+          # headers. name:lib:version, mirroring the local verified build.
+          for entry in drm:drm:2.4.134 xcb:xcb:1.16 xcb-dri3:xcb-dri3:1.16 \
+                       xcb-present:xcb-present:1.16 xcb-randr:xcb-randr:1.16 \
+                       xcb-shm:xcb-shm:1.16 xcb-sync:xcb-sync:1.16 \
+                       xcb-xfixes:xcb-xfixes:1.16 x11:X11:1.7 \
+                       x11-xcb:X11-xcb:1.16 xext:Xext:1.3 xrandr:Xrandr:1.5 \
+                       xshmfence:xshmfence:1.1 zlib:z:1.3; do
+            name="${entry%%:*}"; rest="${entry#*:}"; lib="${rest%%:*}"; version="${rest##*:}"
+            echo 'int dxvm_x11_stub;' | "$NDK_TOOLCHAIN/bin/aarch64-linux-android33-clang" \
+              --target=aarch64-linux-android33 --sysroot="$NDK_SYSROOT" \
+              -resource-dir="$NDK_RESOURCE_DIR" \
+              -shared -fPIC -nostdlib -o "$X11_STUB_DIR/lib$lib.so" -x c -
+            cat > "$X11_PC_DIR/$name.pc" <<EOF
+          prefix=/usr
+          includedir=/usr/include
+          libdir=$X11_STUB_DIR
+
+          Name: $name
+          Description: DXVM build stub for $name
+          Version: $version
+          Cflags: -I\${includedir}
+          Libs: -L\${libdir} -l$lib
+          EOF
+          done
+          STUBS
+          /usr/bin/time -f 'x11 stubs elapsed %E' bash "$RUNNER_TEMP/gen_x11_stubs.sh"
+          # The patched src/vulkan/dxvm/meson.build hardcodes this -L path.
+          mkdir -p /tmp/opencode
+          ln -sfn "$X11_STUB_DIR" /tmp/opencode/x11-stubs
+          ls -l "$X11_STUB_DIR" "$X11_PC_DIR"
+
+      # ---------------------------------------------------------------------
+      # ccache: restore before any compilation, save at job end.
+      # The key covers the Mesa revision, the DXVM source tree, the compiler
+      # and the build flags, so a stale cache cannot silently change output.
+      # ---------------------------------------------------------------------
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ runner.os }}-${{ hashFiles('patches/mesa-revision.txt') }}-${{ hashFiles('src/vulkan/dxvm/**') }}-${{ steps.versions.outputs.clang }}-${{ hashFiles('scripts/meson-android-aarch64.txt.in', 'scripts/gen_android_cross_file.sh', '.github/workflows/build.yml') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ hashFiles('patches/mesa-revision.txt') }}-
+
+      - name: Generate the Android cross-file
+        run: |
+          set -euo pipefail
+          # Configure-time link tests must not see
+          # --unresolved-symbols=ignore-all, or they report symbols Android does
+          # not have (see docs/build.md, verified local recipe). The final link
+          # does not need the flag either: -Db_lundef=false is enough for the
+          # empty XCB/DRM stubs.
+          DXVM_CC="$NDK_TOOLCHAIN/bin/aarch64-linux-android33-clang" \
+          DXVM_CXX="$NDK_TOOLCHAIN/bin/aarch64-linux-android33-clang++" \
+          DXVM_AR="$NDK_TOOLCHAIN/bin/llvm-ar" \
+          DXVM_STRIP="$NDK_TOOLCHAIN/bin/llvm-strip" \
+          DXVM_SYSROOT="$NDK_SYSROOT" \
+          DXVM_RESOURCE_DIR="$NDK_RESOURCE_DIR" \
+          DXVM_X11_PC_DIR="$X11_PC_DIR" \
+          DXVM_FUSE_LD=lld \
+          DXVM_UNRESOLVED_IGNORE_ALL=0 \
+          DXVM_CCACHE=1 \
+            bash scripts/gen_android_cross_file.sh build-android-cross.txt
+          cat build-android-cross.txt
+
+      - name: Build the WSI layer
+        run: |
+          set -euo pipefail
+          export DXVM_CC="$NDK_TOOLCHAIN/bin/aarch64-linux-android33-clang"
+          export DXVM_SYSROOT="$NDK_SYSROOT"
+          export DXVM_RESOURCE_DIR="$NDK_RESOURCE_DIR"
+          export DXVM_LAYER_OUT="$GITHUB_WORKSPACE/build-wsi/libdxvm_wsi_layer.so"
+          /usr/bin/time -f 'wsi layer elapsed %E' bash scripts/build_wsi_layer.sh
+          ls -l "$DXVM_LAYER_OUT"
+
+      - name: Configure the wrapper
+        run: |
+          set -euo pipefail
+          /usr/bin/time -f 'meson setup elapsed %E' \
+            meson setup "$BUILD_DIR" \
+              --cross-file build-android-cross.txt \
+              -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
+              -Dgles1=false -Dgles2=false -Dvulkan-layers= -Dtools= \
+              -Dplatforms=android,x11 -Dandroid-stub=true \
+              -Dandroid-libbacktrace=disabled -Dplatform-sdk-version=35 \
+              -Dllvm=false -Dpanfrost-rust=false -Dgallium-rusticl=false \
+              -Dshader-cache=false -Db_lundef=false \
+              -Degl=disabled \
+              -Ddxvm-patched-spirv-tools="${DXVM_PATCHED_SPIRV_TOOLS:-false}"
+
+      - name: Build the wrapper
+        run: |
+          set -euo pipefail
+          # -Db_lundef=false already lets the XCB/DRM stubs stay unresolved, so
+          # the link does not need --unresolved-symbols=ignore-all. Adding it
+          # back through `meson configure` is not an option: that re-runs the
+          # configure checks with the flag, which is the trap docs/build.md
+          # describes.
+          /usr/bin/time -f 'wrapper link elapsed %E' \
+            ninja -C "$BUILD_DIR" -j"$(nproc)" src/vulkan/dxvm/libvulkan_wrapper.so
+          ls -l "$BUILD_DIR/src/vulkan/dxvm/libvulkan_wrapper.so"
+
+      - name: ccache statistics
+        run: ccache -s
+
+      # ---------------------------------------------------------------------
+      # Contract tests run before packaging so a broken tree fails fast.
+      # ---------------------------------------------------------------------
+      - name: Run the DXVM contract tests
+        env:
+          DXVM_MESA_ROOT: ${{ env.MESA_DIR }}
+          DXVM_BUILD_DIR: ${{ env.BUILD_DIR }}
+          DXVM_SO: ${{ env.BUILD_DIR }}/src/vulkan/dxvm/libvulkan_wrapper.so
+          DXVM_SPIRV_OPT_LIB: ${{ github.workspace }}/src/vulkan/dxvm/lib/libSPIRV-Tools-opt.a
+        run: |
+          set -euo pipefail
+          # test_feature_spoof_required.py uses TemporaryDirectory(dir="/tmp/opencode").
+          mkdir -p /tmp/opencode
+          if [ "${DXVM_PATCHED_SPIRV_TOOLS:-false}" != "true" ]; then
+            echo "::warning::building with upstream SPIRV-Tools: tests/dxvm/test_spirv_lowering_enabled.py requires the patched Mali passes and will fail. Set the repository variables DXVM_SPIRV_TOOLS_URL and DXVM_PATCHED_SPIRV_TOOLS for a release build."
+          fi
+          status=0
+          for test in tests/dxvm/*.py; do
+            echo "::group::$test"
+            /usr/bin/time -f "$test elapsed %E" python3 "$test" || {
+              echo "::error file=$test::contract test failed"
+              status=1
+            }
+            echo "::endgroup::"
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "one or more contract tests failed" >&2
+            exit 1
+          fi
+
+      - name: Resolve the brand version
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^#define DXVM_BRAND_VERSION "\(.*\)"/\1/p' src/vulkan/dxvm/dxvm_private.h)"
+          test -n "$version"
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+          echo "asset=dxvm-v$version.tzst" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Package the release
+        env:
+          DXVM_SO: ${{ env.BUILD_DIR }}/src/vulkan/dxvm/libvulkan_wrapper.so
+          DXVM_LAYER_SO: ${{ github.workspace }}/build-wsi/libdxvm_wsi_layer.so
+          DXVM_HELPERS: ${{ github.workspace }}/vendor/helpers
+        run: |
+          set -euo pipefail
+          export DXVM_SYSROOT_LIB="$NDK_SYSROOT/usr/lib/aarch64-linux-android"
+          export STRIP="$NDK_TOOLCHAIN/bin/llvm-strip"
+          asset="dxvm-v${{ steps.version.outputs.version }}.tzst"
+          /usr/bin/time -f 'package elapsed %E' \
+            python3 scripts/package_dxvm.py --out "$asset"
+          sha256sum "$asset" | tee "$asset.sha256"
+          ls -l "$asset" "$asset.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dxvm-v${{ steps.version.outputs.version }}
+          # The .tzst is already a compressed archive.
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            dxvm-v${{ steps.version.outputs.version }}.tzst
+            dxvm-v${{ steps.version.outputs.version }}.tzst.sha256
+
+  # A build never touches a release by itself. Uploading requires an explicit
+  # manual run with publish_release=true on a tag; a tag push only builds. The
+  # release gate is a real-game session, which no automation can pass.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/dxvm-v') && inputs.publish_release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dxvm-v${{ needs.build.outputs.version }}
+
+      - name: Upload the package to the tag release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          asset="dxvm-v${{ needs.build.outputs.version }}.tzst"
+          ls -l "$asset" "$asset.sha256"
+          gh release upload "$TAG" "$asset" "$asset.sha256" \
+            --repo "$GITHUB_REPOSITORY" --clobber

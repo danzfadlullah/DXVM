@@ -1,0 +1,33 @@
+# Template for the Android aarch64 Meson cross-file.
+#
+# Do not edit by hand: render it with scripts/gen_android_cross_file.sh.
+# scripts/meson-android-aarch64.txt is this template rendered with the local
+# defaults (/tmp/opencode/... paths), so local Meson invocations keep working;
+# CI renders its own copy into build-android-cross.txt.
+#
+# The generator documents every input and substitutes each placeholder below
+# (compiler argv, binutils, link flags, pkg-config search path). The comments
+# in this file are copied into the rendered cross-file as well.
+
+[binaries]
+c = [@C_ENTRIES@]
+cpp = [@CPP_ENTRIES@]
+ar = '@AR@'
+strip = '@STRIP@'
+pkg-config = 'pkg-config'
+
+[built-in options]
+c_args = ['-fPIC']
+cpp_args = ['-fPIC', '-stdlib=libc++']
+c_link_args = [@C_LINK_ARGS@]
+cpp_link_args = [@CPP_LINK_ARGS@]
+
+[properties]
+needs_exe_wrapper = true
+pkg_config_libdir = [@PKG_CONFIG_LIBDIR@]
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'

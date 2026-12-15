@@ -1,3 +1,14 @@
+# Template for the Android aarch64 Meson cross-file.
+#
+# Do not edit by hand: render it with scripts/gen_android_cross_file.sh.
+# scripts/meson-android-aarch64.txt is this template rendered with the local
+# defaults (/tmp/opencode/... paths), so local Meson invocations keep working;
+# CI renders its own copy into build-android-cross.txt.
+#
+# The generator documents every input and substitutes each placeholder below
+# (compiler argv, binutils, link flags, pkg-config search path). The comments
+# in this file are copied into the rendered cross-file as well.
+
 [binaries]
 c = ['clang-18', '--target=aarch64-linux-android33', '--sysroot=/tmp/opencode/android-sysroot/sysroot', '-resource-dir=/tmp/opencode/android-clang-resource']
 cpp = ['clang++-18', '--target=aarch64-linux-android33', '--sysroot=/tmp/opencode/android-sysroot/sysroot', '-resource-dir=/tmp/opencode/android-clang-resource', '-stdlib=libc++']
