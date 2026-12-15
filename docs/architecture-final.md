@@ -11,7 +11,7 @@ PanVK/Mesa). Angka gate ada di §9.
 ## 1. Prinsip inti
 
 1. **Setiap tipe objek Vulkan punya pemilik DXVM**, berupa struct driver dengan
-   state DXVM (handle downstream, registry, staging) — bukan lagi tabel hash
+   state DXVM (handle downstream, registry, staging), bukan lagi tabel hash
    handle-telanjang yang tersebar.
 2. **Handle yang dilihat aplikasi tetap handle downstream.** Aplikasi tidak
    pernah menerima pointer internal DXVM; `dispatch_handle` di objek DXVM sama
@@ -50,7 +50,7 @@ runtime; `tracking` berarti objek hanya menyimpan state DXVM.
 | `VkEvent` | `dxvm_event` | tracking | 4/1 |
 | `VkDeviceMemory` | `dxvm_device_memory` | `vk_device_memory` | 4/2 |
 | `VkImage`, `VkBuffer` | `dxvm_image`, `dxvm_buffer` | `vk_image`, `vk_buffer` | 4/3 |
-| `VkCommandPool`, `VkCommandBuffer` | `dxvm_command_pool`, `dxvm_command_buffer` | — | 1 (pra-fase) |
+| `VkCommandPool`, `VkCommandBuffer` | `dxvm_command_pool`, `dxvm_command_buffer` | tidak ada | 1 (pra-fase) |
 
 Objek yang dibuat driver downstream sendiri (pipeline/descriptor internal
 `vk_meta` PanVK) tidak melewati jalur ini sama sekali: ia memakai dispatch
@@ -61,15 +61,15 @@ meneruskan handle apa adanya.
 
 Dua kunci, sengaja dipisah:
 
-- `registry_mutex` — registry Fase 2–4: pool, set-layout, set, shader module,
+- `registry_mutex` untuk registry Fase 2–4: pool, set-layout, set, shader module,
   pipeline cache, pipeline, query pool, event.
-- `resource_mutex` — registry lama dan inventaris resource: `image_map`,
+- `resource_mutex` untuk registry lama dan inventaris resource: `image_map`,
   `buffer_map`, `command_pool_map`, `device_memory_list`,
   `command_buffer_list`, serta daftar staging/push pool.
 
 Alasannya bukan estetika: satu mutex bersama membuat pembuatan objek tracking
 di dalam jalur yang sudah memegang `resource_mutex` (mis. emulator push
-descriptor yang membuat pool) menunggu dirinya sendiri — `simple_mtx` Mesa
+descriptor yang membuat pool) menunggu dirinya sendiri, karena `simple_mtx` Mesa
 tidak rekursif. Gejalanya stall deterministik di device, bukan crash. Aturan
 yang dipegang: **tidak ada lookup/insert registry di bawah kunci yang sama
 yang dipakai pemanggil**, dan getter selalu mengambil kuncinya sendiri.
@@ -91,7 +91,7 @@ boleh memilih cabang emulasi hanya karena objek tracking ada. Cabang emulasi
  hanya sah bila DXVM pemilik mapping; selain itu unmap **wajib** diteruskan ke
 downstream. Tanpa aturan itu, unmap aplikasi ditelan, mapping downstream tetap
 hidup, dan `MapMemory` berikutnya pada memori yang sama gagal
-`VK_ERROR_MEMORY_MAP_FAILED` — gejalanya readback nol pada kasus setelah yang
+`VK_ERROR_MEMORY_MAP_FAILED`. Gejalanya readback nol pada kasus setelah yang
 pertama. Aturan ini ditegakkan `tests/dxvm/test_fallback_unmap_forward.py`.
 
 Destroy: objek memori melepas fd/mapping lalu meneruskan `FreeMemory` hanya
@@ -129,7 +129,7 @@ PanVK punya `VK_KHR_push_descriptor` native, Mali tidak. Karena itu:
   mengisi initial data dengan format blob downstream).
 - `CreateGraphicsPipelines` tetap memakai guard DX9 (batas 8 atribut
   instance-rate) untuk Mali dan downstream tak dikenal, dan melewatinya di
-  PanVK yang terbukti aman — menolak di PanVK justru merusak pembuatan
+  PanVK yang terbukti aman; menolak di PanVK justru merusak pembuatan
   vertex-input library GPL DXVK.
 
 ## 7. Gate per-driver yang berlaku sekarang
