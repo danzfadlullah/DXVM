@@ -4164,6 +4164,51 @@ DXVM_DestroyPipelineCache(VkDevice device,
    wdev->dispatch_table.DestroyPipelineCache(wdev->dispatch_handle, pipelineCache, pAllocator);
 }
 
+/* Fase 5 slice 2: pipeline-cache data entrypoints as own impls that
+ * unwrap the DXVM tracking handle to its downstream backing. */
+static VkPipelineCache
+dxvm_unwrap_pipeline_cache(struct dxvm_device *wdev, VkPipelineCache pipelineCache)
+{
+   if (!pipelineCache)
+      return VK_NULL_HANDLE;
+   struct dxvm_pipeline_cache *wcache = get_dxvm_pipeline_cache(wdev, pipelineCache);
+   return wcache ? wcache->dispatch_handle : pipelineCache;
+}
+
+DXVM_GetPipelineCacheData(VkDevice device,
+                          VkPipelineCache pipelineCache,
+                          size_t* pDataSize,
+                          void* pData)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   return wdev->dispatch_table.GetPipelineCacheData(wdev->dispatch_handle,
+                                                    dxvm_unwrap_pipeline_cache(wdev, pipelineCache),
+                                                    pDataSize, pData);
+}
+
+DXVM_MergePipelineCaches(VkDevice device,
+                         VkPipelineCache dstCache,
+                         uint32_t srcCacheCount,
+                         const VkPipelineCache* pSrcCaches)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   struct temporary_objects temp;
+   list_inithead(&temp.objects);
+   VkPipelineCache downstream_dst = dxvm_unwrap_pipeline_cache(wdev, dstCache);
+   const VkPipelineCache *downstream_srcs = pSrcCaches;
+   if (srcCacheCount > 0 && pSrcCaches) {
+      VkPipelineCache *srcs = TEMP_ARRAY(wdev, &temp, VkPipelineCache, srcCacheCount, pSrcCaches);
+      for (uint32_t i = 0; i < srcCacheCount; i++)
+         srcs[i] = dxvm_unwrap_pipeline_cache(wdev, srcs[i]);
+      downstream_srcs = srcs;
+   }
+   VkResult result = wdev->dispatch_table.MergePipelineCaches(wdev->dispatch_handle,
+                                                              downstream_dst, srcCacheCount,
+                                                              downstream_srcs);
+   free_temp_objects(&temp);
+   return result;
+}
+
 DXVM_DestroyShaderModule(VkDevice device,
                          VkShaderModule shaderModule,
                          const VkAllocationCallbacks* pAllocator)
