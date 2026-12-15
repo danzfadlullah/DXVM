@@ -2522,6 +2522,44 @@ DXVM_CmdCopyBuffer2(VkCommandBuffer commandBuffer,
    CHECKV(CmdCopyBuffer2(commandBuffer, pCopyBufferInfo));
 }
 
+/* Diag101: dump the staging head actually about to be copied (PanVK
+ * only, DXVM_STAGE_DUMP_DIAG). Reads only through the existing DXVM-side
+ * mapping (map_address + buffer memoryOffset from BindBufferMemory2);
+ * adds no downstream call and changes no behavior when disabled. */
+static void
+dxvm_dump_staging_head(struct dxvm_device *_device,
+                       VkBuffer srcBuffer,
+                       struct dxvm_image *wimg,
+                       const VkBufferImageCopy *pRegions,
+                       uint32_t regionCount,
+                       int decode_id)
+{
+   if (!CHECK_FLAG("DXVM_STAGE_DUMP_DIAG") ||
+       _device->physical->driver != DXVM_DRIVER_PANVK)
+      return;
+   struct dxvm_buffer *wbuf = get_dxvm_buffer(_device, srcBuffer);
+   struct dxvm_device_memory *wmem =
+      wbuf ? dxvm_device_memory_from_handle(_device, wbuf->memory) : NULL;
+   if (wbuf && wmem && wmem->map_address) {
+      const uint8_t *base = (const uint8_t *) wmem->map_address;
+      for (uint32_t ri = 0; ri < regionCount && ri < 4; ri++) {
+         const VkBufferImageCopy *r = &pRegions[ri];
+         uint64_t off = (uint64_t) wbuf->memoryOffset + r->bufferOffset;
+         if (off + 32 <= wmem->map_size) {
+            char hex[100] = {};
+            for (int hb = 0; hb < 32; hb++)
+               snprintf(hex + hb * 3, sizeof(hex) - hb * 3, "%02x ", base[off + hb]);
+            WLOGM("[STAGE-DUMP] fmt=%d decode=%d region=%u buf_off=%llu data=%s",
+                  (int) wimg->original_format, decode_id, ri,
+                  (unsigned long long) r->bufferOffset, hex);
+         }
+      }
+   } else {
+      WLOGM("[STAGE-DUMP] fmt=%d decode=%d NO-MAP wbuf=%p wmem=%p",
+            (int) wimg->original_format, decode_id, (void *) wbuf, (void *) wmem);
+   }
+}
+
 DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
                       VkBuffer srcBuffer,
                       VkImage dstImage,
@@ -2554,6 +2592,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
    }
 
    if (!wimg->is_bcn_emulated) {
+      dxvm_dump_staging_head(_device, srcBuffer, wimg, pRegions, regionCount, decode_id);
       // If no BCn emulation needed, just fall-through
       CHECKV(CmdCopyBufferToImage(commandBuffer, srcBuffer, dstImage, dstImageLayout, regionCount, pRegions));
       return;
