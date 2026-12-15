@@ -1,8 +1,38 @@
 #!/usr/bin/env python3
-"""DXVM_USE_RGBA8=1 enables physical RGBA8 AHB + virtual BGRA8 swapchain."""
+"""DXVM_USE_RGBA8=1 enables physical RGBA8 AHB + virtual BGRA8 swapchain.
+
+Mesa WSI sources now resolve from DXVM_MESA_ROOT instead of a hard-coded Mesa
+checkout.
+"""
+import os
 from pathlib import Path
 
-MESA_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_MESA_ROOT = Path("/tmp/opencode/mesa-branch")
+
+
+def skip(reason: str) -> None:
+    """Report a missing prerequisite and exit 0 without running assertions."""
+    print(f"SKIP: {reason}")
+    raise SystemExit(0)
+
+
+def mesa_root(*required: str) -> Path:
+    """Return the Mesa checkout holding every required relative path."""
+    env = os.environ.get("DXVM_MESA_ROOT")
+    root = Path(env) if env else DEFAULT_MESA_ROOT
+    missing = [rel for rel in required if not (root / rel).is_file()]
+    if missing:
+        skip(f"Mesa checkout {root} is missing {', '.join(missing)} "
+             f"(set DXVM_MESA_ROOT to a Mesa tree with the DXVM patches)")
+    return root
+
+
+MESA_ROOT = mesa_root(
+    "src/vulkan/wsi/wsi_common.h",
+    "src/vulkan/wsi/wsi_common.c",
+    "src/vulkan/wsi/wsi_common_x11.c",
+    "src/vulkan/wsi/wsi_common_ahardware_buffer.c",
+)
 
 h = (MESA_ROOT / "src/vulkan/wsi/wsi_common.h").read_text(errors="replace")
 assert "bool use_rgba8;" in h

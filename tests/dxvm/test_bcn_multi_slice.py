@@ -92,7 +92,17 @@ def test_accumulates_transcode_result(content: str) -> bool:
 
 
 def test_keeps_app_layer_and_depth(content: str) -> bool:
-    """The final copy keeps the application's layerCount and depth."""
+    """The final copy keeps the whole slice count for the image type.
+
+    The original bug clamped both the copy extent and the array-layer count to
+    1 unconditionally, so only slice 0 / layer 0 was ever copied. The guards
+    are now conditional on the image type instead: a 3D image copies every
+    depth slice (imageExtent.depth = slices while layerCount stays 1), and an
+    arrayed image copies every layer (imageSubresource.layerCount = slices
+    while depth stays 1). Either way the full slice count reaches the copy, so
+    the invariant is that each branch sets one field to 'slices' and the other
+    to 1, and no branch clamps both fields to 1.
+    """
     all_pass = True
 
     if "local_region = *region" not in content:
@@ -101,19 +111,56 @@ def test_keeps_app_layer_and_depth(content: str) -> bool:
     else:
         print("  Keeps local_region = *region: PASS")
 
-    overrides = [
-        "local_region.imageSubresource.layerCount = 1",
-        "local_region.imageExtent.depth = 1",
-    ]
+    # Several branches copy from a staging buffer; the ASTC transcode one is
+    # the region that follows 'local_region = *region' and sets a field to the
+    # slice count, so select that region rather than the first match.
+    FIELD = r"(?:imageExtent\.depth|imageSubresource\.layerCount)"
 
-    for pattern in overrides:
-        if pattern in content:
-            print(f"  Does not override with '{pattern}': FAIL - found")
-            all_pass = False
-        else:
-            print(f"  Does not override with '{pattern}': PASS")
+    def paired_branches(body):
+        branches = [b for b in re.split(r"[{}]", body) if b.strip()]
+        return [b for b in branches
+                if len(re.findall(rf"local_region\.{FIELD}\s*=", b)) == 2]
 
-    return all_pass
+    region_body = None
+    for match in re.finditer(
+            r"local_region = \*region(.*?)CmdCopyBufferToImage\(",
+            content, re.DOTALL):
+        body = match.group(1)
+        if "slices" in body and paired_branches(body):
+            region_body = body
+            break
+
+    if region_body is None:
+        print("  Sets both extent and layerCount per branch: FAIL - no branch "
+              "sets both fields together from the slice count")
+        return False
+    print("  Sets both extent and layerCount per branch: PASS")
+
+    paired = paired_branches(region_body)
+    values_ok = True
+    for branch in paired:
+        values = [v.strip() for v in
+                  re.findall(rf"local_region\.{FIELD}\s*=\s*([^;]+);", branch)]
+        if sorted(values) == ["1", "1"]:
+            print("  Does not clamp both fields to 1: FAIL - branch pins the "
+                  "copy to a single slice/layer")
+            values_ok = False
+        elif sorted(values) != ["1", "slices"]:
+            print(f"  Pairs one field to 'slices' and the other to '1': "
+                  f"FAIL - branch values {values}")
+            values_ok = False
+    if values_ok:
+        print("  Pairs one field to 'slices' and the other to '1', never 1/1: "
+              "PASS")
+
+    if re.search(rf"local_region\.{FIELD}\s*=\s*slices\s*;", region_body) is None:
+        print("  References 'slices' for the copied extent: FAIL - neither "
+              "field is set to the slice count")
+        values_ok = False
+    else:
+        print("  References 'slices' for the copied extent: PASS")
+
+    return all_pass and values_ok
 
 
 def test_resolves_remaining_array_layers(content: str) -> bool:

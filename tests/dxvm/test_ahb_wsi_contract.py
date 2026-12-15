@@ -5,17 +5,50 @@ Reads the Mesa WSI sources and asserts that the declarations required by the
 AHardwareBuffer swapchain path are present.  Later tasks append assertions
 here as the implementation grows, so this stays the single contract test.
 
+DXVM sources now resolve from this repo (ROOT) and Mesa WSI sources from
+DXVM_MESA_ROOT, instead of a hard-coded Mesa checkout.
+
 Usage:
     python3 /root/workspace/mesa/tests/dxvm/test_ahb_wsi_contract.py
 """
+import os
 import re
 from pathlib import Path
 
-MESA_ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_MESA_ROOT = Path("/tmp/opencode/mesa-branch")
+
+
+def skip(reason: str) -> None:
+    """Report a missing prerequisite and exit 0 without running assertions."""
+    print(f"SKIP: {reason}")
+    raise SystemExit(0)
+
+
+def mesa_root(*required: str) -> Path:
+    """Return the Mesa checkout holding every required relative path."""
+    env = os.environ.get("DXVM_MESA_ROOT")
+    root = Path(env) if env else DEFAULT_MESA_ROOT
+    missing = [rel for rel in required if not (root / rel).is_file()]
+    if missing:
+        skip(f"Mesa checkout {root} is missing {', '.join(missing)} "
+             f"(set DXVM_MESA_ROOT to a Mesa tree with the DXVM patches)")
+    return root
+
+
+MESA_ROOT = mesa_root(
+    "src/vulkan/wsi/wsi_common_private.h",
+    "src/vulkan/wsi/wsi_common.h",
+    "src/vulkan/wsi/meson.build",
+    "src/vulkan/wsi/wsi_common_ahardware_buffer.c",
+    "src/vulkan/wsi/wsi_common_x11.c",
+    "src/vulkan/wsi/wsi_common.c",
+)
 
 
 def source(relative_path: str) -> str:
-    return (MESA_ROOT / relative_path).read_text(errors="replace")
+    base = MESA_ROOT if relative_path.startswith("src/vulkan/wsi/") else ROOT
+    return (base / relative_path).read_text(errors="replace")
 
 
 private_h = source("src/vulkan/wsi/wsi_common_private.h")
@@ -329,18 +362,26 @@ assert "getpid()" in x11_c, \
 assert "x11_sync_fence_id(" in ahb_handshake, \
     "AHB image init must use PID-namespaced SYNC fence IDs"
 
-# DXVK should identify the ICD as DXVM(<GPU>) instead of the bare driver name.
+# DXVK should identify the ICD as DXVM(<GPU>) <version> instead of the bare
+# driver name, which is what the BCnBench adapter line reports. The name gained
+# the version suffix after this contract was first written.
 # DXVM_ORIGINAL_BRAND keeps the original wrapper spelling for A/B diagnostics.
-assert '"%s(%s)"' in phys_c, \
-    "physical device name must be prefixed with a brand plus (<GPU>)"
+assert '"%s(%s) %s"' in phys_c, \
+    "physical device name must be a brand prefix, (<GPU>) and the version"
 assert 'CHECK_FLAG("DXVM_ORIGINAL_BRAND")' in phys_c, \
     "original-brand diagnostic must be available without changing the default"
 
-# AHB is the default WSI path; the env var is still accepted for explicit
-# disable (0), but no longer needs to be set for normal use.
+# Mesa software WSI is the default path: the native AHardwareBuffer present
+# path intermittently froze the display under DXVK 3.1.1, so AHB is now opt-in
+# with DXVM_WSI_AHB=1 and unset/0 selects the software path. This contract was
+# inverted after it was first written (AHB used to be the default).
 instance_c = source("src/vulkan/dxvm/dxvm_instance.c")
-assert 'if (!ahb || strcmp(ahb, "1") == 0)' in instance_c, \
-    "DXVM_WSI_AHB must default to 1 when unset"
+assert 'if (ahb && strcmp(ahb, "1") == 0)' in instance_c, \
+    "DXVM_WSI_AHB=1 must opt into the native AHB path"
+assert 'if (!ahb || strcmp(ahb, "0") == 0)' in instance_c, \
+    "unset DXVM_WSI_AHB must select Mesa software WSI"
+assert 'setenv("MESA_VK_WSI_DEBUG", "sw", overwrite)' in instance_c, \
+    "software WSI default must set MESA_VK_WSI_DEBUG=sw"
 
 # Both switch sites in wsi_common.c must wire WSI_IMAGE_TYPE_AHB.
 common_c = source("src/vulkan/wsi/wsi_common.c")

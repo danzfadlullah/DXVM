@@ -9,18 +9,67 @@ table to catch that mistake before shipping.
 
 Usage:
     python3 test_dxvm_dispatch_duplicates.py <build-dir> <libvulkan_wrapper.so>
+
+With no arguments the build dir and library are resolved from DXVM_BUILD_DIR
+and DXVM_SO, or found inside DXVM_MESA_ROOT, instead of a hard-coded Mesa
+checkout.
 """
+import os
 import re
 import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
 
+DEFAULT_MESA_ROOT = Path("/tmp/opencode/mesa-branch")
+
 TABLES = (
     ("instance", "uint8_t"),
     ("physical_device", "uint8_t"),
     ("device", "uint16_t"),
 )
+
+
+def skip(reason: str) -> None:
+    """Report a missing prerequisite and exit 0 without running assertions."""
+    print(f"SKIP: {reason}")
+    raise SystemExit(0)
+
+
+def mesa_root(*required: str) -> Path:
+    """Return the Mesa checkout holding every required relative path."""
+    env = os.environ.get("DXVM_MESA_ROOT")
+    root = Path(env) if env else DEFAULT_MESA_ROOT
+    missing = [rel for rel in required if not (root / rel).is_file()]
+    if missing:
+        skip(f"Mesa checkout {root} is missing {', '.join(missing)} "
+             f"(set DXVM_MESA_ROOT to a Mesa tree with the DXVM patches)")
+    return root
+
+
+def fallback_build_dir() -> Path:
+    env = os.environ.get("DXVM_BUILD_DIR")
+    if env:
+        build = Path(env)
+        if not (build / "build.ninja").is_file():
+            skip(f"DXVM_BUILD_DIR={env} has no build.ninja")
+        return build
+    return mesa_root("build-dxvm-android/build.ninja") / "build-dxvm-android"
+
+
+def fallback_so() -> Path:
+    env = os.environ.get("DXVM_SO")
+    if env:
+        so = Path(env)
+        if not so.is_file():
+            skip(f"DXVM_SO={env} is not a file")
+        return so
+    env_root = os.environ.get("DXVM_MESA_ROOT")
+    root = Path(env_root) if env_root else DEFAULT_MESA_ROOT
+    if root.is_dir():
+        for hit in sorted(root.rglob("libvulkan_wrapper.so")):
+            return hit
+    skip(f"no libvulkan_wrapper.so under {root} (set DXVM_SO or DXVM_MESA_ROOT)")
 
 
 def defined_symbols(so: Path) -> set[str]:
@@ -61,12 +110,16 @@ def compaction_table(src: Path, table_type: str, c_type: str) -> list[int]:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
+    if len(sys.argv) == 1:
+        build = fallback_build_dir()
+        so = fallback_so()
+    elif len(sys.argv) == 3:
+        build = Path(sys.argv[1])
+        so = Path(sys.argv[2])
+    else:
         print(f"usage: {sys.argv[0]} <build-dir> <libvulkan_wrapper.so>", file=sys.stderr)
         return 2
 
-    build = Path(sys.argv[1])
-    so = Path(sys.argv[2])
     entry_src = build / "src/vulkan/dxvm/dxvm_entrypoints.c"
     dispatch_src = build / "src/vulkan/util/vk_dispatch_table.c"
 

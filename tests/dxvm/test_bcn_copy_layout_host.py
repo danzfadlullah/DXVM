@@ -6,18 +6,41 @@ arithmetic used for BCn uploads: block counts, row/image-height strides,
 per-slice pitch and the staging size covering every array layer and 3D
 depth slice.
 
+DXVM headers now resolve from this repo (ROOT) and the Vulkan headers from
+DXVM_MESA_ROOT, instead of a hard-coded Mesa checkout.
+
 Usage:
     python3 tests/dxvm/test_bcn_copy_layout_host.py
 """
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_MESA_ROOT = Path("/tmp/opencode/mesa-branch")
 
-MESA_ROOT = Path(__file__).resolve().parents[2]
-DXVM_DIR = MESA_ROOT / "src" / "vulkan" / "dxvm"
-INCLUDE_DIR = MESA_ROOT / "include"
+
+def skip(reason: str) -> None:
+    """Report a missing prerequisite and exit 0 without running assertions."""
+    print(f"SKIP: {reason}")
+    raise SystemExit(0)
+
+
+def mesa_root(*required: str) -> Path:
+    """Return the Mesa checkout holding every required relative path."""
+    env = os.environ.get("DXVM_MESA_ROOT")
+    root = Path(env) if env else DEFAULT_MESA_ROOT
+    missing = [rel for rel in required if not (root / rel).is_file()]
+    if missing:
+        skip(f"Mesa checkout {root} is missing {', '.join(missing)} "
+             f"(set DXVM_MESA_ROOT to a Mesa tree with the DXVM patches)")
+    return root
+
+
+DXVM_DIR = ROOT / "src" / "vulkan" / "dxvm"
+INCLUDE_DIR = mesa_root("include/vulkan/vulkan_core.h") / "include"
 
 HOST_SOURCE = r"""
 #include <stdint.h>
