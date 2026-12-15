@@ -10,6 +10,7 @@
 #include "vulkan/runtime/vk_command_pool.h"
 #include "vulkan/runtime/vk_buffer.h"
 #include "vulkan/runtime/vk_descriptor_set_layout.h"
+#include "vulkan/runtime/vk_device_memory.h"
 #include "vulkan/runtime/vk_pipeline_cache.h"
 #include "vulkan/runtime/vk_query_pool.h"
 #include "vulkan/runtime/vk_shader_module.h"
@@ -243,6 +244,10 @@ VK_DEFINE_HANDLE_CASTS(dxvm_command_buffer, vk.base, VkCommandBuffer,
                        VK_OBJECT_TYPE_COMMAND_BUFFER)
 
 struct dxvm_device_memory {
+   /* Fase 4 slice 2: Mesa base initialized from the original allocate
+    * info (by-value copy; see dxvm_device_memory_create). */
+   struct vk_device_memory vk;
+
    struct AHardwareBuffer *ahardware_buffer;
    struct dxvm_device *device;
    struct list_head link;

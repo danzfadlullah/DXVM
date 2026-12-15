@@ -295,6 +295,25 @@ dxvm_device_memory_create(struct dxvm_device *device,
    return VK_SUCCESS;
 }
 
+/* Fase 4 slice 2: initialize the embedded Mesa base from the original
+ * allocate info. vk_device_memory_create heap-allocates the base (and
+ * vk_device_memory_destroy frees the layout pointer itself), so copy the
+ * initialized base by value and free the temp — same pattern as the
+ * set-layout slice in fase 2. */
+static void
+dxvm_device_memory_init_base(struct dxvm_device *device,
+                             struct dxvm_device_memory *mem,
+                             const VkMemoryAllocateInfo *pAllocateInfo,
+                             const VkAllocationCallbacks *alloc)
+{
+   struct vk_device_memory *base =
+      vk_device_memory_create(&device->vk, pAllocateInfo, alloc, sizeof(struct vk_device_memory));
+   if (!base)
+      return;
+   mem->vk = *base;
+   vk_free2(&device->vk.alloc, alloc, base);
+}
+
 void
 dxvm_device_memory_destroy(struct dxvm_device_memory *mem) {
    dxvm_device_memory_reset(mem);
@@ -388,6 +407,7 @@ DXVM_AllocateMemory(VkDevice _device,
         goto out;
     }
     mem->alloc_size = pAllocateInfo->allocationSize;
+    dxvm_device_memory_init_base(device, mem, pAllocateInfo, pAllocator);
 
     if (debug) WLOGD("Trying dmabuf");
     result = dxvm_allocate_memory_dmabuf(device, pAllocateInfo,
@@ -438,6 +458,18 @@ fallback:
     if (debug) WLOGD("Dispatching to vkAllocateMemory (not emulating AllocateMemory)");
     result = CHECK(AllocateMemory(_device, &allocate_info, pAllocator, pMemory));
     if (debug) WLOGD("vkAllocateMemory returned %d", result);
+    if (result == VK_SUCCESS && pMemory && *pMemory) {
+       /* Fase 4 slice 2: fallback allocations get a tracking object too,
+        * so every app-visible memory handle is DXVM-owned. The object
+        * carries no fd/map state; destroy only forwards FreeMemory. */
+       struct dxvm_device_memory *fb_mem = NULL;
+       if (dxvm_device_memory_create(device, pAllocator, &fb_mem) == VK_SUCCESS) {
+          fb_mem->dispatch_handle = *pMemory;
+          fb_mem->alloc_size = allocate_info.allocationSize;
+          fb_mem->alloc = pAllocator ? pAllocator : &device->vk.alloc;
+          dxvm_device_memory_init_base(device, fb_mem, &allocate_info, pAllocator);
+       }
+    }
 
 tracking:
     if (result == VK_SUCCESS) {
