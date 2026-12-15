@@ -212,9 +212,23 @@ jobs:
           set -euo pipefail
           git -C "$MESA_DIR" config user.email "ci@dxvm.invalid"
           git -C "$MESA_DIR" config user.name "DXVM CI"
-          # git -C changes directory, so the patch paths must be absolute.
-          /usr/bin/time -f 'git am elapsed %E' \
-            git -C "$MESA_DIR" am "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch
+          # The series is mixed: 0001-0063 are git-format-patch mailboxes and
+          # 0064-0070 are plain diffs of files the overlay below replaces.
+          # `git am` on a plain diff fails with a misleading "empty ident name",
+          # so classify each file by its first line.
+          mailbox=0
+          plain=0
+          for p in "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch; do
+            if head -1 "$p" | grep -q '^From '; then
+              git -C "$MESA_DIR" am --quiet "$p"
+              mailbox=$((mailbox + 1))
+            else
+              git -C "$MESA_DIR" apply --whitespace=nowarn "$p"
+              plain=$((plain + 1))
+            fi
+          done
+          echo "patch series applied: $mailbox mailbox, $plain plain diffs"
+          git -C "$MESA_DIR" log --oneline -1
 
       - name: Overlay the repository sources
         run: |
