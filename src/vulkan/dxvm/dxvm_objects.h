@@ -10,6 +10,7 @@
 #include "vulkan/runtime/vk_command_pool.h"
 #include "vulkan/runtime/vk_buffer.h"
 #include "vulkan/runtime/vk_descriptor_set_layout.h"
+#include "vulkan/runtime/vk_pipeline_cache.h"
 #include "vulkan/runtime/vk_shader_module.h"
 #include "vulkan/runtime/vk_image.h"
 #include "vulkan/runtime/vk_log.h"
@@ -156,6 +157,7 @@ struct dxvm_device {
     struct hash_table_u64* descriptor_set_layout_map;
     struct hash_table_u64* descriptor_set_map;
     struct hash_table_u64* shader_module_map;
+    struct hash_table_u64* pipeline_cache_map;
 
     struct dxvm_physical_device *physical;
     struct vk_device_dispatch_table dispatch_table;
@@ -441,6 +443,22 @@ struct dxvm_shader_module *dxvm_shader_module_create(struct dxvm_device *device,
                                                      const VkShaderModuleCreateInfo *pCreateInfo,
                                                      VkShaderModule dispatch_handle);
 void dxvm_shader_module_destroy(struct dxvm_device *device, struct dxvm_shader_module *obj);
+
+/* Fase 3 slice 3: pipeline caches as Mesa objects keyed by the downstream
+ * handle (app-visible handles unchanged). The embedded runtime cache is
+ * identity/lifetime bookkeeping only; the downstream cache remains the
+ * real pipeline cache and is what pipeline creation forwards to. */
+struct dxvm_pipeline_cache {
+   struct vk_pipeline_cache vk;
+
+   COMMON_FIELDS(VkPipelineCache);
+};
+
+struct dxvm_pipeline_cache *get_dxvm_pipeline_cache(struct dxvm_device *device, VkPipelineCache handle);
+struct dxvm_pipeline_cache *dxvm_pipeline_cache_create(struct dxvm_device *device,
+                                                       const VkPipelineCacheCreateInfo *pCreateInfo,
+                                                       VkPipelineCache dispatch_handle);
+void dxvm_pipeline_cache_destroy(struct dxvm_device *device, struct dxvm_pipeline_cache *obj);
 
 #ifdef __cplusplus
 }

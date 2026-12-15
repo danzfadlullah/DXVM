@@ -244,6 +244,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    device->descriptor_set_layout_map = _mesa_hash_table_u64_create(NULL);
    device->descriptor_set_map = _mesa_hash_table_u64_create(NULL);
    device->shader_module_map = _mesa_hash_table_u64_create(NULL);
+   device->pipeline_cache_map = _mesa_hash_table_u64_create(NULL);
 
    simple_mtx_init(&device->resource_mutex, mtx_plain);
    device->physical = physical_device;
@@ -1402,6 +1403,14 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
 
+   if (device->pipeline_cache_map) {
+      hash_table_u64_foreach(device->pipeline_cache_map, entry) {
+         struct dxvm_pipeline_cache *obj = (struct dxvm_pipeline_cache *) entry.data;
+         dxvm_pipeline_cache_destroy(device, obj);
+      }
+      _mesa_hash_table_u64_destroy(device->pipeline_cache_map);
+      device->pipeline_cache_map = NULL;
+   }
    if (device->shader_module_map) {
       hash_table_u64_foreach(device->shader_module_map, entry) {
          struct dxvm_shader_module *obj = (struct dxvm_shader_module *) entry.data;
@@ -4099,6 +4108,31 @@ if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
    return result;
 }
 
+DXVM_CreatePipelineCache(VkDevice device,
+                         const VkPipelineCacheCreateInfo* pCreateInfo,
+                         const VkAllocationCallbacks* pAllocator,
+                         VkPipelineCache* pPipelineCache)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   VkResult result = wdev->dispatch_table.CreatePipelineCache(wdev->dispatch_handle, pCreateInfo, pAllocator, pPipelineCache);
+   if (result == VK_SUCCESS && pPipelineCache && *pPipelineCache)
+      dxvm_pipeline_cache_create(wdev, pCreateInfo, *pPipelineCache);
+   return result;
+}
+
+DXVM_DestroyPipelineCache(VkDevice device,
+                          VkPipelineCache pipelineCache,
+                          const VkAllocationCallbacks* pAllocator)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   if (!pipelineCache)
+      return;
+   struct dxvm_pipeline_cache *wcache = get_dxvm_pipeline_cache(wdev, pipelineCache);
+   if (wcache)
+      dxvm_pipeline_cache_destroy(wdev, wcache);
+   wdev->dispatch_table.DestroyPipelineCache(wdev->dispatch_handle, pipelineCache, pAllocator);
+}
+
 DXVM_DestroyShaderModule(VkDevice device,
                          VkShaderModule shaderModule,
                          const VkAllocationCallbacks* pAllocator)
@@ -4472,8 +4506,15 @@ DXVM_CreateGraphicsPipelines(
       }
    }
    if (result == VK_SUCCESS) {
+      /* Fase 3 slice 3: forward the downstream backing cache handle. */
+      VkPipelineCache downstream_cache = pipelineCache;
+      if (pipelineCache) {
+         struct dxvm_pipeline_cache *wcache = get_dxvm_pipeline_cache(wdev, pipelineCache);
+         if (wcache)
+            downstream_cache = wcache->dispatch_handle;
+      }
       for (uint32_t i = 0; i < createInfoCount; i++)
-      result = CHECK(CreateGraphicsPipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+      result = CHECK(CreateGraphicsPipelines(device, downstream_cache, createInfoCount, create_infos, pAllocator, pPipelines));
    }
 
    for (uint32_t i = 0; i < chained_module_count; i++)
@@ -4513,8 +4554,16 @@ DXVM_CreateComputePipelines(
          chained_modules[chained_module_count++] = module;
    }
 
-   if (result == VK_SUCCESS)
-      result = CHECK(CreateComputePipelines(device, pipelineCache, createInfoCount, create_infos, pAllocator, pPipelines));
+   if (result == VK_SUCCESS) {
+      /* Fase 3 slice 3: forward the downstream backing cache handle. */
+      VkPipelineCache downstream_cache = pipelineCache;
+      if (pipelineCache) {
+         struct dxvm_pipeline_cache *wcache = get_dxvm_pipeline_cache(wdev, pipelineCache);
+         if (wcache)
+            downstream_cache = wcache->dispatch_handle;
+      }
+      result = CHECK(CreateComputePipelines(device, downstream_cache, createInfoCount, create_infos, pAllocator, pPipelines));
+   }
 
    for (uint32_t i = 0; i < chained_module_count; i++)
       CHECKV(DestroyShaderModule(device, chained_modules[i], NULL));

@@ -9,6 +9,7 @@
 // VkDescriptorSetLayout -> dxvm_descriptor_set_layout (Mesa base, fase 2 slice 2)
 // VkDescriptorSet -> dxvm_descriptor_set (tracking, fase 2 slice 4)
 // VkShaderModule -> dxvm_shader_module (Mesa base, fase 3 slice 1)
+// VkPipelineCache -> dxvm_pipeline_cache (Mesa base, fase 3 slice 3)
 
 #define MAKE_GET_FUNCTION(wtype, vtype, map) \
 struct wtype * get_##wtype(struct dxvm_device *device, vtype handle) { \
@@ -227,6 +228,62 @@ dxvm_shader_module_destroy(struct dxvm_device *device, struct dxvm_shader_module
    simple_mtx_lock(&device->resource_mutex);
    _mesa_hash_table_u64_remove(device->shader_module_map, (uint64_t) obj->dispatch_handle);
    simple_mtx_unlock(&device->resource_mutex);
+   vk_free2(&device->vk.alloc, NULL, obj);
+}
+
+MAKE_GET_FUNCTION(dxvm_pipeline_cache, VkPipelineCache, pipeline_cache_map);
+
+/* Fase 3 slice 3: the runtime helper allocates and initializes the base
+ * in place (vk_pipeline_cache_create_from_info), so the tracking object
+ * is allocated with the helper, mirroring vk_common_CreatePipelineCache
+ * but embedding the result as the tracking object's first member. */
+struct dxvm_pipeline_cache *
+dxvm_pipeline_cache_create(struct dxvm_device *device,
+                           const VkPipelineCacheCreateInfo *pCreateInfo,
+                           VkPipelineCache dispatch_handle)
+{
+   struct vk_pipeline_cache_create_info info = {
+      .pCreateInfo = pCreateInfo,
+      .force_enable = false,
+      .weak_ref = false,
+      .skip_disk_cache = true,
+   };
+   struct vk_pipeline_cache *base =
+      vk_pipeline_cache_create(&device->vk, &info, NULL);
+   if (!base)
+      return NULL;
+   struct dxvm_pipeline_cache *obj =
+      vk_zalloc2(&device->vk.alloc, NULL, sizeof(struct dxvm_pipeline_cache), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!obj) {
+      vk_pipeline_cache_destroy(base, NULL);
+      return NULL;
+   }
+   obj->vk = *base;
+   vk_free2(&device->vk.alloc, NULL, base);
+   obj->device = device;
+   obj->dispatch_handle = dispatch_handle;
+   list_inithead(&obj->staging_resources);
+   simple_mtx_init(&obj->resource_mutex, mtx_plain);
+   simple_mtx_lock(&device->resource_mutex);
+   static uint32_t obj_id = 0;
+   obj->obj_id = obj_id++;
+   _mesa_hash_table_u64_insert(device->pipeline_cache_map, (uint64_t) dispatch_handle, obj);
+   simple_mtx_unlock(&device->resource_mutex);
+   return obj;
+}
+
+void
+dxvm_pipeline_cache_destroy(struct dxvm_device *device, struct dxvm_pipeline_cache *obj)
+{
+   free_staging_resources_final(device, obj, &obj->staging_resources);
+   simple_mtx_destroy(&obj->resource_mutex);
+   simple_mtx_lock(&device->resource_mutex);
+   _mesa_hash_table_u64_remove(device->pipeline_cache_map, (uint64_t) obj->dispatch_handle);
+   simple_mtx_unlock(&device->resource_mutex);
+   /* The embedded base is a by-value copy; destroying it via the runtime
+    * helper would free the wrong pointer (see set-layout slice 2). The
+    * runtime cache created here holds no DXVM-side objects; freeing the
+    * tracking object is sufficient. */
    vk_free2(&device->vk.alloc, NULL, obj);
 }
 
