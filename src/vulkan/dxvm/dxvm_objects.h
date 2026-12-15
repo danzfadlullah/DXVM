@@ -158,6 +158,7 @@ struct dxvm_device {
     struct hash_table_u64* descriptor_set_map;
     struct hash_table_u64* shader_module_map;
     struct hash_table_u64* pipeline_cache_map;
+    struct hash_table_u64* pipeline_map;
 
     struct dxvm_physical_device *physical;
     struct vk_device_dispatch_table dispatch_table;
@@ -459,6 +460,25 @@ struct dxvm_pipeline_cache *dxvm_pipeline_cache_create(struct dxvm_device *devic
                                                        const VkPipelineCacheCreateInfo *pCreateInfo,
                                                        VkPipelineCache dispatch_handle);
 void dxvm_pipeline_cache_destroy(struct dxvm_device *device, struct dxvm_pipeline_cache *obj);
+
+/* Fase 3 slice 4: pipelines tracked as DXVM objects keyed by the
+ * downstream handle (app-visible handles unchanged). The runtime
+ * vk_pipeline base binds driver ops at init, so — like descriptor sets
+ * in fase 2 — this is a tracking object holding bind point and origin
+ * cache; adjustments/guards live in the native create path. */
+struct dxvm_pipeline {
+   COMMON_FIELDS(VkPipeline);
+
+   VkPipelineBindPoint bind_point;
+   VkPipelineCache cache;
+};
+
+struct dxvm_pipeline *get_dxvm_pipeline(struct dxvm_device *device, VkPipeline handle);
+struct dxvm_pipeline *dxvm_pipeline_create(struct dxvm_device *device,
+                                           VkPipelineBindPoint bind_point,
+                                           VkPipelineCache cache,
+                                           VkPipeline dispatch_handle);
+void dxvm_pipeline_destroy(struct dxvm_device *device, struct dxvm_pipeline *obj);
 
 #ifdef __cplusplus
 }

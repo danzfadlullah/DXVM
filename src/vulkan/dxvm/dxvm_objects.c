@@ -10,6 +10,7 @@
 // VkDescriptorSet -> dxvm_descriptor_set (tracking, fase 2 slice 4)
 // VkShaderModule -> dxvm_shader_module (Mesa base, fase 3 slice 1)
 // VkPipelineCache -> dxvm_pipeline_cache (Mesa base, fase 3 slice 3)
+// VkPipeline -> dxvm_pipeline (tracking, fase 3 slice 4)
 
 #define MAKE_GET_FUNCTION(wtype, vtype, map) \
 struct wtype * get_##wtype(struct dxvm_device *device, vtype handle) { \
@@ -284,6 +285,43 @@ dxvm_pipeline_cache_destroy(struct dxvm_device *device, struct dxvm_pipeline_cac
     * helper would free the wrong pointer (see set-layout slice 2). The
     * runtime cache created here holds no DXVM-side objects; freeing the
     * tracking object is sufficient. */
+   vk_free2(&device->vk.alloc, NULL, obj);
+}
+
+MAKE_GET_FUNCTION(dxvm_pipeline, VkPipeline, pipeline_map);
+
+struct dxvm_pipeline *
+dxvm_pipeline_create(struct dxvm_device *device,
+                     VkPipelineBindPoint bind_point,
+                     VkPipelineCache cache,
+                     VkPipeline dispatch_handle)
+{
+   struct dxvm_pipeline *obj =
+      vk_zalloc2(&device->vk.alloc, NULL, sizeof(struct dxvm_pipeline), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!obj)
+      return NULL;
+   obj->device = device;
+   obj->dispatch_handle = dispatch_handle;
+   obj->bind_point = bind_point;
+   obj->cache = cache;
+   list_inithead(&obj->staging_resources);
+   simple_mtx_init(&obj->resource_mutex, mtx_plain);
+   simple_mtx_lock(&device->resource_mutex);
+   static uint32_t obj_id = 0;
+   obj->obj_id = obj_id++;
+   _mesa_hash_table_u64_insert(device->pipeline_map, (uint64_t) dispatch_handle, obj);
+   simple_mtx_unlock(&device->resource_mutex);
+   return obj;
+}
+
+void
+dxvm_pipeline_destroy(struct dxvm_device *device, struct dxvm_pipeline *obj)
+{
+   free_staging_resources_final(device, obj, &obj->staging_resources);
+   simple_mtx_destroy(&obj->resource_mutex);
+   simple_mtx_lock(&device->resource_mutex);
+   _mesa_hash_table_u64_remove(device->pipeline_map, (uint64_t) obj->dispatch_handle);
+   simple_mtx_unlock(&device->resource_mutex);
    vk_free2(&device->vk.alloc, NULL, obj);
 }
 

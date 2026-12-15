@@ -1030,6 +1030,13 @@ dxvm_compat_CmdBindPipeline(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(dxvm_command_buffer, cmd, commandBuffer);
    cmd->last_bind_point = pipelineBindPoint;
+   /* Fase 3 slice 4: forward the downstream backing pipeline handle. */
+   VkPipeline downstream_pipeline = pipeline;
+   if (pipeline) {
+      struct dxvm_pipeline *wp = get_dxvm_pipeline(cmd->device, pipeline);
+      if (wp)
+         downstream_pipeline = wp->dispatch_handle;
+   }
    cmd->device->dispatch_table.CmdBindPipeline(cmd->dispatch_handle,
-                                               pipelineBindPoint, pipeline);
+                                               pipelineBindPoint, downstream_pipeline);
 }
