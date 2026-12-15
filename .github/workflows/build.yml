@@ -271,7 +271,7 @@ jobs:
           # Empty aarch64 shared objects: on Android these libraries live in the
           # imagefs at runtime, so the build only needs the DT_NEEDED record and
           # headers. name:lib:version, mirroring the local verified build.
-          for entry in drm:drm:2.4.134 xcb:xcb:1.16 xcb-dri3:xcb-dri3:1.16 \
+          for entry in libdrm:drm:2.4.134 xcb:xcb:1.16 xcb-dri3:xcb-dri3:1.16 \
                        xcb-present:xcb-present:1.16 xcb-randr:xcb-randr:1.16 \
                        xcb-shm:xcb-shm:1.16 xcb-sync:xcb-sync:1.16 \
                        xcb-xfixes:xcb-xfixes:1.16 x11:X11:1.7 \
