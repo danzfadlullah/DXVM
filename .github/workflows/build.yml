@@ -348,9 +348,12 @@ jobs:
       - name: Configure the wrapper
         run: |
           set -euo pipefail
+          # Both directories are passed explicitly: with one positional
+          # argument meson treats it as the source dir, because the workflow's
+          # working directory (the repository) has no meson.build.
           /usr/bin/time -f 'meson setup elapsed %E' \
-            meson setup "$BUILD_DIR" \
-              --cross-file build-android-cross.txt \
+            meson setup "$BUILD_DIR" "$MESA_DIR" \
+              --cross-file "$GITHUB_WORKSPACE/build-android-cross.txt" \
               -Dvulkan-drivers=dxvm -Dgallium-drivers= -Dopengl=false \
               -Dgles1=false -Dgles2=false -Dvulkan-layers= -Dtools= \
               -Dplatforms=android,x11 -Dandroid-stub=true \
