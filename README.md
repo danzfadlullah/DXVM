@@ -114,22 +114,27 @@ See the [gap matrix](docs/gap-matrix.md) and the [device probe](docs/device-prob
 
 Mesa software WSI is on by default; no `DXVM_WSI_AHB` entry is required. Set `DXVM_WSI_AHB=1` only for the native AHB present path.
 
-| Variable | Meaning |
-|---|---|
-| `DXVM_WSI_AHB` | `1` forces native AHB WSI (opt-in); `0` (default) uses Mesa software WSI |
-| `DXVM_BCN_LEGACY` | `1` uses the legacy compute-shader BCn path instead of the ASTC transcode |
-| `DXVM_BCN_PATH` | `full` (default): ASTC everywhere; `hybrid`: ASTC for 2D BCn, RGBA8 decode for array/3D; `pure`: legacy RGBA8/compute decode everywhere (same as `DXVM_BCN_LEGACY=1`) |
-| `DXVM_NO_ARRAY_RGBA` | `1` forces the full-ASTC path (same as `DXVM_BCN_PATH=full`) |
-| `DXVM_NO_BINDFLUSH` | `1` disables the pre-bind uniform-buffer descriptor flush (troubleshooting kill-switch) |
-| `DXVM_BCN_ASTC_DIAG` | `1` prints `[BCN-ASTC]` transcode markers |
-| `DXVM_BCN_ARTIFACTS` | `1` dumps transcode artifacts |
-| `ADRENOTOOLS_DRIVER_PATH` | Directory or file of the real Vulkan driver |
-| `ADRENOTOOLS_DRIVER_NAME` | Driver filename inside that directory |
-| `ADRENOTOOLS_HOOKS_PATH` | Directory with the adrenotools hook libraries |
-| `USE_VVL` | Enable the intercepted Vulkan Validation Layers path |
-| `DXVM_LOG_LEVEL` / `DXVM_CMD_LOG_LEVEL` | Debug logging only; unset for maximum FPS |
-| `DXVK_LOG_LEVEL` / `DXVK_HUD` | Debug and HUD only; unset for maximum FPS |
-| `MESA_LOG` / `MESA_LOG_FILE` | Optional Mesa WSI diagnostics |
+| Variable | Values | Meaning |
+|---|---|---|
+| `DXVM_WSI_AHB` | `1`, `0` (default) | `1` forces the native AHB present path; `0` or unset uses Mesa software WSI |
+| `DXVM_BCN_PATH` | `full` (default), `hybrid`, `pure` | `full`: every BCn texture is transcoded to ASTC. `pure`: CPU decode to RGBA8. `hybrid` is still parsed but currently lands on `full` |
+| `DXVM_BCN_LEGACY` | `1`, `0` (default) | `1` selects the legacy compute-shader path, same as `DXVM_BCN_PATH=pure` |
+| `DXVM_NO_ARRAY_RGBA` | `1`, `0` (default) | `1` forces `DXVM_BCN_PATH=full` |
+| `DXVM_NO_BINDFLUSH` | `1`, `0` (default) | `1` skips the uniform-buffer descriptor flush before graphics binds (troubleshooting kill-switch) |
+| `DXVM_BCN_ASTC_DIAG` | `1`, `0` (default) | `1` prints `[BCN-ASTC]` transcode markers |
+| `DXVM_BCN_ARTIFACTS` | `1`, `0` (default) | `1` writes transcode artifacts to disk |
+| `ADRENOTOOLS_DRIVER_PATH` | directory or file path | Where the real Vulkan driver is: a directory, or the driver file itself |
+| `ADRENOTOOLS_DRIVER_NAME` | driver file name, for example `libvulkan_panvk.so` | Name of the driver inside `ADRENOTOOLS_DRIVER_PATH` |
+| `ADRENOTOOLS_HOOKS_PATH` | directory path | Where the adrenotools hook libraries are |
+| `USE_VVL` | `1`, `0` (default) | `1` routes through the intercepted Vulkan Validation Layers |
+| `DXVM_LOG_LEVEL` | `error` (default), `trace`, `debug`, `verbose`, `all` | Wrapper log verbosity. Unset means `error`; any other value disables the log |
+| `DXVM_CMD_LOG_LEVEL` | `none` (default), `name`, `all` | Command log detail. `name` logs entrypoint names, `all` also dumps arguments and costs a lot of frame time |
+| `DXVK_HUD` | `0` (default), `1`, or a DXVK HUD list | DXVK heads-up display. Leave it unset for maximum frame rate |
+| `DXVK_LOG_LEVEL` | DXVK levels, for example `none`, `error`, `warn`, `info`, `debug` | DXVK log verbosity |
+| `MESA_LOG` | comma-separated Mesa debug flags, for example `wsi` | Mesa diagnostics |
+| `MESA_LOG_FILE` | file path | File that receives the Mesa log |
+
+Boolean variables read exactly `1` and `0`. Any other text, or leaving the variable unset, keeps the default.
 
 For a clean run, leave Environment Variables empty. Unset `DXVK_HUD`, `DXVK_LOG_LEVEL`, `DXVM_LOG_LEVEL`, and `DXVM_CMD_LOG_LEVEL`.
 

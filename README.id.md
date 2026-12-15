@@ -114,22 +114,27 @@ Lihat [matrix kekurangan](docs/gap-matrix.md) dan [hasil probe perangkat](docs/d
 
 WSI software Mesa aktif secara default; tidak perlu menambahkan `DXVM_WSI_AHB`. Setel `DXVM_WSI_AHB=1` hanya untuk jalur present AHB native.
 
-| Variabel | Fungsi |
-|---|---|
-| `DXVM_WSI_AHB` | `1` memaksa WSI AHB native (opt-in); `0` (default) memakai WSI software Mesa |
-| `DXVM_BCN_LEGACY` | `1` memakai jalur BCn compute shader lama, bukan transcode ASTC |
-| `DXVM_BCN_PATH` | `full` (default): ASTC di semua bentuk; `hybrid`: transcode ASTC untuk BCn 2D, decode RGBA8 untuk array/3D; `pure`: decode RGBA8/compute legacy di semua bentuk (sama seperti `DXVM_BCN_LEGACY=1`) |
-| `DXVM_NO_ARRAY_RGBA` | `1` memaksa jalur full-ASTC (sama seperti `DXVM_BCN_PATH=full`) |
-| `DXVM_NO_BINDFLUSH` | `1` menonaktifkan flush descriptor uniform-buffer sebelum bind (kill-switch troubleshooting) |
-| `DXVM_BCN_ASTC_DIAG` | `1` mencetak penanda transcode `[BCN-ASTC]` |
-| `DXVM_BCN_ARTIFACTS` | `1` men-dump artifact transcode |
-| `ADRENOTOOLS_DRIVER_PATH` | Direktori atau file driver Vulkan asli |
-| `ADRENOTOOLS_DRIVER_NAME` | Nama file driver di direktori tersebut |
-| `ADRENOTOOLS_HOOKS_PATH` | Direktori berisi library hook adrenotools |
-| `USE_VVL` | Aktifkan jalur Vulkan Validation Layers yang di-intercept |
-| `DXVM_LOG_LEVEL` / `DXVM_CMD_LOG_LEVEL` | Logging debug saja; matikan untuk FPS maksimal |
-| `DXVK_LOG_LEVEL` / `DXVK_HUD` | Debug dan HUD saja; matikan untuk FPS maksimal |
-| `MESA_LOG` / `MESA_LOG_FILE` | Diagnostik WSI Mesa opsional |
+| Variabel | Nilai | Fungsi |
+|---|---|---|
+| `DXVM_WSI_AHB` | `1`, `0` (default) | `1` memaksa jalur present AHB native; `0` atau tidak diset memakai WSI software Mesa |
+| `DXVM_BCN_PATH` | `full` (default), `hybrid`, `pure` | `full`: semua tekstur BCn ditranscode ke ASTC. `pure`: decode CPU ke RGBA8. `hybrid` masih diterima tetapi saat ini berakhir di `full` |
+| `DXVM_BCN_LEGACY` | `1`, `0` (default) | `1` memakai jalur compute shader lama, sama dengan `DXVM_BCN_PATH=pure` |
+| `DXVM_NO_ARRAY_RGBA` | `1`, `0` (default) | `1` memaksa `DXVM_BCN_PATH=full` |
+| `DXVM_NO_BINDFLUSH` | `1`, `0` (default) | `1` melewati flush descriptor uniform-buffer sebelum bind graphics (kill-switch troubleshooting) |
+| `DXVM_BCN_ASTC_DIAG` | `1`, `0` (default) | `1` mencetak penanda transcode `[BCN-ASTC]` |
+| `DXVM_BCN_ARTIFACTS` | `1`, `0` (default) | `1` menulis artifact transcode ke disk |
+| `ADRENOTOOLS_DRIVER_PATH` | path direktori atau file | Lokasi driver Vulkan asli: direktori, atau file drivernya langsung |
+| `ADRENOTOOLS_DRIVER_NAME` | nama file driver, misalnya `libvulkan_panvk.so` | Nama driver di dalam `ADRENOTOOLS_DRIVER_PATH` |
+| `ADRENOTOOLS_HOOKS_PATH` | path direktori | Lokasi library hook adrenotools |
+| `USE_VVL` | `1`, `0` (default) | `1` melewati Vulkan Validation Layers yang di-intercept |
+| `DXVM_LOG_LEVEL` | `error` (default), `trace`, `debug`, `verbose`, `all` | Tingkat detail log wrapper. Tidak diset berarti `error`; nilai lain mematikan log |
+| `DXVM_CMD_LOG_LEVEL` | `none` (default), `name`, `all` | Detail log perintah. `name` hanya nama entrypoint, `all` juga membuang argumen dan sangat membebani frame |
+| `DXVK_HUD` | `0` (default), `1`, atau daftar HUD DXVK | HUD DXVK. Biarkan kosong untuk FPS maksimal |
+| `DXVK_LOG_LEVEL` | level DXVK, misalnya `none`, `error`, `warn`, `info`, `debug` | Tingkat detail log DXVK |
+| `MESA_LOG` | flag debug Mesa dipisah koma, misalnya `wsi` | Diagnostik Mesa |
+| `MESA_LOG_FILE` | path file | Berkas tujuan log Mesa |
+
+Variabel boolean hanya membaca `1` dan `0`. Nilai lain, atau tidak diset, memakai default.
 
 Untuk pengujian bersih, biarkan Environment Variables kosong. Matikan `DXVK_HUD`, `DXVK_LOG_LEVEL`, `DXVM_LOG_LEVEL`, dan `DXVM_CMD_LOG_LEVEL`.
 
