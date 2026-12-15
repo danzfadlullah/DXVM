@@ -197,6 +197,10 @@ jobs:
           revision="$(cat patches/mesa-revision.txt | tr -d '[:space:]')"
           echo "Mesa revision $revision"
           git init --quiet "$MESA_DIR"
+          # `git am` creates commits, so it needs an author identity; a fresh
+          # runner has none and fails with "empty ident name".
+          git -C "$MESA_DIR" config user.name "dxvm-ci"
+          git -C "$MESA_DIR" config user.email "dxvm-ci@users.noreply.github.com"
           git -C "$MESA_DIR" remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
           /usr/bin/time -f 'mesa fetch elapsed %E' \
             git -C "$MESA_DIR" fetch --quiet --depth 1 origin "$revision"
