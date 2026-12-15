@@ -204,6 +204,14 @@ dispatch tetap dijalankan lebih dulu).
 - Dokumen ini menjelaskan wrapper; perilaku PanVK sendiri (decode/transcode BC)
   adalah milik driver tersebut.
 
+### 11.1 Transcode ETC2/EAC (ditunda, non-urgent)
+
+Skema transcode yang dipakai PanVK versi lowmem (BC1/2/3 ke ETC2, BC4/5 ke EAC, BC6H ke ASTC HDR) sudah dievaluasi dan **tidak** dijadikan default. Untuk BC2/3/5 ukuran bloknya sama dengan ASTC tetapi mutunya lebih rendah, BC6H sudah ASTC HDR di DXVM, dan BC7 tetap membutuhkan shadow 16 byte. Yang benar-benar untung hanya BC4: 16 byte menjadi 8 byte per blok.
+
+Menjalankannya berarti membangun encoder ETC2/EAC yang belum ada di DXVM (PanVK memakai shader pencarian sekitar 4 ribu baris, divalidasi bit-exact terhadap `texcompress_etc.c` Mesa), menurunkan mutu BC1/BC3/BC7, dan mengubah jalur default sehingga seluruh matriks BC di Mali perlu di-gate ulang. PanVK sendiri menyebut angkanya sebagai kompromi: BC1/BC3 warna 38,7 dB, alfa BC3 49,1 dB, BC4 49,3 dB terhadap decode BC exact.
+
+Bentuk yang disarankan bila nanti dikerjakan: jalur opt-in lewat env untuk BC4/BC5 ke EAC saja, default tetap ASTC, dengan pengukuran kasus BC4/BC5 di BCnBench plus delta mutu dan jejak memori.
+
 ## 12. Peta berkas
 
 | Berkas | Isi |
