@@ -149,6 +149,12 @@ struct dxvm_device {
 
     VkDevice dispatch_handle;
     simple_mtx_t resource_mutex;
+    /* Fase 5: dedicated lock for the Fase 2-4 tracking registries only.
+     * Held solely around the hash operation itself, never across
+     * downstream calls, so a thread stalled inside the driver on the
+     * legacy fault-looping allocate path cannot block registry inserts
+     * from other threads (observed as the GL courtyard stall). */
+    simple_mtx_t registry_mutex;
     struct list_head command_buffer_list;
     struct list_head device_memory_list;
 

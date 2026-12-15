@@ -250,6 +250,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    device->event_map = _mesa_hash_table_u64_create(NULL);
 
    simple_mtx_init(&device->resource_mutex, mtx_plain);
+   simple_mtx_init(&device->registry_mutex, mtx_plain);
    device->physical = physical_device;
 
    vk_device_dispatch_table_from_entrypoints(
@@ -1482,6 +1483,7 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
       device->dispatch_table.DestroyDevice(device->
          dispatch_handle, pAllocator);
    }
+   simple_mtx_destroy(&device->registry_mutex);
    simple_mtx_destroy(&device->resource_mutex);
    vk_device_finish(&device->vk);
    vk_free2(&device->vk.alloc, pAllocator, device);
