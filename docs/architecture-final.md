@@ -216,5 +216,5 @@ dispatch tetap dijalankan lebih dulu).
 | `src/vulkan/dxvm/dxvm_compat.c` | update deskriptor, substitusi null, bindflush, bind pipeline |
 | `src/vulkan/dxvm/dxvm_physical_device.c` | gate kemampuan/ekstensi per-driver, penjepitan API |
 | `src/vulkan/dxvm/dxvm_instance.c` | pemilihan jalur WSI per instance |
-| `docs/how-it-works.svg` | diagram lapisan |
+| `docs/architecture-final.svg` | diagram lapisan (game, penerjemah, DXVM ICD, downstream) |
 | `tests/dxvm/` | test kontrak host |

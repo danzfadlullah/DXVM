@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 580" width="1000" height="580" role="img" aria-label="Diagram: a Windows game's D3D or OpenGL calls are translated to Vulkan by DXVK, vkd3d-proton or Zink, pass through the DXVM ICD which owns one object per Vulkan type and forwards the downstream handle, and reach either the Mali blob or a PanVK downstream driver">
+  <style>
+    .panel { fill: #f7f9fc; stroke: #c9d4e2; stroke-width: 1.5; }
+    .box { fill: #ffffff; stroke: #b6c2d1; stroke-width: 1.5; }
+    .dxvm { fill: #eef4fb; stroke: #2f6fbf; stroke-width: 2; }
+    .label { font: 600 15px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #1c2430; }
+    .body { font: 400 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #46536a; }
+    .head { font: 600 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #2f6fbf; letter-spacing: 0.02em; }
+    .note { font: 400 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #5c6a7f; }
+    .link { stroke: #8fa2b8; stroke-width: 1.5; fill: none; }
+    .arrow { fill: #8fa2b8; }
+  </style>
+
+  <rect x="0" y="0" width="1000" height="580" fill="#ffffff"/>
+
+  <rect class="box" x="340" y="18" width="320" height="62" rx="6"/>
+  <text class="label" x="500" y="44" text-anchor="middle">Windows game</text>
+  <text class="body" x="500" y="64" text-anchor="middle">D3D9, D3D11, D3D12, OpenGL</text>
+
+  <path class="link" d="M500 80 L500 104"/>
+  <path class="arrow" d="M494 104 L500 114 L506 104 Z"/>
+
+  <rect class="box" x="170" y="114" width="200" height="54" rx="6"/>
+  <text class="label" x="270" y="137" text-anchor="middle">DXVK</text>
+  <text class="body" x="270" y="155" text-anchor="middle">D3D9, D3D11</text>
+
+  <rect class="box" x="400" y="114" width="200" height="54" rx="6"/>
+  <text class="label" x="500" y="137" text-anchor="middle">vkd3d-proton</text>
+  <text class="body" x="500" y="155" text-anchor="middle">D3D12</text>
+
+  <rect class="box" x="630" y="114" width="200" height="54" rx="6"/>
+  <text class="label" x="730" y="137" text-anchor="middle">Zink</text>
+  <text class="body" x="730" y="155" text-anchor="middle">OpenGL</text>
+
+  <path class="link" d="M270 168 L270 190 L500 190"/>
+  <path class="link" d="M500 168 L500 190"/>
+  <path class="link" d="M730 168 L730 190 L500 190"/>
+  <path class="link" d="M500 190 L500 208"/>
+  <path class="arrow" d="M494 208 L500 218 L506 208 Z"/>
+  <text class="note" x="618" y="186">Vulkan calls</text>
+
+  <rect class="dxvm" x="60" y="218" width="880" height="196" rx="8"/>
+  <text class="head" x="80" y="242">DXVM ICD (libvulkan_wrapper)</text>
+  <text class="body" x="80" y="262">Every object type has a DXVM owner. The handle the application sees is the downstream handle.</text>
+
+  <rect class="box" x="80" y="278" width="256" height="118" rx="6"/>
+  <text class="label" x="96" y="300">Own implementations</text>
+  <text class="body" x="96" y="322">Registry lookup per type,</text>
+  <text class="body" x="96" y="340">then forward the downstream</text>
+  <text class="body" x="96" y="358">handle: create, destroy,</text>
+  <text class="body" x="96" y="376">bind, copy, submit, present</text>
+
+  <rect class="box" x="356" y="278" width="256" height="118" rx="6"/>
+  <text class="label" x="372" y="300">Per-driver compatibility</text>
+  <text class="body" x="372" y="322">Mali blob only: BC transcode,</text>
+  <text class="body" x="372" y="340">bindflush, shader lowering,</text>
+  <text class="body" x="372" y="358">null descriptors, DX9 guard</text>
+  <text class="body" x="372" y="376">PanVK keeps native paths</text>
+
+  <rect class="box" x="632" y="278" width="288" height="118" rx="6"/>
+  <text class="label" x="648" y="300">Generated trampolines</text>
+  <text class="body" x="648" y="322">Entrypoints with no DXVM</text>
+  <text class="body" x="648" y="340">state forward unchanged.</text>
+  <text class="body" x="648" y="358">Query and event commands and</text>
+  <text class="body" x="648" y="376">pipeline cache data unwrap first</text>
+
+  <path class="link" d="M340 414 L340 440"/>
+  <path class="arrow" d="M334 440 L340 450 L346 440 Z"/>
+  <path class="link" d="M660 414 L660 440"/>
+  <path class="arrow" d="M654 440 L660 450 L666 440 Z"/>
+
+  <rect class="box" x="180" y="450" width="320" height="76" rx="6"/>
+  <text class="label" x="340" y="474" text-anchor="middle">Mali blob (proprietary)</text>
+  <text class="body" x="340" y="494" text-anchor="middle">No BC in hardware, so DXVM</text>
+  <text class="body" x="340" y="512" text-anchor="middle">advertises and transcodes BC</text>
+
+  <rect class="box" x="500" y="450" width="320" height="76" rx="6"/>
+  <text class="label" x="660" y="474" text-anchor="middle">PanVK (Mesa)</text>
+  <text class="body" x="660" y="494" text-anchor="middle">Native BC, robustness2 and</text>
+  <text class="body" x="660" y="512" text-anchor="middle">push descriptors, apiVersion 1.3</text>
+
+  <text class="note" x="500" y="556" text-anchor="middle">Presentation: Mesa software WSI over X11 by default; DXVM_WSI_AHB=1 opts into the native AHB present path.</text>
+</svg>

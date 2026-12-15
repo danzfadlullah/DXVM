@@ -237,7 +237,7 @@ dimiliki semaphore, bukan permanent sync).
   (generate ulang, audit unwrap yang tersisa hanya untuk command langka).
 - Hapus fallback yang tidak lagi terpakai (sinyal manual acquire sudah
   pensiun di fase 1; `temporary_objects` menyusut).
-- Dokumentasikan arsitektur final di `docs/how-it-works.svg` + README.
+- Dokumentasikan arsitektur final di `docs/architecture-final.svg` + README.
 
 ## 5. Gate kompatibilitas yang dipertahankan
 

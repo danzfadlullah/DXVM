@@ -13,11 +13,11 @@
 
 ## Apa ini
 
-DXVM berada di antara DXVK dan driver Mali asli. Ia menutupi fitur Vulkan yang tidak dibuka Mali, seperti tekstur block-compressed, clip dan cull distance, dual-source blend, dan multi-viewport, lalu meneruskan sisanya ke driver. Presentasi memakai WSI X11 dari Mesa (software secara default; WSI AHardwareBuffer native bersifat opt-in dengan `DXVM_WSI_AHB=1`).
+DXVM berada di antara DXVK dan driver sebenarnya, yaitu Mali blob atau PanVK. Ia adalah ICD bergaya driver Mesa: setiap objek Vulkan yang dieksposnya (sync, deskriptor, pipeline, shader module, image, buffer, memori, query, event) adalah objek Mesa milik DXVM dengan handle downstream sebagai pendukung. Ia menutupi fitur Vulkan yang tidak dibuka Mali, termasuk tekstur block-compressed, clip dan cull distance, dual-source blend, dan multi-viewport. Pada downstream PanVK ia mempertahankan jalur native PanVK dan tidak memaksakan emulasi Mali. Presentasi memakai WSI X11 dari Mesa, software secara default, dengan jalur AHardwareBuffer native sebagai opt-in lewat `DXVM_WSI_AHB=1`.
 
 DXVM bukan Vulkan layer. Loader melihatnya sebagai ICD, dan DXVM meneruskan kerja ke driver asli.
 
-![Cara DXVM berada di antara game dan driver Mali](docs/how-it-works.svg)
+![Panggilan D3D9, D3D11, D3D12, atau OpenGL sebuah game Windows diterjemahkan ke Vulkan, melewati DXVM ICD, lalu sampai ke driver Mali blob atau PanVK](docs/architecture-final.svg)
 
 ## Status
 

@@ -17,7 +17,7 @@ DXVM находится между DXVK и настоящим драйвером
 
 DXVM не является Vulkan layer. Loader видит его как ICD, а DXVM передаёт работу настоящему драйверу.
 
-![Как DXVM располагается между игрой и драйвером Mali](docs/how-it-works.svg)
+![Вызовы D3D9, D3D11, D3D12 или OpenGL из игры Windows преобразуются в Vulkan, проходят через DXVM ICD и достигают драйвера Mali или PanVK](docs/architecture-final.svg)
 
 ## Статус
 

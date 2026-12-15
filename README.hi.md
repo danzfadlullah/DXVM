@@ -17,7 +17,7 @@ DXVM, DXVK और असली Mali ड्राइवर के बीच ब�
 
 DXVM Vulkan layer नहीं है। Loader इसे ICD के रूप में देखता है, और DXVM काम असली ड्राइवर को फ़ॉरवर्ड करता है।
 
-![How DXVM fits between a game and the Mali driver](docs/how-it-works.svg)
+![Windows गेम के D3D9, D3D11, D3D12 या OpenGL कॉल Vulkan में बदले जाते हैं, DXVM ICD से गुज़रते हैं, और Mali blob या PanVK ड्राइवर तक पहुँचते हैं](docs/architecture-final.svg)
 
 ## स्थिति
 

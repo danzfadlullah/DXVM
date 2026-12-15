@@ -13,11 +13,11 @@
 
 ## What it is
 
-DXVM sits between DXVK and the real driver (the Mali blob, or PanVK). It is a native Mesa-style ICD: every Vulkan object it exposes — sync, descriptors, pipelines, shader modules, images, buffers, memory, queries, events — is a Mesa object owned by DXVM and backed by a downstream handle. It covers the Vulkan features Mali does not expose, such as block-compressed textures, clip and cull distance, dual-source blend, and multi-viewport; on a PanVK downstream it keeps PanVK's native paths instead of forcing Mali emulation. It presents through Mesa's X11 WSI (software by default; native AHardwareBuffer WSI is opt-in with `DXVM_WSI_AHB=1`).
+DXVM sits between DXVK and the real driver, which is either the Mali blob or PanVK. It is a native Mesa-style ICD: every Vulkan object it exposes (sync, descriptors, pipelines, shader modules, images, buffers, memory, queries, events) is a Mesa object owned by DXVM and backed by a downstream handle. It covers the Vulkan features Mali does not expose, including block-compressed textures, clip and cull distance, dual-source blend and multi-viewport. On a PanVK downstream it keeps PanVK's native paths instead of forcing Mali emulation onto it. It presents through Mesa's X11 WSI, software by default, with the native AHardwareBuffer path opt-in through `DXVM_WSI_AHB=1`.
 
 DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards work to the real driver.
 
-![How DXVM fits between a game and the downstream driver](docs/how-it-works.svg)
+![A Windows game's D3D9, D3D11, D3D12 or OpenGL calls are translated to Vulkan, pass through the DXVM ICD, and reach either the Mali blob or a PanVK downstream driver](docs/architecture-final.svg)
 
 ## Status
 

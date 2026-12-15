@@ -17,7 +17,7 @@
 
 DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM العمل إلى برنامج التشغيل الحقيقي.
 
-![موضع DXVM بين اللعبة وبرنامج Mali](docs/how-it-works.svg)
+![تُترجم استدعاءات D3D9 أو D3D11 أو D3D12 أو OpenGL من لعبة Windows إلى Vulkan، وتمر عبر DXVM ICD، ثم تصل إلى مشغل Mali أو PanVK](docs/architecture-final.svg)
 
 ## الحالة
 

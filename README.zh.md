@@ -17,7 +17,7 @@ DXVM 位于 DXVK 和真正的 Mali 驱动之间。它补齐 Mali 未开放的 Vu
 
 DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真正的驱动。
 
-![DXVM 在游戏与 Mali 驱动之间的位置](docs/how-it-works.svg)
+![Windows 游戏的 D3D9、D3D11、D3D12 或 OpenGL 调用被转换为 Vulkan，经过 DXVM ICD，最终到达 Mali blob 或 PanVK 驱动](docs/architecture-final.svg)
 
 ## 状态
 
