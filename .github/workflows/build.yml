@@ -75,6 +75,12 @@ jobs:
             libxshmfence-dev zlib1g-dev
           )
           sudo apt-get update
+          # The runner image carries a packages.microsoft.com source that
+          # intermittently answers 403 Forbidden, and its failure makes
+          # apt-get update return non-zero. Nothing here needs it.
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* 2>/dev/null || true
+          sudo apt-get update -o Acquire::Retries=3 \
+            || echo "::warning::apt-get update reported errors; continuing with existing lists"
           missing=()
           for p in "${packages[@]}"; do
             apt-cache show "$p" >/dev/null 2>&1 || missing+=("$p")
