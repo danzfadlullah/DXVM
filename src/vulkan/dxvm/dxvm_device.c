@@ -590,7 +590,11 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
       }
    }
 
-   simple_mtx_lock(&device->resource_mutex);
+   /* NOTE: do not hold resource_mutex across CreateDescriptorPool /
+    * AllocateDescriptorSets / DestroyDescriptorPool below: those own
+    * entrypoints record tracking objects and take the same
+    * non-recursive mutex, so holding it here self-deadlocks (DX12/Mali
+    * stall). The lock covers only the retire-list insert at the end. */
    for (uint32_t attempt = 0; attempt < 3 && pool == VK_NULL_HANDLE; attempt++) {
       VkDescriptorPoolSize sizes[16];
       const uint32_t scale = attempt == 0 ? 4096 : attempt == 1 ? 16384 : 65536;
@@ -629,14 +633,15 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
       /* Fase 2 slice 3: retire the tracked DXVM pool object created by
        * DXVM_CreateDescriptorPool above, instead of a separate
        * handle-only node. */
+      simple_mtx_lock(&device->resource_mutex);
       struct dxvm_descriptor_pool *wpool = get_dxvm_descriptor_pool(device, pool);
       if (wpool && !wpool->in_push_list) {
          list_addtail(&wpool->retire_link, dxvm_push_pool_list(device));
          wpool->in_push_list = true;
          device->push_desc_pool_count++;
       }
+      simple_mtx_unlock(&device->resource_mutex);
    }
-   simple_mtx_unlock(&device->resource_mutex);
 
    if (pool == VK_NULL_HANDLE) {
       WLOGE("Push descriptor emulation: pool allocation failed");
