@@ -38,11 +38,17 @@ dxvm_ensure_null_descriptors(struct dxvm_device *device)
    if (device->null_descriptors_ready)
       return;
 
-   simple_mtx_lock(&device->resource_mutex);
-   if (device->null_descriptors_ready) {
-      simple_mtx_unlock(&device->resource_mutex);
-      return;
-   }
+   /* Build the dummy resources WITHOUT holding resource_mutex: the
+    * create/allocate calls below record tracking objects and take the
+    * same non-recursive mutex, so holding it here can deadlock other
+    * threads' creates (observed as a GL stall in courtyard setup).
+    * Publish under the lock only (double-checked). */
+   VkBuffer dummy_buf = VK_NULL_HANDLE;
+   VkDeviceMemory dummy_buf_mem = VK_NULL_HANDLE;
+   VkImage dummy_img = VK_NULL_HANDLE;
+   VkDeviceMemory dummy_img_mem = VK_NULL_HANDLE;
+   VkImageView dummy_view = VK_NULL_HANDLE;
+   VkSampler dummy_sampler = VK_NULL_HANDLE;
 
    VkBufferCreateInfo buffer_ci = {
       .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -54,19 +60,19 @@ dxvm_ensure_null_descriptors(struct dxvm_device *device)
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
    };
    if (CHECK(CreateBuffer((VkDevice) device, &buffer_ci, NULL,
-                          &device->null_buffer)) == VK_SUCCESS) {
+                          &dummy_buf)) == VK_SUCCESS) {
       VkMemoryRequirements reqs;
       CHECKV(GetBufferMemoryRequirements((VkDevice) device,
-                                         device->null_buffer, &reqs));
+                                         dummy_buf, &reqs));
       VkMemoryAllocateInfo alloc = {
          .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
          .allocationSize = reqs.size,
          .memoryTypeIndex = dxvm_null_memory_type(device, reqs.memoryTypeBits),
       };
       if (CHECK(AllocateMemory((VkDevice) device, &alloc, NULL,
-                               &device->null_buffer_memory)) == VK_SUCCESS)
-         CHECK(BindBufferMemory((VkDevice) device, device->null_buffer,
-                                device->null_buffer_memory, 0));
+                               &dummy_buf_mem)) == VK_SUCCESS)
+         CHECK(BindBufferMemory((VkDevice) device, dummy_buf,
+                                dummy_buf_mem, 0));
    }
 
    VkImageCreateInfo image_ci = {
@@ -84,23 +90,23 @@ dxvm_ensure_null_descriptors(struct dxvm_device *device)
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
    };
    if (CHECK(CreateImage((VkDevice) device, &image_ci, NULL,
-                         &device->null_image)) == VK_SUCCESS) {
+                         &dummy_img)) == VK_SUCCESS) {
       VkMemoryRequirements reqs;
       CHECKV(GetImageMemoryRequirements((VkDevice) device,
-                                        device->null_image, &reqs));
+                                        dummy_img, &reqs));
       VkMemoryAllocateInfo alloc = {
          .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
          .allocationSize = reqs.size,
          .memoryTypeIndex = dxvm_null_memory_type(device, reqs.memoryTypeBits),
       };
       if (CHECK(AllocateMemory((VkDevice) device, &alloc, NULL,
-                               &device->null_image_memory)) == VK_SUCCESS) {
-         CHECK(BindImageMemory((VkDevice) device, device->null_image,
-                               device->null_image_memory, 0));
+                               &dummy_img_mem)) == VK_SUCCESS) {
+         CHECK(BindImageMemory((VkDevice) device, dummy_img,
+                               dummy_img_mem, 0));
 
          VkImageViewCreateInfo view = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-            .image = device->null_image,
+            .image = dummy_img,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
             .format = VK_FORMAT_R8G8B8A8_UNORM,
             .subresourceRange = {
@@ -110,7 +116,7 @@ dxvm_ensure_null_descriptors(struct dxvm_device *device)
             },
          };
          CHECK(CreateImageView((VkDevice) device, &view, NULL,
-                               &device->null_image_view));
+                               &dummy_view));
       }
    }
 
@@ -123,9 +129,18 @@ dxvm_ensure_null_descriptors(struct dxvm_device *device)
       .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
    };
    CHECK(CreateSampler((VkDevice) device, &sampler, NULL,
-                       &device->null_sampler));
+                       &dummy_sampler));
 
-   device->null_descriptors_ready = true;
+   simple_mtx_lock(&device->resource_mutex);
+   if (!device->null_descriptors_ready) {
+      device->null_buffer = dummy_buf;
+      device->null_buffer_memory = dummy_buf_mem;
+      device->null_image = dummy_img;
+      device->null_image_memory = dummy_img_mem;
+      device->null_image_view = dummy_view;
+      device->null_sampler = dummy_sampler;
+      device->null_descriptors_ready = true;
+   }
    simple_mtx_unlock(&device->resource_mutex);
 }
 
