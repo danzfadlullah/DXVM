@@ -161,7 +161,7 @@ BC/GL.
 
 ## 9. Validasi final
 
-Kandidat `dxvm-v0.5.20-rc1` (runtime = kandidat diag102 tanpa kode diagnostik).
+Rilis `dxvm-v0.6.0` (runtime = kandidat diag102 tanpa kode diagnostik).
 
 | API | PanVK | Mali |
 |---|---|---|

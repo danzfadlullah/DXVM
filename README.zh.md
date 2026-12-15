@@ -21,7 +21,7 @@ DXVM 不是 Vulkan layer。loader 将它视为 ICD，DXVM 将工作转发给真�
 
 ## 状态
 
-**v0.5.20** 是当前版本（DXVK 2.x/3.x 支持线）。
+**v0.6.0** 是当前版本（DXVK 2.x/3.x 支持线）。
 
 - **原生同步对象 (v0.5.20)。** `VkSemaphore` 和 `VkFence` 现为 DXVM 自有的 Mesa 对象，其永久同步由下游信号量或栅栏支持（见 `docs/architecture-native-driver.md` 第一阶段）。Mesa WSI 将其临时对象附加到 DXVM 自己的对象上，因此 acquire 信号量可原生信号，手动信号已移除。提交转换转发下游句柄，并丢弃对 WSI 临时对象的等待（其表示已信号）。已在 PanVK (DX9 32/0、DX11 69/3) 和 Mali blob 上验证，与 v0.5.15 基线相比无逐例回归。
 - **外部驱动 (PanVK) 支持仍为实验性 (v0.5.20)。** 在 PanVK 下游下，DXVM 现已达到原生基线结果（BCnBench DX9 32/0、DX11 69/3、DX12 93/1），但该路径仍属实验性：BC 纹理与管道创建依赖 DXVM 透传下的 PanVK 原生路径（Mali 专用着色器处理、描述符刷新与 DX9 管道防护仅限于需要的驱动），扩展广播按运行时 Android 允许集过滤以使严格的 Mesa 下游接受设备创建，且 WSI acquire 信号量通过 DXVM 自有的同步对象原生信号。PanVK 专有路径仍可能有粗糙之处（例如进程内首次冷编译较慢）；Mali blob 仍是主要验证目标。
@@ -51,13 +51,13 @@ DXVM 通过在上传时转换来在不支持 BC 的 Mali 上模拟 BCn 纹理。
 | `hybrid` | 2D 纹理使用完整 ASTC 转码；数组/3D BCn 纹理改为解码为 RGBA8 图像（BC6H 仍使用 ASTC）。 | 通过 RGBA8 图像保持全数组 SRV 采样可用，作为 ASTC 数组采样异常配置的备选。 | 数组/3D BCn 纹理内存为 4 倍；逐层 SRV 和 3D 采样在该驱动上仍损坏，因此目前没有可测量的优于 `full` 之处。 |
 | `pure` | 每个 BCn 纹理在 CPU 上解码为 RGBA8（BC6H 为 RGBA16F）；完全不使用 ASTC。 | 解码精确、无转码损失（BC5 边缘伪影消失）；在 ASTC 路径不可用时仍可工作。 | 内存最高（每 4x4 块 64 字节，BC6H 为 128 字节）；仍有旧版路径怪癖（`lifecycle`/`image_to_image` 用例失败）。 |
 
-已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.5.20`。
+已验证设备：Mali-G615 MC2（`vendorID 0x13b5`，`deviceID 0xb8a31030`），驱动 `v1.r44p1-01eac0...`，通过 WineVulkan 使用 Vulkan 1.3.247。DXVK 和 HUD 将设备识别为 `DXVM(Mali-G615 MC2) 0.6.0`。
 
 *DXVM 目前仅在上述设备上经过验证。在其他 Mali GPU 或驱动版本上的结果可能不同，应视为实验性；欢迎反馈你的观察结果。*
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.5.20.tzst`。
+1. 从 [Releases](https://github.com/danzfadlullah/DXVM/releases) 下载 `dxvm-v0.6.0.tzst`。
 2. 通过应用内的 Wrapper Manager 导入，或将 `usr/` 解压到容器的 imagefs 根目录。
 3. 为容器或游戏选择 **DXVM** 作为 Vulkan wrapper。
 
@@ -165,7 +165,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.20.tzst
+  --out dxvm-v0.6.0.tzst
 ```
 
 主机 smoke 构建以及 entrypoint、dispatch、contract 测试位于 `tests/dxvm/` 和 `scripts/verify_dxvm.sh`。
@@ -181,9 +181,9 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## 分支和发布
 
-- `main`：v0.5.20，DXVK 2.x/3.x 源码线。
+- `main`：v0.6.0，DXVK 2.x/3.x 源码线。
 - `mesa`：应用了 DXVM 补丁的完整 Mesa 树；用于构建 wrapper。
-- 发布标签 `dxvm-v0.5.20` 是当前版本。
+- 发布标签 `dxvm-v0.6.0` 是当前版本。
 
 ## 致谢和许可
 

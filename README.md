@@ -21,10 +21,10 @@ DXVM is not a Vulkan layer. The loader sees it as the ICD, and DXVM forwards wor
 
 ## Status
 
-**v0.5.20** is the current release (DXVK 2.x/3.x support line).
+**v0.6.0** is the current release (DXVK 2.x/3.x support line).
 
 - **Native sync objects (v0.5.20).** `VkSemaphore` and `VkFence` are now Mesa objects owned by DXVM whose permanent sync is backed by a downstream semaphore or fence (phase 1 of `docs/architecture-native-driver.md`). Mesa WSI attaches its temporary to DXVM's own objects, so the acquire semaphore is signalled natively and the manual signal is gone. Submit conversion forwards downstream handles and drops waits on WSI temporaries, which stand for already-signalled. Validated on PanVK (DX9 32/0, DX11 69/3) and on the Mali blob with no per-case regressions against the v0.5.15 baseline.
-- **Native-driver architecture complete (phases 1–5).** Every object type is now a Mesa object owned by DXVM with a downstream backing handle: sync (phase 1), descriptor pools/layouts/sets and the push-descriptor pool model (phase 2), shader modules/pipeline caches/pipelines with chained-module materialization on the native create path (phase 3), query pools/events, memory (both allocation paths tracked) and the image/buffer lifecycle (phase 4). Query/event command entrypoints and pipeline-cache data entrypoints are own implementations that unwrap handles instead of generated passthrough trampolines (phase 5). Per-driver gates are unchanged: Mali emulation where the blob needs it, native passthrough where PanVK/PanVK-capable downstreams provide it. See `docs/architecture-native-driver.md`.
+- **Native-driver architecture complete (v0.6.0, phases 1–5).** Every object type is now a Mesa object owned by DXVM with a downstream backing handle: sync (phase 1), descriptor pools/layouts/sets and the push-descriptor pool model (phase 2), shader modules/pipeline caches/pipelines with chained-module materialization on the native create path (phase 3), query pools/events, memory (both allocation paths tracked) and the image/buffer lifecycle (phase 4). Query/event command entrypoints and pipeline-cache data entrypoints are own implementations that unwrap handles instead of generated passthrough trampolines (phase 5). Two defects found while completing it are fixed in this release: a non-recursive-lock stall when a tracking object was created under the resource lock, and an unmap of fallback (PanVK) memory that never reached the downstream driver, which made every BC readback after the first come back zero. Per-driver gates are unchanged: Mali emulation where the blob needs it, native passthrough where PanVK-capable downstreams provide it. The as-built architecture is documented in `docs/architecture-final.md`.
 - **PanVK downstream is safe to use (v0.5.20).** DXVM detects a PanVK downstream and keeps its native paths instead of forcing Mali emulation onto it: robustness2 and BC features follow downstream capabilities, descriptor update/push templates stay native, the allocated-set `vkCmdPushDescriptorSetKHR` emulator is used only when the downstream driver lacks `VK_KHR_push_descriptor`, and push-pool teardown no longer destroys descriptor pools explicitly on PanVK (this fixes the DX12 teardown crash). Mali-specific shader passes, descriptor flushing and the DX9 pipeline guard stay gated to the drivers that need them, so the Mali blob path is unchanged. Validated end-to-end on Mali-G615 with BCnBench Run All: PanVK results now match the original-wrapper PanVK baseline exactly (DX9 32/0, DX11 69/3, DX12 93/1, GL 42/42, Vulkan 59/2; the remaining failures are baseline-known cases, not DXVM regressions). The Mali blob remains fully validated as before (GL 42/42).
 - **Legacy pure path repaired (v0.5.18).** The `pure` BCn path (CPU decode to RGBA8) again handles BC6H/BC7, odd sizes and 3D uploads correctly; BC7 sRGB views land on the sRGB format. Remaining pure-only quirks: `lifecycle`/`image_to_image` cases fail.
 - **BCn path selector (v0.5.17).** `DXVM_BCN_PATH=full|hybrid|pure` chooses the emulation path (default `full`); the hybrid RGBA8 route for array/3D textures remains opt-in for full-array SRV sampling, which the ASTC path also handles. Legacy aliases `DXVM_BCN_LEGACY=1` (=pure) and `DXVM_NO_ARRAY_RGBA=1` (=full) still work.
@@ -52,13 +52,13 @@ DXVM emulates BCn textures on Mali, which has no BC support, by converting them 
 | `hybrid` | 2D textures use the full ASTC transcode; arrayed/3D BCn textures are decoded to RGBA8 images instead (BC6H stays on ASTC). | Keeps full-array SRV sampling working through RGBA8 images, as a hedge for configurations where ASTC array sampling misbehaves. | 4x memory for array/3D BCn textures; per-layer SRV and 3D sampling remain broken on this driver, so no measured advantage over `full` today. |
 | `pure` | Every BCn texture is decoded to RGBA8 on the CPU (RGBA16F for BC6H); no ASTC anywhere. | Exact decode with no transcode loss (the BC5 edge artifact disappears); works where the ASTC path is unavailable. | Highest memory (64 bytes per 4x4 block, 128 for BC6H); legacy-path quirks remain (`lifecycle`/`image_to_image` cases fail). |
 
-Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.5.20`. The same device was also validated with a PanVK downstream driver (Mesa PanVK via `mali_kbase`), where DXVM now matches the original-wrapper PanVK baseline across the full BCnBench suite.
+Validated device: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 via WineVulkan. DXVK and HUDs see the device as `DXVM(Mali-G615 MC2) 0.6.0`. The same device was also validated with a PanVK downstream driver (Mesa PanVK via `mali_kbase`), where DXVM now matches the original-wrapper PanVK baseline across the full BCnBench suite.
 
 *DXVM is currently validated only on the device above. Results on other Mali GPUs or driver versions may differ and should be treated as experimental; please report what you observe.*
 
 ## Quick start
 
-1. Download `dxvm-v0.5.20.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Download `dxvm-v0.6.0.tzst` from [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Import it in the in-app Wrapper Manager, or extract `usr/` into the container imagefs root.
 3. Select **DXVM** as the Vulkan wrapper for the container or game.
 
@@ -167,7 +167,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.5.20.tzst
+  --out dxvm-v0.6.0.tzst
 ```
 
 Host smoke builds and the entrypoint, dispatch, and contract tests live in `tests/dxvm/` and `scripts/verify_dxvm.sh`.
@@ -183,9 +183,9 @@ Host smoke builds and the entrypoint, dispatch, and contract tests live in `test
 
 ## Branches and releases
 
-- `main`: v0.5.20, the DXVK 2.x/3.x source line.
+- `main`: v0.6.0, the DXVK 2.x/3.x source line.
 - `mesa`: full Mesa tree with the DXVM patches applied; this builds the wrapper.
-- Release tag `dxvm-v0.5.20` is the current release.
+- Release tag `dxvm-v0.6.0` is the current release.
 
 ## Credits and license
 
