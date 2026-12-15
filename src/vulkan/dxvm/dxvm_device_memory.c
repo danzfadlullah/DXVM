@@ -638,7 +638,13 @@ DXVM_UnmapMemory2(VkDevice _device,
    bool debug = should_log_memory_debug();
 
    mem = dxvm_device_memory_from_handle(device, pMemoryUnmapInfo->memory);
-   if (!mem) {
+   /* Only the placed-map path builds a DXVM-owned mapping, recorded in
+    * map_address. Fallback allocations are tracked objects too (PanVK has
+    * no memoryMapPlaced), so an existing object does not mean the mapping
+    * belongs to DXVM: such an unmap must reach the downstream driver,
+    * otherwise its mapping stays live and the next MapMemory of the same
+    * memory fails with VK_ERROR_MEMORY_MAP_FAILED. */
+   if (!mem || !mem->map_address) {
       if (debug) WLOGD("Unmapping mem %p without emulation", pMemoryUnmapInfo->memory);
       CHECKV(UnmapMemory(_device, pMemoryUnmapInfo->memory));
       return VK_SUCCESS;
