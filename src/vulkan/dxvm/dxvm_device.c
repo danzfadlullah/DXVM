@@ -4452,6 +4452,116 @@ DXVM_DestroyEvent(VkDevice device,
    wdev->dispatch_table.DestroyEvent(wdev->dispatch_handle, event, pAllocator);
 }
 
+/* Fase 5 slice 1: query/event command entrypoints as own impls that
+ * unwrap the DXVM tracking handle to its downstream backing before
+ * forwarding (previously generated passthrough trampolines). */
+static VkQueryPool
+dxvm_unwrap_query_pool(struct dxvm_device *wdev, VkQueryPool queryPool)
+{
+   if (!queryPool)
+      return VK_NULL_HANDLE;
+   struct dxvm_query_pool *wpool = get_dxvm_query_pool(wdev, queryPool);
+   return wpool ? wpool->dispatch_handle : queryPool;
+}
+
+static VkEvent
+dxvm_unwrap_event(struct dxvm_device *wdev, VkEvent event)
+{
+   if (!event)
+      return VK_NULL_HANDLE;
+   struct dxvm_event *we = get_dxvm_event(wdev, event);
+   return we ? we->dispatch_handle : event;
+}
+
+DXVM_GetQueryPoolResults(VkDevice device,
+                         VkQueryPool queryPool,
+                         uint32_t firstQuery,
+                         uint32_t queryCount,
+                         size_t dataSize,
+                         void* pData,
+                         VkDeviceSize stride,
+                         VkQueryResultFlags flags)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   return wdev->dispatch_table.GetQueryPoolResults(wdev->dispatch_handle,
+                                                    dxvm_unwrap_query_pool(wdev, queryPool),
+                                                    firstQuery, queryCount, dataSize,
+                                                    pData, stride, flags);
+}
+
+DXVM_CmdBeginQuery(VkCommandBuffer commandBuffer,
+                   VkQueryPool queryPool,
+                   uint32_t query,
+                   VkQueryControlFlags flags)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+   wcb->device->dispatch_table.CmdBeginQuery(wcb->dispatch_handle,
+                                              dxvm_unwrap_query_pool(wcb->device, queryPool),
+                                              query, flags);
+}
+
+DXVM_CmdEndQuery(VkCommandBuffer commandBuffer,
+                 VkQueryPool queryPool,
+                 uint32_t query)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+   wcb->device->dispatch_table.CmdEndQuery(wcb->dispatch_handle,
+                                            dxvm_unwrap_query_pool(wcb->device, queryPool),
+                                            query);
+}
+
+DXVM_CmdResetQueryPool(VkCommandBuffer commandBuffer,
+                       VkQueryPool queryPool,
+                       uint32_t firstQuery,
+                       uint32_t queryCount)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+   wcb->device->dispatch_table.CmdResetQueryPool(wcb->dispatch_handle,
+                                                  dxvm_unwrap_query_pool(wcb->device, queryPool),
+                                                  firstQuery, queryCount);
+}
+
+DXVM_CmdWriteTimestamp(VkCommandBuffer commandBuffer,
+                       VkPipelineStageFlagBits pipelineStage,
+                       VkQueryPool queryPool,
+                       uint32_t query)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+   wcb->device->dispatch_table.CmdWriteTimestamp(wcb->dispatch_handle, pipelineStage,
+                                                  dxvm_unwrap_query_pool(wcb->device, queryPool),
+                                                  query);
+}
+
+DXVM_CmdCopyQueryPoolResults(VkCommandBuffer commandBuffer,
+                             VkQueryPool queryPool,
+                             uint32_t firstQuery,
+                             uint32_t queryCount,
+                             VkBuffer dstBuffer,
+                             VkDeviceSize dstOffset,
+                             VkDeviceSize stride,
+                             VkQueryResultFlags flags)
+{
+   VK_FROM_HANDLE(dxvm_command_buffer, wcb, commandBuffer);
+   VkBuffer downstream_buf = dstBuffer;
+   if (dstBuffer) {
+      struct dxvm_buffer *wbuf = get_dxvm_buffer(wcb->device, dstBuffer);
+      if (wbuf)
+         downstream_buf = wbuf->dispatch_handle;
+   }
+   wcb->device->dispatch_table.CmdCopyQueryPoolResults(wcb->dispatch_handle,
+                                                       dxvm_unwrap_query_pool(wcb->device, queryPool),
+                                                       firstQuery, queryCount,
+                                                       downstream_buf, dstOffset, stride, flags);
+}
+
+DXVM_GetEventStatus(VkDevice device,
+                    VkEvent event)
+{
+   VK_FROM_HANDLE(dxvm_device, wdev, device);
+   return wdev->dispatch_table.GetEventStatus(wdev->dispatch_handle,
+                                               dxvm_unwrap_event(wdev, event));
+}
+
 DXVM_DestroyPipeline(VkDevice device,
                      VkPipeline pipeline,
                      const VkAllocationCallbacks* pAllocator)
