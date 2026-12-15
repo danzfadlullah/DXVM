@@ -221,20 +221,6 @@ DXVM_CreateImage(VkDevice _device,
          WLOGD("BCn->ASTC: Changing image (%dx%d) format from BCn: %d to ASTC: %d",
             pCreateInfo->extent.width, pCreateInfo->extent.height, original_format, new_format);
       }
-      /* Diag25/26: arrayed/3D BC images are created exactly like
-       * ASTC replacements (same usage/flags treatment) but with an
-       * RGBA8 format, isolating image creation from the legacy
-       * branch's usage/mutable additions. */
-      const bool array_rgba_diag = ((dxvm_bcn_path() == DXVM_BCN_PATH_HYBRID) && (pCreateInfo->arrayLayers > 1 || pCreateInfo->imageType == VK_IMAGE_TYPE_3D) && original_format != VK_FORMAT_BC6H_UFLOAT_BLOCK && original_format != VK_FORMAT_BC6H_SFLOAT_BLOCK);
-      if (array_rgba_diag) {
-         const bool orig_is_srgb =
-            original_format == VK_FORMAT_BC1_RGB_SRGB_BLOCK ||
-            original_format == VK_FORMAT_BC1_RGBA_SRGB_BLOCK ||
-            original_format == VK_FORMAT_BC2_SRGB_BLOCK ||
-            original_format == VK_FORMAT_BC3_SRGB_BLOCK ||
-            original_format == VK_FORMAT_BC7_SRGB_BLOCK;
-         new_format = orig_is_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-      }
       create_info->format = new_format;
       if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
          WLOGM("[BCN-IMG] fmt=%d->%d type=%d extent=%ux%ux%u mips=%u arrays=%u tiling=%d usage=0x%x flags=0x%x samples=%d",
@@ -245,14 +231,12 @@ DXVM_CreateImage(VkDevice _device,
       }
       /* ASTC emulated images support transfer + sampled.  Keep TRANSFER_SRC:
        * callers may still copy from the image (e.g. mip generation). */
-      if (!array_rgba_diag) {
       create_info->usage = (create_info->usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                                   VK_IMAGE_USAGE_SAMPLED_BIT))
                          | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                          | VK_IMAGE_USAGE_SAMPLED_BIT;
       create_info->flags &= 0xffffff7f;
-      }
       /* Diag experiment (DXVM_BCN_ARRAYIMG_DIAG): create arrayed
        * ASTC replacements without mutable-format/view-format list.
        * Plain RGBA arrays sample correctly through the same stack
@@ -261,13 +245,7 @@ DXVM_CreateImage(VkDevice _device,
        * is what the blob mishandles for arrayed ASTC images, this
        * path samples. UNORM-only views are unaffected. */
       const bool arrayimg_diag = CHECK_FLAG("DXVM_BCN_ARRAYIMG_DIAG") && create_info->arrayLayers > 1;
-      if (array_rgba_diag) {
-         /* Diag32: keep DXVK creation flags verbatim (incl. the
-          * mutable bit it set itself); clearing it (diag26/31)
-          * still sampled black. */
-         if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
-            WLOGM("[BCN-ARRAYIMG] arrays=%u mutable format preserved for RGBA replacement", create_info->arrayLayers);
-      } else if (arrayimg_diag) {
+      if (arrayimg_diag) {
          create_info->flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
          if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
             WLOGM("[BCN-ARRAYIMG] arrays=%u mutable format cleared for ASTC replacement", create_info->arrayLayers);
@@ -293,7 +271,7 @@ DXVM_CreateImage(VkDevice _device,
             {
                VkImageFormatListCreateInfo *ext = (VkImageFormatListCreateInfo *) pnext;
                if (ext->pViewFormats && ext->viewFormatCount != 0) {
-                  if (arrayimg_diag && !array_rgba_diag) {
+                  if (arrayimg_diag) {
                      ext->viewFormatCount = 0;
                      ext->pViewFormats = NULL;
                   } else {
@@ -371,61 +349,8 @@ DXVM_CreateImage(VkDevice _device,
    wimg->original_format = original_format;
    wimg->format = new_format;
    wimg->is_bcn_emulated = emulate_bcn;
-   wimg->is_bcn_array_rgba = emulate_bcn && ((dxvm_bcn_path() == DXVM_BCN_PATH_HYBRID) && (pCreateInfo->arrayLayers > 1 || pCreateInfo->imageType == VK_IMAGE_TYPE_3D) && original_format != VK_FORMAT_BC6H_UFLOAT_BLOCK && original_format != VK_FORMAT_BC6H_SFLOAT_BLOCK);
-   wimg->is_bcn_astc = emulate_bcn && dxvm_bcn_astc_enabled() && !wimg->is_bcn_array_rgba;
-   if (wimg->is_bcn_array_rgba)
-      WLOGM("[BCN-ARRAYRGBA] routed image fmt_out=%d arrays=%u type=%d", (int)new_format, pCreateInfo->arrayLayers, (int)pCreateInfo->imageType);
+   wimg->is_bcn_astc = emulate_bcn && dxvm_bcn_astc_enabled();
 
-   /* Diag experiment (DXVM_BCN_ARRAY_SPLIT_DIAG): also create one
-    * plain 2D replacement image per array layer. Per-layer SRV
-    * views are then served from those images (creation identical
-    * to the array replacement), which sampling handles like the
-    * proven 2D path; full-array views keep using the array image. */
-   if (wimg->is_bcn_array_rgba && CHECK_FLAG("DXVM_BCN_ARRAY_SPLIT_DIAG") &&
-       pCreateInfo->imageType == VK_IMAGE_TYPE_2D && pCreateInfo->arrayLayers > 1 &&
-       pCreateInfo->arrayLayers <= 16) {
-      VkImageCreateInfo linfo = *create_info;
-      linfo.arrayLayers = 1;
-      linfo.extent.depth = 1;
-      linfo.pNext = NULL;
-      linfo.flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-      for (uint32_t li = 0; li < pCreateInfo->arrayLayers; li++) {
-         VkImage limg = VK_NULL_HANDLE;
-         VkResult lr = CHECK(CreateImage(_device, &linfo, NULL, &limg));
-         if (lr != VK_SUCCESS || !limg) {
-            WLOGE("[BCN-SPLIT] layer image %u creation failed: %d", li, (int)lr);
-            break;
-         }
-         VkMemoryRequirements mreq;
-         CHECKV(GetImageMemoryRequirements(_device, limg, &mreq));
-         uint32_t mt = UINT32_MAX;
-         for (uint32_t mi = 0; mi < device->physical->memory_properties.memoryTypeCount; mi++) {
-            if ((mreq.memoryTypeBits & (1u << mi)) &&
-                (device->physical->memory_properties.memoryTypes[mi].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
-               mt = mi;
-               break;
-            }
-         }
-         if (mt == UINT32_MAX && mreq.memoryTypeBits)
-            mt = (uint32_t)__builtin_ctz(mreq.memoryTypeBits);
-         VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mreq.size, .memoryTypeIndex = mt };
-         VkDeviceMemory lmem = VK_NULL_HANDLE;
-         lr = CHECK(AllocateMemory(_device, &mai, NULL, &lmem));
-         if (lr == VK_SUCCESS && lmem != VK_NULL_HANDLE)
-            lr = CHECK(BindImageMemory(_device, limg, lmem, 0));
-         if (lr != VK_SUCCESS) {
-            WLOGE("[BCN-SPLIT] layer image %u memory binding failed: %d", li, (int)lr);
-            if (lmem != VK_NULL_HANDLE) CHECKV(FreeMemory(_device, lmem, NULL));
-            CHECKV(DestroyImage(_device, limg, NULL));
-            break;
-         }
-         wimg->layer_images[wimg->layer_image_count] = limg;
-         wimg->layer_memories[wimg->layer_image_count] = lmem;
-         wimg->layer_image_count++;
-      }
-      if (wimg->layer_image_count > 0)
-         WLOGM("[BCN-SPLIT] created %u per-layer images for array texture", wimg->layer_image_count);
-   }
    wimg->is_depth_stencil_reduced = is_depth_stencil_reduced;
 
    free_temp_objects(&temp);
@@ -486,7 +411,7 @@ DXVM_CreateImageView(
              * generic runner compares them against linearized values);
              * other sRGB BC formats compare against raw bytes in the
              * legacy path and must stay pinned to UNORM (diag34). */
-            if (!wimg->is_bcn_astc && !wimg->is_bcn_array_rgba &&
+            if (!wimg->is_bcn_astc &&
                 wimg->format == VK_FORMAT_R8G8B8A8_UNORM &&
                 ci.format == VK_FORMAT_BC7_SRGB_BLOCK)
                target = VK_FORMAT_R8G8B8A8_SRGB;
@@ -499,24 +424,6 @@ DXVM_CreateImageView(
                       (int)ci.components.r, (int)ci.components.g, (int)ci.components.b, (int)ci.components.a);
             }
             ci.format = target;
-            if (wimg->is_bcn_array_rgba && wimg->layer_image_count > 0 &&
-                ci.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
-                ci.subresourceRange.layerCount == 1 &&
-                ci.subresourceRange.baseArrayLayer < wimg->layer_image_count) {
-               VkImageViewCreateInfo lci = ci;
-               lci.image = wimg->layer_images[ci.subresourceRange.baseArrayLayer];
-               lci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-               lci.subresourceRange.baseArrayLayer = 0;
-               lci.subresourceRange.layerCount = 1;
-               VkResult vr = CHECK(CreateImageView(device, &lci, pAllocator, pView));
-               if (vr == VK_SUCCESS) {
-                  WLOGM("[BCN-SPLIT] layer=%u -> per-layer 2D image view", ci.subresourceRange.baseArrayLayer);
-                  if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG"))
-                     dxvm_diag_track_bc_view(*pView, lci.format, lci.viewType);
-                  return vr;
-               }
-               WLOGE("[BCN-SPLIT] per-layer view creation failed: %d (falling through)", (int)vr);
-            }
             /* Diag experiment: present single-layer array views as
              * plain 2D views (paired with the Arrayed shader patch). */
             if (CHECK_FLAG("DXVM_BCN_DIMPS_DIAG") && wimg->is_bcn_astc &&
@@ -524,20 +431,6 @@ DXVM_CreateImageView(
                 ci.subresourceRange.layerCount == 1) {
                ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
                WLOGM("[BCN-VIEW2D] img=%p layer=%u -> 2D view", (void*)ci.image,
-                     ci.subresourceRange.baseArrayLayer);
-            }
-            /* Diag experiment (DXVM_BCN_ARRAY2D_DIAG): present
-             * single-layer array views of RGBA-routed BC images as
-             * plain 2D views. The generic BC runner samples with a
-             * non-arrayed Texture2D shader through per-layer SRVs;
-             * on the ASTC path that combination was black in every
-             * form. With an RGBA8 replacement image it is the last
-             * untested cell of the view/shader/format matrix. */
-            if (CHECK_FLAG("DXVM_BCN_ARRAY2D_DIAG") && wimg->is_bcn_array_rgba &&
-                ci.viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY &&
-                ci.subresourceRange.layerCount == 1) {
-               ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-               WLOGM("[BCN-ARRAY2D] img=%p layer=%u -> 2D view (RGBA array)", (void*)ci.image,
                      ci.subresourceRange.baseArrayLayer);
             }
             /* Diag experiment (DXVM_BCN_ARRAYVIEW_DIAG): present every

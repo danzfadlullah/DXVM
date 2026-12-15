@@ -405,7 +405,6 @@ static inline uint32_t dxvm_bcn_astc_block_count(uint32_t width, uint32_t height
 
 typedef enum {
     DXVM_BCN_PATH_FULL = 0,   /* ASTC transcode everywhere (default) */
-    DXVM_BCN_PATH_HYBRID = 1, /* ASTC for 2D, RGBA8 for array/3D */
     DXVM_BCN_PATH_PURE = 2,   /* legacy RGBA8/compute decode everywhere */
 } dxvm_bcn_path_mode;
 
