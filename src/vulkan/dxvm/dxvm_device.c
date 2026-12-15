@@ -632,15 +632,18 @@ dxvm_emulated_CmdPushDescriptorSetKHR(VkCommandBuffer commandBuffer,
    if (pool != VK_NULL_HANDLE) {
       /* Fase 2 slice 3: retire the tracked DXVM pool object created by
        * DXVM_CreateDescriptorPool above, instead of a separate
-       * handle-only node. */
-      simple_mtx_lock(&device->resource_mutex);
+       * handle-only node. Lookup first (the getter takes the lock
+       * itself); lock only around the list insert. */
       struct dxvm_descriptor_pool *wpool = get_dxvm_descriptor_pool(device, pool);
-      if (wpool && !wpool->in_push_list) {
-         list_addtail(&wpool->retire_link, dxvm_push_pool_list(device));
-         wpool->in_push_list = true;
-         device->push_desc_pool_count++;
+      if (wpool) {
+         simple_mtx_lock(&device->resource_mutex);
+         if (!wpool->in_push_list) {
+            list_addtail(&wpool->retire_link, dxvm_push_pool_list(device));
+            wpool->in_push_list = true;
+            device->push_desc_pool_count++;
+         }
+         simple_mtx_unlock(&device->resource_mutex);
       }
-      simple_mtx_unlock(&device->resource_mutex);
    }
 
    if (pool == VK_NULL_HANDLE) {
