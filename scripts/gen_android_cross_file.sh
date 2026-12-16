@@ -70,13 +70,17 @@ fi
 EXTRA_INCLUDE="${DXVM_EXTRA_INCLUDE:-}"
 c_args="'-fPIC'"
 cpp_args="'-fPIC', '-stdlib=libc++'"
-if [ -n "$EXTRA_INCLUDE" ]; then
-  # -idirafter, not -I: an extra include directory that also holds host libc
-  # headers must be searched last, or the host's glibc headers shadow the
-  # Android ones and Meson's own preprocessor checks fail.
-  c_args="$c_args, '-idirafter', '$EXTRA_INCLUDE'"
-  cpp_args="$cpp_args, '-idirafter', '$EXTRA_INCLUDE'"
-fi
+# A space-separated list of extra header directories, each searched last.
+# -idirafter, not -I: a directory that also holds host libc headers must come
+# after the sysroot ones, or glibc shadows the Android headers and Meson's own
+# preprocessor checks fail. Two directories are typically needed: the one with
+# xf86drm.h and the one with the rest of the libdrm headers, which include each
+# other by bare name.
+for extra_dir in $EXTRA_INCLUDE; do
+  [ -n "$extra_dir" ] || continue
+  c_args="$c_args, '-idirafter', '$extra_dir'"
+  cpp_args="$cpp_args, '-idirafter', '$extra_dir'"
+done
 
 c_link_args="'-fuse-ld=$FUSE_LD', '-rtlib=compiler-rt', '-unwindlib=none'"
 cpp_link_args="'-fuse-ld=$FUSE_LD', '-rtlib=compiler-rt', '-unwindlib=none', '-stdlib=libc++'"
