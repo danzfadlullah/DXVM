@@ -30,12 +30,12 @@ permissions:
   contents: read
 
 env:
-  SPIRV_TOOLS_REF: ${{ github.event.inputs.spirv_tools_ref || 'v2024.4' }}
+  SPIRV_TOOLS_REF: ${{ github.event.inputs.spirv_tools_ref || 'upstream-port-2026' }}
   # Repository variables, all optional:
   #   DXVM_SPIRV_TOOLS_URL     patched fork of SPIRV-Tools (empty = upstream)
   #   DXVM_PATCHED_SPIRV_TOOLS "true" when that fork provides the Mali passes
-  DXVM_SPIRV_TOOLS_URL: ${{ vars.DXVM_SPIRV_TOOLS_URL }}
-  DXVM_PATCHED_SPIRV_TOOLS: ${{ vars.DXVM_PATCHED_SPIRV_TOOLS }}
+  DXVM_SPIRV_TOOLS_URL: ${{ vars.DXVM_SPIRV_TOOLS_URL || 'https://github.com/danzfadlullah/SPIRV-Tools' }}
+  DXVM_PATCHED_SPIRV_TOOLS: ${{ vars.DXVM_PATCHED_SPIRV_TOOLS || 'true' }}
   NDK_VERSION: r27c
   # Mesa at patches/mesa-revision.txt requires >= 1.7.0.
   MESON_VERSION: '1.7.0'
@@ -166,7 +166,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: src/vulkan/dxvm/lib
-          key: spirv-tools-${{ runner.os }}-${{ env.SPIRV_TOOLS_REF }}-${{ hashFiles('scripts/build_spirv_tools.sh') }}
+          key: spirv-tools-${{ runner.os }}-${{ env.SPIRV_TOOLS_REF }}-${{ hashFiles('scripts/build_spirv_tools.sh') }}-${{ hashFiles('.github/workflows/build.yml') }}
 
       - name: Build SPIRV-Tools static libraries
         env:
