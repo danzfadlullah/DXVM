@@ -64,7 +64,7 @@ jobs:
           # Checked as a list first: apt stops at the first unknown name, and a
           # one-name-per-run loop wastes a run per typo.
           packages=(
-            bison ccache clang-18 cmake curl flex gcc git lld-18 llvm-18
+            bison binutils ccache clang-18 cmake curl flex gcc git lld-18 llvm-18
             ninja-build pkg-config python3 python3-mako
             python3-pip python3-packaging python3-setuptools python3-yaml
             rsync time unzip zstd
@@ -281,7 +281,8 @@ jobs:
             echo 'int dxvm_x11_stub;' | "$NDK_TOOLCHAIN/bin/aarch64-linux-android33-clang" \
               --target=aarch64-linux-android33 --sysroot="$NDK_SYSROOT" \
               -resource-dir="$NDK_RESOURCE_DIR" \
-              -shared -fPIC -nostdlib -o "$X11_STUB_DIR/lib$lib.so" -x c -
+              -shared -fPIC -nostdlib -Wl,-soname,lib$lib.so \
+              -o "$X11_STUB_DIR/lib$lib.so" -x c -
             cat > "$X11_PC_DIR/$name.pc" <<EOF
           prefix=/usr
           includedir=/usr/include
@@ -411,6 +412,22 @@ jobs:
           /usr/bin/time -f 'wrapper link elapsed %E' \
             ninja -C "$BUILD_DIR" -j"$(nproc)" src/vulkan/dxvm/libvulkan_wrapper.so
           ls -l "$BUILD_DIR/src/vulkan/dxvm/libvulkan_wrapper.so"
+
+      # A DT_NEEDED entry holding a path instead of a soname resolves on the
+      # build host and nowhere else: the wrapper then fails to load on device
+      # and the game never opens. The stub libraries above are built with a
+      # soname for exactly this reason, and this gate keeps it that way.
+      - name: Verify the wrapper links by soname, not by path
+        run: |
+          set -euo pipefail
+          so="$BUILD_DIR/src/vulkan/dxvm/libvulkan_wrapper.so"
+          bad="$(readelf -d "$so" | grep NEEDED | grep '/' || true)"
+          if [ -n "$bad" ]; then
+            echo "::error::DT_NEEDED contains absolute paths that cannot resolve on device:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "DT_NEEDED is clean: $(readelf -d "$so" | grep -c NEEDED) libraries, all by soname"
 
       - name: ccache statistics
         run: ccache -s
