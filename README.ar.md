@@ -21,7 +21,7 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 
 ## الحالة
 
-`v0.6.0` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
+`v0.6.1` هو الإصدار الحالي (خط دعم DXVK 2.x/3.x).
 
 - **كائنات مزامنة أصلية (v0.5.20).** أصبح `VkSemaphore` و`VkFence` كائنين من Mesa يملكهما DXVM وتدعم مزامنتهما الدائمة سيمافورًا أو fence سفليًا (المرحلة 1 من `docs/architecture-native-driver.md`). يرفق Mesa WSI المؤقّت الخاص به بكائنات DXVM نفسها، فيُشار إلى سيمافور الاكتساب أصليًا وتختفي الإشارة اليدوية. يحوّل تحويل الإرسال المقابض السفلية ويُسقط الانتظارات على مؤقتات WSI التي تعني «تمت الإشارة بالفعل». تم التحقق على PanVK ‏(DX9 32/0، DX11 69/3) وعلى Mali blob دون انحدارات لكل حالة مقابل خط أساس v0.5.15.
 - **دعم المشغل الخارجي (PanVK) ما يزال تجريبيًا (v0.5.20).** مع PanVK كمشغل سفلي يصل DXVM الآن إلى نتائج الأساس الأصلية (BCnBench DX9 32/0 وDX11 69/3 وDX12 93/1)، لكن المسار يبقى تجريبيًا: تعتمد نسج BC وإنشاء خطوط الأنابيب على مسارات PanVK الأصلية عبر المرور المباشر في DXVM (تبقى تمريرات تظليل Mali الخاصة وتفريغ الواصفات وحارس خط DX9 محصورة بالمشغلات التي تحتاجها)، وتُصفى إعلانات الامتدادات لمجموعة Android المسموحة في وقت التشغيل حتى تقبل المشغلات السفلية Mesa الصارمة إنشاء الجهاز، ويُرسل سيمافور اكتساب WSI أصليًا عبر كائنات مزامنة يملكها DXVM. توقع حواف خشنة في مسارات PanVK الخاصة (مثل بطء التجميع البارد الأول داخل العملية)؛ يبقى Mali blob الهدف الرئيسي المتحقق منه.
@@ -50,13 +50,13 @@ DXVM ليس Vulkan layer. يراه loader بوصفه ICD، ويمرر DXVM ال�
 | `full` (الافتراضي) | يُحوَّل كل نسيج BCn إلى ASTC 4x4 عند الرفع (BC6H إلى ASTC HDR). | أقل ذاكرة (16 بايت لكل كتلة 4x4، مثل BCn)؛ سرعة سحب ASTC الأصلية؛ سحب SRV للمصفوفة الكاملة يعمل. | سحب SRV لكل طبقة لمصفوفات BC وسحب الحجم ثلاثي الأبعاد يعيدان أسود/قمامة على Mali blob (انظر القيود المعروفة). |
 | `pure` | يُفكّ كل نسيج BCn إلى RGBA8 على CPU (RGBA16F لـ BC6H)؛ بلا ASTC في أي مكان. | فك دقيق بلا خسارة تحويل (يختفي عيب حافة BC5)؛ يعمل حيث لا يتوفر مسار ASTC. | أعلى ذاكرة (64 بايت لكل كتلة 4x4، و128 لـ BC6H)؛ تبقى غرائب المسار القديم (حالات `lifecycle`/`image_to_image` تفشل). |
 
-الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.6.0`.
+الجهاز الذي تم التحقق عليه: Mali-G615 MC2 (`vendorID 0x13b5`، `deviceID 0xb8a31030`)، برنامج التشغيل `v1.r44p1-01eac0...`، Vulkan 1.3.247 عبر WineVulkan. يرى DXVK وHUD الجهاز باسم `DXVM(Mali-G615 MC2) 0.6.1`.
 
 *تم التحقق من DXVM حاليًا على الجهاز أعلاه فقط. قد تختلف النتائج على وحدات معالجة Mali الأخرى أو إصدارات برامج تشغيل أخرى ويجب اعتبارها تجريبية؛ يرجى الإبلاغ عما تلاحظه.*
 
 ## البدء السريع
 
-1. نزّل `dxvm-v0.6.0.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. نزّل `dxvm-v0.6.1.tzst` من [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. استورده عبر Wrapper Manager داخل التطبيق، أو فك ضغط `usr/` إلى جذر imagefs للحاوية.
 3. اختر **DXVM** كـ Vulkan wrapper للحاوية أو اللعبة.
 
@@ -169,7 +169,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.6.0.tzst
+  --out dxvm-v0.6.1.tzst
 ```
 
 توجد اختبارات smoke على المضيف واختبارات entrypoint وdispatch وcontract في `tests/dxvm/` و`scripts/verify_dxvm.sh`.
@@ -185,9 +185,9 @@ python3 ../DXVM/scripts/package_dxvm.py \
 
 ## الفروع والإصدارات
 
-- `main`: v0.6.0، خط مصدر DXVK 2.x/3.x.
+- `main`: v0.6.1، خط مصدر DXVK 2.x/3.x.
 - `mesa`: شجرة Mesa كاملة مع patches DXVM؛ تُستخدم لبناء wrapper.
-- وسم الإصدار `dxvm-v0.6.0` هو الإصدار الحالي.
+- وسم الإصدار `dxvm-v0.6.1` هو الإصدار الحالي.
 
 ## الشكر والترخيص
 

@@ -21,7 +21,7 @@ DXVM bukan Vulkan layer. Loader melihatnya sebagai ICD, dan DXVM meneruskan kerj
 
 ## Status
 
-`v0.6.0` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
+`v0.6.1` adalah rilis saat ini (jalur dukungan DXVK 2.x/3.x).
 
 - **Objek sync native (v0.5.20).** `VkSemaphore` dan `VkFence` kini objek Mesa milik DXVM yang sync permanennya didukung semaphore atau fence downstream (fase 1 di `docs/architecture-native-driver.md`). Mesa WSI menempelkan temporary-nya ke objek DXVM sendiri, sehingga semaphore acquire disinyalkan secara native dan sinyal manual sudah tidak ada. Konversi submit meneruskan handle downstream dan membuang wait pada temporary WSI, yang berarti sudah tersinyal. Tervalidasi di PanVK (DX9 32/0, DX11 69/3) dan di blob Mali tanpa regresi per-kasus terhadap baseline v0.5.15.
 - **Arsitektur native-driver selesai (v0.6.0, fase 1–5).** Setiap tipe objek kini objek Mesa milik DXVM dengan handle downstream pendukung: sync (fase 1), pool/layout/set deskriptor dan model pool push-descriptor (fase 2), shader module/pipeline cache/pipeline dengan materialisasi modul berantai di jalur create native (fase 3), query pool/event, memori (kedua jalur alokasi tercatat) dan lifecycle image/buffer (fase 4); entrypoint command query/event dan data pipeline-cache kini implementasi sendiri yang meng-unwrap handle, bukan trampoline passthrough (fase 5). Dua cacat yang ditemukan saat menyelesaikannya diperbaiki di rilis ini: stall akibat kunci non-rekursif ketika objek tracking dibuat di bawah kunci resource, dan unmap memori fallback (PanVK) yang tidak pernah sampai ke driver downstream sehingga setiap readback BC setelah kasus pertama kembali nol. Gate per-driver tidak berubah. Arsitektur as-built: `docs/architecture-final.md`.
@@ -51,13 +51,13 @@ DXVM mengemulasi tekstur BCn di Mali, yang tidak mendukung BC, dengan mengonvers
 | `full` (default) | Setiap tekstur BCn di-transcode ke ASTC 4x4 saat upload (BC6H ke ASTC HDR). | Memori terendah (16 byte per blok 4x4, sama seperti BCn); kecepatan sampling ASTC native; sampling SRV full-array bekerja. | Sampling SRV per-layer pada array BC dan sampling volume 3D mengembalikan hitam/sampah di blob Mali (lihat Known limitations). |
 | `pure` | Setiap tekstur BCn didecode ke RGBA8 di CPU (RGBA16F untuk BC6H); tidak ada ASTC sama sekali. | Decode eksak tanpa kehilangan transcode (artefak tepi BC5 hilang); bekerja di tempat jalur ASTC tidak tersedia. | Memori tertinggi (64 byte per blok 4x4, 128 untuk BC6H); keanehan jalur legacy tersisa (kasus `lifecycle`/`image_to_image` gagal). |
 
-Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2) 0.6.0`.
+Perangkat tervalidasi: Mali-G615 MC2 (`vendorID 0x13b5`, `deviceID 0xb8a31030`), driver `v1.r44p1-01eac0...`, Vulkan 1.3.247 lewat WineVulkan. DXVK dan HUD melihat device sebagai `DXVM(Mali-G615 MC2) 0.6.1`.
 
 *DXVM saat ini hanya tervalidasi di perangkat di atas. Hasil di GPU Mali atau versi driver lain mungkin berbeda dan harus dianggap eksperimental; silakan laporkan apa yang kamu amati.*
 
 ## Pasang cepat
 
-1. Unduh `dxvm-v0.6.0.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
+1. Unduh `dxvm-v0.6.1.tzst` dari [Releases](https://github.com/danzfadlullah/DXVM/releases).
 2. Impor lewat Wrapper Manager di aplikasi, atau ekstrak `usr/` ke root imagefs container.
 3. Pilih **DXVM** sebagai Vulkan wrapper untuk container atau game.
 
@@ -171,7 +171,7 @@ meson setup build-dxvm-android --cross-file ../DXVM/scripts/meson-android-aarch6
 ninja -C build-dxvm-android src/vulkan/dxvm/libvulkan_wrapper.so
 python3 ../DXVM/scripts/package_dxvm.py \
   --so build-dxvm-android/src/vulkan/dxvm/libvulkan_wrapper.so \
-  --out dxvm-v0.6.0.tzst
+  --out dxvm-v0.6.1.tzst
 ```
 
 Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/dxvm/` dan `scripts/verify_dxvm.sh`.
@@ -187,9 +187,9 @@ Build smoke di host dan test entrypoint, dispatch, serta kontrak ada di `tests/d
 
 ## Branch dan rilis
 
-- `main`: v0.6.0, jalur source DXVK 2.x/3.x.
+- `main`: v0.6.1, jalur source DXVK 2.x/3.x.
 - `mesa`: pohon Mesa lengkap dengan patch DXVM; dipakai membangun wrapper.
-- Tag rilis `dxvm-v0.6.0` adalah rilis saat ini.
+- Tag rilis `dxvm-v0.6.1` adalah rilis saat ini.
 
 ## Kredit dan lisensi
 
