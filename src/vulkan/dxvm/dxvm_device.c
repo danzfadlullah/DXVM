@@ -2653,6 +2653,12 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
        * recording this copy; only a direct CPU mapping of the same dma-buf
        * the app wrote through is a coherent source. MapMemory2 remains as
        * the last-resort fallback. */
+      /* DXVM_BCN_SRC_CACHED=1 forces the previous (pre-0.5.13) source-read
+       * path: the DXVM-side cached (placed) mapping of the source memory
+       * only, with no direct dmabuf mmap and no InvalidateMappedMemoryRanges.
+       * Default (0/unset) keeps the coherent dmabuf mapping. Diagnostic
+       * switch for isolating the BCn->ASTC source-read defect. */
+      const bool bcn_src_cached = CHECK_FLAG("DXVM_BCN_SRC_CACHED");
       void* srcData = NULL;
       const char* src_via = "cached";
       void* src_own_map = NULL;
@@ -2664,7 +2670,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          srcData = (char *) src_mem->map_address +
                    astc_wbuf->memoryOffset + region->bufferOffset;
       } else {
-         if (src_mem && src_mem->dmabuf_fd >= 0) {
+         if (!bcn_src_cached && src_mem && src_mem->dmabuf_fd >= 0) {
             off_t src_size = lseek(src_mem->dmabuf_fd, 0, SEEK_END);
             if (src_size > 0) {
                src_own_size = (size_t)src_size;
@@ -2712,13 +2718,16 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       }
 
       /* The source may have been written through the GPU timeline (DXVK
-       * staging ring buffer); make host reads coherent before transcoding. */
-      WCHECKV(InvalidateMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
-         .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-         .memory = astc_wbuf->memory,
-         .offset = astc_wbuf->memoryOffset + region->bufferOffset,
-         .size = VK_WHOLE_SIZE,
-      }));
+       * staging ring buffer); make host reads coherent before transcoding.
+       * Skipped when DXVM_BCN_SRC_CACHED forces the old cached-only path. */
+      if (!bcn_src_cached) {
+         WCHECKV(InvalidateMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+            .memory = astc_wbuf->memory,
+            .offset = astc_wbuf->memoryOffset + region->bufferOffset,
+            .size = VK_WHOLE_SIZE,
+         }));
+      }
       // Transcode BCn to ASTC for every array layer and depth slice
       bool transcode_ok = true;
       uint32_t slices = layout.layers * layout.depth;
