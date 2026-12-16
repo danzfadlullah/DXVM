@@ -3445,7 +3445,14 @@ void dxvm_diag_track_ubo_slot(VkBuffer buffer, VkDeviceMemory memory, VkDeviceSi
  * the CmdBindDescriptorSets2 shim to re-issue descriptors right
  * before forwarding a bind (the Mali driver snapshots descriptor
  * sets at bind time, and DXVK updates cbuffer sets asynchronously
- * after the bind has been recorded). */
+ * after the bind has been recorded).
+ *
+ * Each entry also remembers the tuple the bind flush last re-issued.
+ * A bind re-issues only entries whose tuple changed since the previous
+ * flush of that (set, binding) and batches the whole set into as few
+ * UpdateDescriptorSets calls as the driver accepts, so an unchanged
+ * binding costs nothing and a changed one costs one call for the set
+ * instead of one call per binding. */
 struct dxvm_ubo_desc {
    VkDescriptorSet set;
    uint32_t binding;
@@ -3453,6 +3460,10 @@ struct dxvm_ubo_desc {
    VkBuffer buffer;
    VkDeviceSize offset;
    VkDeviceSize range;
+   int flushed_descriptor_type;
+   VkBuffer flushed_buffer;
+   VkDeviceSize flushed_offset;
+   VkDeviceSize flushed_range;
 };
 static struct dxvm_ubo_desc dxvm_ubo_descs[128];
 static unsigned dxvm_ubo_descs_count = 0;
@@ -3479,7 +3490,27 @@ void dxvm_track_ubo_desc(VkDescriptorSet set, uint32_t binding, int descriptor_t
       e->buffer = buffer;
       e->offset = offset;
       e->range = range;
+      e->flushed_descriptor_type = 0;
+      e->flushed_buffer = VK_NULL_HANDLE;
+      e->flushed_offset = 0;
+      e->flushed_range = 0;
    }
+   simple_mtx_unlock(&dxvm_ubo_mutex);
+}
+
+/* Forget every tracked descriptor of a set. The downstream set handle is
+ * recycled by the app's pools, so a set that is freed or reset can come
+ * back with a different layout; re-issuing the previous incarnation's
+ * uniform-buffer descriptor into it would write a buffer into whatever
+ * binding now sits at that index. Called from dxvm_descriptor_set_destroy. */
+void dxvm_ubo_desc_forget_set(VkDescriptorSet set)
+{
+   simple_mtx_lock(&dxvm_ubo_mutex);
+   unsigned n = 0;
+   for (unsigned i = 0; i < dxvm_ubo_descs_count; i++)
+      if (dxvm_ubo_descs[i].set != set)
+         dxvm_ubo_descs[n++] = dxvm_ubo_descs[i];
+   dxvm_ubo_descs_count = n;
    simple_mtx_unlock(&dxvm_ubo_mutex);
 }
 
@@ -3488,18 +3519,39 @@ unsigned dxvm_flush_tracked_ubos(VkDevice device, VkDescriptorSet set)
    struct dxvm_ubo_desc snapshot[128];
    unsigned count = 0;
    simple_mtx_lock(&dxvm_ubo_mutex);
-   for (unsigned i = 0; i < dxvm_ubo_descs_count; i++)
-      if (dxvm_ubo_descs[i].set == set)
-         snapshot[count++] = dxvm_ubo_descs[i];
+   for (unsigned i = 0; i < dxvm_ubo_descs_count; i++) {
+      struct dxvm_ubo_desc *e = &dxvm_ubo_descs[i];
+      if (e->set != set)
+         continue;
+      if (e->flushed_descriptor_type == e->descriptor_type &&
+          e->flushed_buffer == e->buffer &&
+          e->flushed_offset == e->offset &&
+          e->flushed_range == e->range)
+         continue;
+      e->flushed_descriptor_type = e->descriptor_type;
+      e->flushed_buffer = e->buffer;
+      e->flushed_offset = e->offset;
+      e->flushed_range = e->range;
+      snapshot[count++] = *e;
+   }
    simple_mtx_unlock(&dxvm_ubo_mutex);
-   for (unsigned i = 0; i < count; i++) {
-      VkDescriptorBufferInfo bufInfo = { snapshot[i].buffer, snapshot[i].offset, snapshot[i].range };
-      VkWriteDescriptorSet write = {
-         VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL,
-         set, snapshot[i].binding, 0, 1,
-         (VkDescriptorType)snapshot[i].descriptor_type, NULL, &bufInfo, NULL
-      };
-      CHECKV(UpdateDescriptorSets(device, 1, &write, 0, NULL));
+   /* One driver call per (small) batch: a set's uniform-buffer bindings are
+    * few, and a driver entrypoint call per binding per bind is what made
+    * this path expensive. */
+   for (unsigned base = 0; base < count; base += 32) {
+      unsigned n = count - base < 32 ? count - base : 32;
+      VkDescriptorBufferInfo bufInfos[32];
+      VkWriteDescriptorSet writes[32];
+      for (unsigned i = 0; i < n; i++) {
+         bufInfos[i] = (VkDescriptorBufferInfo){
+            snapshot[base + i].buffer, snapshot[base + i].offset, snapshot[base + i].range };
+         writes[i] = (VkWriteDescriptorSet){
+            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL,
+            set, snapshot[base + i].binding, 0, 1,
+            (VkDescriptorType)snapshot[base + i].descriptor_type, NULL, &bufInfos[i], NULL
+         };
+      }
+      CHECKV(UpdateDescriptorSets(device, n, writes, 0, NULL));
    }
    return count;
 }

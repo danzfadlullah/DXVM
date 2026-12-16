@@ -1,4 +1,5 @@
 #include "dxvm_objects.h"
+#include "dxvm_private.h"
 #include "dxvm_log.h"
 
 // Hashtable tagged wrapper objects:
@@ -192,6 +193,10 @@ void
 dxvm_descriptor_set_destroy(struct dxvm_device *device, struct dxvm_descriptor_set *obj)
 {
    free_staging_resources_final(device, obj, &obj->staging_resources);
+   /* The downstream handle is recycled by the app's pools; drop the
+    * bind-flush entries so a later allocation of the same handle cannot
+    * be re-issued the previous set's uniform-buffer descriptors. */
+   dxvm_ubo_desc_forget_set(obj->dispatch_handle);
    simple_mtx_destroy(&obj->resource_mutex);
    simple_mtx_lock(&device->registry_mutex);
    _mesa_hash_table_u64_remove(device->descriptor_set_map, (uint64_t) obj->dispatch_handle);

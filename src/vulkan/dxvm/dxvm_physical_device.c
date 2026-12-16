@@ -1178,7 +1178,13 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
              * (DXVK binds BCn SRVs as storage images when the feature is
              * advertised, and sampled results come back flat/wrong), so
              * strip it from the BCn-emulated format features to keep
-             * clients on the sampled-image path. */
+             * clients on the sampled-image path.
+             *
+             * This is the only ASTC-only behavioural change in the
+             * 0.5.11..0.5.14 window besides the transcode source read, and
+             * 0.5.10 (game-healthy) advertised the bit, so expose it as an
+             * A/B switch instead of a rebuild: DXVM_BCN_KEEP_STORAGE_IMAGE=1
+             * restores the pre-0.5.14 feature set. */
             if (CHECK_FLAG("DXVM_BCN_ASTC_DIAG")) {
                static unsigned fmt_log_count = 0;
                if (fmt_log_count++ < 8) {
@@ -1189,8 +1195,10 @@ DXVM_GetPhysicalDeviceFormatProperties(VkPhysicalDevice physicalDevice,
                         pFormatProperties->bufferFeatures);
                }
             }
-            pFormatProperties->optimalTilingFeatures &= ~VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
-            pFormatProperties->linearTilingFeatures &= ~VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+            if (!CHECK_FLAG("DXVM_BCN_KEEP_STORAGE_IMAGE")) {
+               pFormatProperties->optimalTilingFeatures &= ~VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+               pFormatProperties->linearTilingFeatures &= ~VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+            }
             /* Do NOT synthesize STORAGE_IMAGE_BIT, BLIT_SRC, STORAGE_TEXEL_BUFFER_BIT, VERTEX_BUFFER_BIT */
             return;
          }
