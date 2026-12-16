@@ -2647,18 +2647,15 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       TRACK_STAGING(_device, DEVICE_MEMORY, stagingBufferMemory, wimg);
 
       /* Read through the wrapper-cached (placed) mapping when present: it is
-       * the alias DXVK wrote through. Otherwise mmap the dmabuf ourselves:
-       * a second driver-created alias on this driver can read back stale
-       * zeros (patch 0071), and DXVK 3.x may fill its staging chunk after
-       * recording this copy; only a direct CPU mapping of the same dma-buf
-       * the app wrote through is a coherent source. MapMemory2 remains as
-       * the last-resort fallback. */
-      /* DXVM_BCN_SRC_CACHED=1 forces the previous (pre-0.5.13) source-read
-       * path: the DXVM-side cached (placed) mapping of the source memory
-       * only, with no direct dmabuf mmap and no InvalidateMappedMemoryRanges.
-       * Default (0/unset) keeps the coherent dmabuf mapping. Diagnostic
-       * switch for isolating the BCn->ASTC source-read defect. */
-      const bool bcn_src_cached = CHECK_FLAG("DXVM_BCN_SRC_CACHED");
+       * the alias DXVK wrote through, and it is the only source-read path by
+       * default. MapMemory2 remains as the last-resort fallback.
+       * DXVM_BCN_SRC_DMABUF=1 opts back into the extra direct mmap of the
+       * dma-buf plus the InvalidateMappedMemoryRanges that followed it (the
+       * 9926d9f source-read path). EXPERIMENT ONLY: on the 32-bit DXVK
+       * staging buffers that path reads a stale source and corrupts BCn
+       * textures (white car body with blue streaks in NFS MW); it is kept
+       * opt-in so the regression stays reproducible. */
+      const bool bcn_src_dmabuf = CHECK_FLAG("DXVM_BCN_SRC_DMABUF");
       void* srcData = NULL;
       const char* src_via = "cached";
       void* src_own_map = NULL;
@@ -2670,7 +2667,7 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
          srcData = (char *) src_mem->map_address +
                    astc_wbuf->memoryOffset + region->bufferOffset;
       } else {
-         if (!bcn_src_cached && src_mem && src_mem->dmabuf_fd >= 0) {
+         if (bcn_src_dmabuf && src_mem && src_mem->dmabuf_fd >= 0) {
             off_t src_size = lseek(src_mem->dmabuf_fd, 0, SEEK_END);
             if (src_size > 0) {
                src_own_size = (size_t)src_size;
@@ -2718,9 +2715,9 @@ DXVM_CmdCopyBufferToImage(VkCommandBuffer commandBuffer,
       }
 
       /* The source may have been written through the GPU timeline (DXVK
-       * staging ring buffer); make host reads coherent before transcoding.
-       * Skipped when DXVM_BCN_SRC_CACHED forces the old cached-only path. */
-      if (!bcn_src_cached) {
+       * staging ring buffer): the DXVM_BCN_SRC_DMABUF experiment makes host
+       * reads coherent before transcoding. */
+      if (bcn_src_dmabuf) {
          WCHECKV(InvalidateMappedMemoryRanges((VkDevice) _device, 1, &(VkMappedMemoryRange){
             .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
             .memory = astc_wbuf->memory,
