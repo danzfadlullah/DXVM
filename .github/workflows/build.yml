@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       spirv_tools_ref:
-        description: SPIRV-Tools tag, branch or commit for the static libraries
+        description: SPIRV-Tools tag, branch or commit for the static libraries (default is the Mali fork branch)
         type: string
-        default: v2024.4
+        default: upstream-port-2026
       publish_release:
         description: Upload the built package to the release of the checked-out tag
         type: boolean
