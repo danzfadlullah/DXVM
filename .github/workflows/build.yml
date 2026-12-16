@@ -296,6 +296,21 @@ jobs:
           done
           STUBS
           /usr/bin/time -f 'x11 stubs elapsed %E' bash "$RUNNER_TEMP/gen_x11_stubs.sh"
+          # libdrm headers live one level down (/usr/include/libdrm/xf86drm.h),
+          # and Mesa includes <xf86drm.h> directly. libdrm-dev puts them there;
+          # fail here rather than deep inside the build if it is missing.
+          test -f /usr/include/libdrm/xf86drm.h
+          cat > "$X11_PC_DIR/libdrm.pc" <<EOF
+          prefix=/usr
+          includedir=/usr/include/libdrm
+          libdir=$X11_STUB_DIR
+
+          Name: libdrm
+          Description: DXVM build stub for libdrm
+          Version: 2.4.134
+          Cflags: -I\${includedir}
+          Libs: -L\${libdir} -ldrm
+          EOF
           # The patched src/vulkan/dxvm/meson.build hardcodes this -L path.
           mkdir -p /tmp/opencode
           ln -sfn "$X11_STUB_DIR" /tmp/opencode/x11-stubs
