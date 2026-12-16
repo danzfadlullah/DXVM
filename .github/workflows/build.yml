@@ -296,13 +296,21 @@ jobs:
           done
           STUBS
           /usr/bin/time -f 'x11 stubs elapsed %E' bash "$RUNNER_TEMP/gen_x11_stubs.sh"
-          # libdrm headers live one level down (/usr/include/libdrm/xf86drm.h),
-          # and Mesa includes <xf86drm.h> directly. libdrm-dev puts them there;
-          # fail here rather than deep inside the build if it is missing.
-          test -f /usr/include/libdrm/xf86drm.h
+          # Mesa includes <xf86drm.h> directly, so the stub must point at the
+          # directory libdrm-dev actually used rather than a guess. Ask the
+          # package, print the answer, and stop with a clear message if the
+          # header is nowhere.
+          drm_header="$(dpkg -L libdrm-dev 2>/dev/null | grep -m1 '/xf86drm\.h$' || true)"
+          if [ -z "$drm_header" ]; then
+            echo "::error::libdrm-dev provided no xf86drm.h"
+            dpkg -l libdrm-dev 2>&1 | tail -3
+            exit 1
+          fi
+          drm_includedir="$(dirname "$drm_header")"
+          echo "libdrm headers: $drm_includedir"
           cat > "$X11_PC_DIR/libdrm.pc" <<EOF
           prefix=/usr
-          includedir=/usr/include/libdrm
+          includedir=$drm_includedir
           libdir=$X11_STUB_DIR
 
           Name: libdrm
