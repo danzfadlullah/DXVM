@@ -17,8 +17,8 @@ strip = '@STRIP@'
 pkg-config = 'pkg-config'
 
 [built-in options]
-c_args = ['-fPIC']
-cpp_args = ['-fPIC', '-stdlib=libc++']
+c_args = [@C_ARGS@]
+cpp_args = [@CPP_ARGS@]
 c_link_args = [@C_LINK_ARGS@]
 cpp_link_args = [@CPP_LINK_ARGS@]
 

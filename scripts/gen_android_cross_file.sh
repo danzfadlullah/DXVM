@@ -65,6 +65,16 @@ if [ "$CCACHE" = "1" ]; then
   cpp_entries="'ccache', $cpp_entries"
 fi
 
+# Extra header directories for dependencies whose headers are not where the
+# compiler looks by default (libdrm keeps xf86drm.h under /usr/include/libdrm).
+EXTRA_INCLUDE="${DXVM_EXTRA_INCLUDE:-}"
+c_args="'-fPIC'"
+cpp_args="'-fPIC', '-stdlib=libc++'"
+if [ -n "$EXTRA_INCLUDE" ]; then
+  c_args="$c_args, '-I$EXTRA_INCLUDE'"
+  cpp_args="$cpp_args, '-I$EXTRA_INCLUDE'"
+fi
+
 c_link_args="'-fuse-ld=$FUSE_LD', '-rtlib=compiler-rt', '-unwindlib=none'"
 cpp_link_args="'-fuse-ld=$FUSE_LD', '-rtlib=compiler-rt', '-unwindlib=none', '-stdlib=libc++'"
 if [ "$UNRESOLVED_IGNORE_ALL" = "1" ]; then
@@ -81,6 +91,8 @@ sed -e "s|@C_ENTRIES@|$cc_entries|" \
     -e "s|@CPP_ENTRIES@|$cpp_entries|" \
     -e "s|@AR@|$AR|" \
     -e "s|@STRIP@|$STRIP|" \
+    -e "s|@C_ARGS@|$c_args|" \
+    -e "s|@CPP_ARGS@|$cpp_args|" \
     -e "s|@C_LINK_ARGS@|$c_link_args|" \
     -e "s|@CPP_LINK_ARGS@|$cpp_link_args|" \
     -e "s|@PKG_CONFIG_LIBDIR@|$pkg_config_libdir|" \

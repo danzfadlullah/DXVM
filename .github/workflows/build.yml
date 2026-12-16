@@ -300,14 +300,24 @@ jobs:
           # directory libdrm-dev actually used rather than a guess. Ask the
           # package, print the answer, and stop with a clear message if the
           # header is nowhere.
-          drm_header="$(dpkg -L libdrm-dev 2>/dev/null | grep -m1 '/xf86drm\.h$' || true)"
-          if [ -z "$drm_header" ]; then
-            echo "::error::libdrm-dev provided no xf86drm.h"
-            dpkg -l libdrm-dev 2>&1 | tail -3
+          drm_includedir=""
+          for candidate in /usr/include/libdrm /usr/include \
+                           /usr/local/include/libdrm /usr/local/include; do
+            if [ -f "$candidate/xf86drm.h" ]; then
+              drm_includedir="$candidate"
+              break
+            fi
+          done
+          if [ -z "$drm_includedir" ]; then
+            echo "::error::xf86drm.h not found; libdrm-dev is required"
+            dpkg -l libdrm-dev 2>&1 | tail -2 || true
+            ls -d /usr/include/libdrm 2>/dev/null || echo "no /usr/include/libdrm"
             exit 1
           fi
-          drm_includedir="$(dirname "$drm_header")"
           echo "libdrm headers: $drm_includedir"
+          # Also force the path into the cross file: Mesa does not always carry
+          # a dependency's pkg-config Cflags into every compile in this tree.
+          echo "DXVM_EXTRA_INCLUDE=$drm_includedir" >> "$GITHUB_ENV"
           cat > "$X11_PC_DIR/libdrm.pc" <<EOF
           prefix=/usr
           includedir=$drm_includedir
