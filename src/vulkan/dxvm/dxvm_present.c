@@ -33,8 +33,8 @@ dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
    bool ahb_diag = CHECK_FLAG("DXVM_AHB_CRASH_DIAG") &&
                    ahb_seq <= DXVM_AHB_DIAG_MAX_PRESENTS;
    if (ahb_diag) {
-      WLOGE("[AHB-DIAG] present-enter seq=%u image=%u waits=%u armed=%d",
-            ahb_seq,
+      WLOGE("[AHB-DIAG] present-enter seq=%u tid=%ld image=%u waits=%u armed=%d",
+            ahb_seq, dxvm_current_tid(),
             pPresentInfo != NULL && pPresentInfo->pImageIndices != NULL ?
                pPresentInfo->pImageIndices[0] : 0u,
             pPresentInfo != NULL ? pPresentInfo->waitSemaphoreCount : 0u,
@@ -71,8 +71,8 @@ dxvm_AcquireNextImageKHR(VkDevice device,
    unsigned ahb_seq = ++dxvm_ahb_acquire_seq;
    if (CHECK_FLAG("DXVM_AHB_CRASH_DIAG") &&
        ahb_seq <= DXVM_AHB_DIAG_MAX_PRESENTS) {
-      WLOGE("[AHB-DIAG] acquire seq=%u result=%d image=%u",
-            ahb_seq, result,
+      WLOGE("[AHB-DIAG] acquire seq=%u tid=%ld result=%d image=%u",
+            ahb_seq, dxvm_current_tid(), result,
             pImageIndex != NULL ? *pImageIndex : 0u);
    }
    if (result == VK_SUCCESS)

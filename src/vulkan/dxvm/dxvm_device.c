@@ -1037,8 +1037,8 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
       if (ahb_seq > DXVM_AHB_DIAG_MAX_SUBMITS) {
          ahb_diag = false;
       } else {
-         WLOGE("[AHB-DIAG] submit-enter seq=%u queue=%p submits=%u waits=%u signals=%u fence=%p",
-               ahb_seq, (void *)_queue, submitCount,
+         WLOGE("[AHB-DIAG] submit-enter seq=%u tid=%ld queue=%p submits=%u waits=%u signals=%u fence=%p",
+               ahb_seq, dxvm_current_tid(), (void *)_queue, submitCount,
                submitCount > 0 ? pSubmits[0].waitSemaphoreCount : 0u,
                submitCount > 0 ? pSubmits[0].signalSemaphoreCount : 0u,
                (void *)fence);
@@ -1146,8 +1146,8 @@ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
       if (ahb_seq > DXVM_AHB_DIAG_MAX_SUBMITS) {
          ahb_diag = false;
       } else {
-         WLOGE("[AHB-DIAG] submit2-enter seq=%u queue=%p submits=%u waits=%u signals=%u fence=%p",
-               ahb_seq, (void *)_queue, submitCount,
+         WLOGE("[AHB-DIAG] submit2-enter seq=%u tid=%ld queue=%p submits=%u waits=%u signals=%u fence=%p",
+               ahb_seq, dxvm_current_tid(), (void *)_queue, submitCount,
                submitCount > 0 ? pSubmits[0].waitSemaphoreInfoCount : 0u,
                submitCount > 0 ? pSubmits[0].signalSemaphoreInfoCount : 0u,
                (void *)fence);

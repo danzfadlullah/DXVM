@@ -1,4 +1,8 @@
 #include <time.h>
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/syscall.h>
 
 #include "dxvm_private.h"
 #include "dxvm_log.h"
@@ -299,4 +303,139 @@ void dxvm_log_device_fault(struct dxvm_device *device, const char* call)
         vk_free(&device->vk.alloc, fault_info.pVendorInfos);
     if (fault_info.pVendorBinaryData)
         vk_free(&device->vk.alloc, fault_info.pVendorBinaryData);
+}
+
+/* AHB crash diagnostics (DXVM_AHB_CRASH_DIAG=1): the present breadcrumbs
+ * only cover DXVM's Vulkan entrypoints. A 1 s heartbeat shows whether the
+ * process stayed alive and how its RSS moved, and a fatal-signal handler
+ * records the signal, fault address and thread id before chaining to the
+ * previous handler, so a crash outside those entrypoints still leaves its
+ * cause in the DXVM log. */
+static bool __ahb_diag_started;
+static int __ahb_diag_fd = -1;
+static unsigned __ahb_diag_signals;
+#define AHB_DIAG_NSIG 64
+static struct sigaction __ahb_diag_old_sa[AHB_DIAG_NSIG];
+
+static void ahb_diag_signal(int sig, siginfo_t *sinfo, void *ctx)
+{
+    if (__ahb_diag_signals < 32 && __ahb_diag_fd >= 0) {
+        __ahb_diag_signals++;
+        char buf[192];
+        int n = snprintf(buf, sizeof(buf),
+                         "[AHB-DIAG] signal=%d code=%d addr=%p tid=%ld\n",
+                         sig, sinfo ? sinfo->si_code : 0,
+                         sinfo ? sinfo->si_addr : NULL,
+                         (long)syscall(SYS_gettid));
+        if (n > 0)
+            (void)write(__ahb_diag_fd, buf, (size_t)n);
+    }
+
+    if (sig > 0 && sig < AHB_DIAG_NSIG) {
+        struct sigaction *old = &__ahb_diag_old_sa[sig];
+        if (old->sa_flags & SA_SIGINFO) {
+            if (old->sa_sigaction)
+                old->sa_sigaction(sig, sinfo, ctx);
+            return;
+        }
+        if (old->sa_handler == SIG_IGN)
+            return;
+        if (old->sa_handler != SIG_DFL && old->sa_handler != NULL) {
+            old->sa_handler(sig);
+            return;
+        }
+    }
+
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static long ahb_diag_rss_kb(void)
+{
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f)
+        return -1;
+    long pages = 0, rss = 0;
+    if (fscanf(f, "%ld %ld", &pages, &rss) != 2)
+        rss = -1;
+    fclose(f);
+    if (rss < 0)
+        return -1;
+    return rss * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
+static void *ahb_diag_heartbeat(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        sleep(1);
+        FILE *fd = __log_fd;
+        if (!fd)
+            continue;
+        double t = get_current_seconds() - __start_ms;
+        fprintf(fd, "[%06.2f] [AHB-DIAG] alive rss_kb=%ld tid=%ld\n",
+                t, ahb_diag_rss_kb(), (long)syscall(SYS_gettid));
+        fflush(fd);
+    }
+    return NULL;
+}
+
+static void ahb_diag_dump_maps(void)
+{
+    FILE *m = fopen("/proc/self/maps", "r");
+    if (!m)
+        return;
+    char line[512];
+    while (fgets(line, sizeof(line), m)) {
+        if (!strstr(line, "libvulkan") && !strstr(line, "libdxvm") &&
+            !strstr(line, "libc.so") && !strstr(line, "libgsl") &&
+            !strstr(line, "adreno") && !strstr(line, "mali"))
+            continue;
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+            line[--len] = '\0';
+        wlog("[AHB-DIAG] map %s", line);
+    }
+    fclose(m);
+}
+
+long dxvm_current_tid(void)
+{
+    return (long)syscall(SYS_gettid);
+}
+
+void dxvm_ahb_diag_init(void)
+{
+    if (__ahb_diag_started)
+        return;
+    __ahb_diag_started = true;
+    if (!CHECK_FLAG("DXVM_AHB_CRASH_DIAG"))
+        return;
+    if (should_log() == LOG_LEVEL_NONE)
+        return;
+    if (__log_fd)
+        __ahb_diag_fd = fileno(__log_fd);
+
+    WLOGM("[AHB-DIAG] watchdog start fd=%d pid=%d", __ahb_diag_fd, (int)getpid());
+    ahb_diag_dump_maps();
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = ahb_diag_signal;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    static const int sigs[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE };
+    for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+        if (sigaction(sigs[i], NULL, &__ahb_diag_old_sa[sigs[i]]) != 0)
+            continue;
+        if (sigaction(sigs[i], &sa, NULL) != 0)
+            WLOGE("[AHB-DIAG] failed to install handler for signal %d", sigs[i]);
+    }
+
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, ahb_diag_heartbeat, NULL) == 0) {
+        pthread_detach(thread);
+    } else {
+        WLOGE("[AHB-DIAG] failed to start heartbeat thread");
+    }
 }
