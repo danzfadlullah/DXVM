@@ -19,6 +19,7 @@ def source(relative_path: str) -> str:
 
 present_c = source("src/vulkan/dxvm/dxvm_present.c")
 device_c = source("src/vulkan/dxvm/dxvm_device.c")
+log_c = source("src/vulkan/dxvm/dxvm_log.c")
 
 # The gate must exist in both files that emit breadcrumbs.
 assert "DXVM_AHB_CRASH_DIAG" in present_c, "present path lacks the diag gate"
@@ -43,5 +44,10 @@ for marker in ("[AHB-DIAG] submit-enter", "[AHB-DIAG] submit-exit",
 # Logging must be bounded so a long healthy session stays readable.
 assert "DXVM_AHB_DIAG_MAX" in present_c, "present logging is unbounded"
 assert "DXVM_AHB_DIAG_MAX" in device_c, "submit logging is unbounded"
+
+# With the diag flag on, the command log must not lose its tail to stdio
+# buffering when the process dies: the fd is made unbuffered at open.
+assert "DXVM_AHB_CRASH_DIAG" in log_c, "cmd log lacks the diag gate"
+assert "setvbuf" in log_c, "cmd log is not made unbuffered for diagnostics"
 
 print("PASS: AHB crash diagnostic contract holds")

@@ -86,6 +86,13 @@ int should_log_cmd() {
             // Try to log to stdout / winelogs
             __cmd_log_fd = stdout;
         } else {
+            /* AHB crash diagnostics: with DXVM_CMD_LOG_LEVEL=name the
+             * per-call flush is skipped, so a crashing process loses the
+             * buffered tail of the command log, including the entrypoint
+             * it died in. Make the fd unbuffered so the last recorded
+             * call survives. */
+            if (CHECK_FLAG("DXVM_AHB_CRASH_DIAG"))
+                setvbuf(__cmd_log_fd, NULL, _IONBF, 0);
             atexit(cleanup_cmd_log_file);
         }
     }
