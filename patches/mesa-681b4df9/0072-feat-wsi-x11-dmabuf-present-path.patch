@@ -1,6 +1,6 @@
-From 08948572b1dff1a25f7584da6814263253187fef Mon Sep 17 00:00:00 2001
+From 409f7922d86ebbab8ff7e5728e56d50a706aa5a6 Mon Sep 17 00:00:00 2001
 From: DXVM <ci@dxvm.invalid>
-Date: Fri, 18 Dec 2026 04:54:32 +0000
+Date: Fri, 18 Dec 2026 05:23:12 +0000
 Subject: [PATCH] vulkan/wsi/x11: add DXVM dma-buf present path
 
 ---
@@ -23,7 +23,7 @@ index 889d89f1..db2b3aa8 100644
     uint32_t cached_sync_file_import_export_result;
  
 diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
-index 7e99cc7a..5ad239b2 100644
+index 7e99cc7a..33bbd049 100644
 --- a/src/vulkan/wsi/wsi_common_x11.c
 +++ b/src/vulkan/wsi/wsi_common_x11.c
 @@ -1895,8 +1895,10 @@ x11_present_to_x11_dri3(struct x11_swapchain *chain, uint32_t image_index,
@@ -42,7 +42,7 @@ index 7e99cc7a..5ad239b2 100644
                                &chain->images[*image_index].sync_fence);
        else if (chain->images[*image_index].shm_fence)
           xshmfence_await(chain->images[*image_index].shm_fence);
-+      else
++      else if (chain->base.wsi->force_x11_xsync_fence)
 +         xcb_sync_await_fence(chain->conn, 1,
 +                              &chain->images[*image_index].sync_fence);
     }

@@ -285,10 +285,15 @@ dxvm_dmabuf_exportable(const struct dxvm_physical_device *pdevice)
       (external_props.externalMemoryProperties.externalMemoryFeatures &
        VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) != 0;
 
-   WLOG("dma-buf BGRA8 export %s: "
-        "GetPhysicalDeviceImageFormatProperties2 result=%d, features=0x%x",
-        exportable ? "supported" : "unsupported", result,
-        external_props.externalMemoryProperties.externalMemoryFeatures);
+   if (exportable) {
+      WLOG("dma-buf BGRA8 export supported: "
+           "GetPhysicalDeviceImageFormatProperties2 result=%d, features=0x%x",
+           result, external_props.externalMemoryProperties.externalMemoryFeatures);
+   } else {
+      WLOGE("dma-buf BGRA8 export unsupported: "
+            "GetPhysicalDeviceImageFormatProperties2 result=%d, features=0x%x",
+            result, external_props.externalMemoryProperties.externalMemoryFeatures);
+   }
    return exportable;
 }
 

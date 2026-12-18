@@ -59,6 +59,7 @@ assert "VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT" in physical_c
 assert "VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT" in physical_c
 assert "VK_IMAGE_TILING_LINEAR" in physical_c
 assert "!instance->force_dmabuf" in physical_c
+assert 'WLOGE("dma-buf BGRA8 export unsupported' in physical_c
 
 
 def function_body(text: str, name: str) -> str:
@@ -92,6 +93,7 @@ assert "else if (image->shm_fence)" in present
 assert present.count("xcb_sync_reset_fence") >= 2
 assert "else if (chain->images[*image_index].shm_fence)" in acquire
 assert acquire.count("xcb_sync_await_fence") >= 2
+assert "else if (chain->base.wsi->force_x11_xsync_fence)" in acquire
 assert "xcb_dri3_fence_from_fd" in x11_c
 
 dmabuf_patches = sorted(ROOT.glob("patches/mesa-681b4df9/*dmabuf*.patch"))
