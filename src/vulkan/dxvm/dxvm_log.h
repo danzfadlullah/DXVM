@@ -112,6 +112,10 @@ struct dxvm_device;
 
 void dxvm_log_device_fault(struct dxvm_device *device, const char* call);
 
+void dxvm_ahb_diag_init(void);
+
+long dxvm_current_tid(void);
+
 #ifdef __cplusplus
 }
 #endif

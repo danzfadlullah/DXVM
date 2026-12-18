@@ -1020,9 +1020,30 @@ static void dxvm_bcn_rb_drain(VkQueue queue)
    dxvm_bcn_rb_count = 0;
 }
 
+/* AHB crash diagnostics: armed present-window submits are logged with
+ * entry/exit breadcrumbs; see dxvm_present.c. */
+#define DXVM_AHB_DIAG_MAX_SUBMITS 200000u
+extern bool dxvm_present_armed;
+unsigned dxvm_ahb_submit_seq;
+unsigned dxvm_ahb_submit2_seq;
+
 DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
                     const VkSubmitInfo* pSubmits, VkFence fence)
 {
+   unsigned ahb_seq = 0;
+   bool ahb_diag = CHECK_FLAG("DXVM_AHB_CRASH_DIAG") && dxvm_present_armed;
+   if (ahb_diag) {
+      ahb_seq = ++dxvm_ahb_submit_seq;
+      if (ahb_seq > DXVM_AHB_DIAG_MAX_SUBMITS) {
+         ahb_diag = false;
+      } else {
+         WLOGE("[AHB-DIAG] submit-enter seq=%u tid=%ld queue=%p submits=%u waits=%u signals=%u fence=%p",
+               ahb_seq, dxvm_current_tid(), (void *)_queue, submitCount,
+               submitCount > 0 ? pSubmits[0].waitSemaphoreCount : 0u,
+               submitCount > 0 ? pSubmits[0].signalSemaphoreCount : 0u,
+               (void *)fence);
+      }
+   }
    VK_FROM_HANDLE(dxvm_queue, queue, _queue);
    struct dxvm_device *device = queue->device;
 
@@ -1052,6 +1073,9 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
          free(converted);
       free(cmds);
       free(sems);
+      if (ahb_diag)
+         WLOGE("[AHB-DIAG] submit-exit seq=%u result=%d", ahb_seq,
+               VK_ERROR_OUT_OF_HOST_MEMORY);
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    }
 
@@ -1100,6 +1124,8 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
    VkResult result = device->dispatch_table.QueueSubmit(
       queue->dispatch_handle, submitCount, converted, dxvm_fence_downstream(fence));
    simple_mtx_unlock(&queue->resource_mutex);
+   if (ahb_diag)
+      WLOGE("[AHB-DIAG] submit-exit seq=%u result=%d", ahb_seq, result);
 
    if (converted && converted != converted_stack)
       free(converted);
@@ -1113,6 +1139,20 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
 DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
                      const VkSubmitInfo2* pSubmits, VkFence fence)
 {
+   unsigned ahb_seq = 0;
+   bool ahb_diag = CHECK_FLAG("DXVM_AHB_CRASH_DIAG") && dxvm_present_armed;
+   if (ahb_diag) {
+      ahb_seq = ++dxvm_ahb_submit2_seq;
+      if (ahb_seq > DXVM_AHB_DIAG_MAX_SUBMITS) {
+         ahb_diag = false;
+      } else {
+         WLOGE("[AHB-DIAG] submit2-enter seq=%u tid=%ld queue=%p submits=%u waits=%u signals=%u fence=%p",
+               ahb_seq, dxvm_current_tid(), (void *)_queue, submitCount,
+               submitCount > 0 ? pSubmits[0].waitSemaphoreInfoCount : 0u,
+               submitCount > 0 ? pSubmits[0].signalSemaphoreInfoCount : 0u,
+               (void *)fence);
+      }
+   }
    VK_FROM_HANDLE(dxvm_queue, queue, _queue);
    struct dxvm_device *device = queue->device;
 
@@ -1137,6 +1177,9 @@ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
          free(converted);
       free(cmd_infos);
       free(sem_infos);
+      if (ahb_diag)
+         WLOGE("[AHB-DIAG] submit2-exit seq=%u result=%d", ahb_seq,
+               VK_ERROR_OUT_OF_HOST_MEMORY);
       return VK_ERROR_OUT_OF_HOST_MEMORY;
    }
 
@@ -1191,6 +1234,8 @@ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
    VkResult result = device->dispatch_table.QueueSubmit2(
       queue->dispatch_handle, submitCount, converted, dxvm_fence_downstream(fence));
    simple_mtx_unlock(&queue->resource_mutex);
+   if (ahb_diag)
+      WLOGE("[AHB-DIAG] submit2-exit seq=%u result=%d", ahb_seq, result);
 
    if (converted && converted != converted_stack)
       free(converted);
