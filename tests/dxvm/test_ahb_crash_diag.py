@@ -50,11 +50,6 @@ assert "DXVM_AHB_DIAG_MAX" in device_c, "submit logging is unbounded"
 assert "DXVM_AHB_CRASH_DIAG" in log_c, "cmd log lacks the diag gate"
 assert "setvbuf" in log_c, "cmd log is not made unbuffered for diagnostics"
 
-# With the diag flag on, the command log must not lose its tail to stdio
-# buffering when the process dies: the fd is made unbuffered at open.
-assert "DXVM_AHB_CRASH_DIAG" in log_c, "cmd log lacks the diag gate"
-assert "setvbuf" in log_c, "cmd log is not made unbuffered for diagnostics"
-
 # Liveness and cause capture: a heartbeat every second shows whether the
 # process was alive while idle or dead, and fatal-signal breadcrumbs record
 # the signal, fault address and thread before chaining to the old handler.
@@ -63,9 +58,26 @@ assert "dxvm_ahb_diag_init()" in instance_c, "ahb diag watchdog not started"
 assert "void dxvm_ahb_diag_init(void)" in log_c, "ahb diag watchdog not defined"
 assert "[AHB-DIAG] alive" in log_c, "no liveness heartbeat"
 assert "[AHB-DIAG] signal=%d" in log_c, "no fatal-signal breadcrumb"
+assert "handled=%d" in log_c, "signal breadcrumb does not mark handled faults"
 assert "SIGSEGV" in log_c, "signal handler not installed"
 assert "SA_SIGINFO" in log_c and "siginfo_t" in log_c, "signal handler lacks siginfo"
 assert "sa_sigaction" in log_c, "signal handler does not chain"
 assert "si_addr" in log_c, "signal breadcrumb lacks fault address"
+
+# Handled faults (Wine page-protection emulation) must not exhaust the log
+# budget that a later fatal signal needs: separate counters, and a marker
+# when handled-fault logging is capped.
+assert "dxvm_ahb_handled_signals" in log_c, "handled faults share the fatal cap"
+assert "[AHB-DIAG] signal-capped" in log_c, "capped handled faults are silent"
+
+# The heartbeat carries the monotonic call counters so a session that ran
+# past the marker cap still shows whether presents keep advancing.
+assert "present=%u" in log_c, "heartbeat lacks present progress"
+assert "dxvm_ahb_present_seq" in log_c, "heartbeat lacks present counter"
+assert "dxvm_ahb_submit2_seq" in log_c, "heartbeat lacks submit counter"
+
+# Markers must cover long sessions: 200000 frames is over an hour at 60 fps.
+assert "DXVM_AHB_DIAG_MAX_PRESENTS 200000u" in present_c, "present marker cap too low"
+assert "DXVM_AHB_DIAG_MAX_SUBMITS 200000u" in device_c, "submit marker cap too low"
 
 print("PASS: AHB crash diagnostic contract holds")

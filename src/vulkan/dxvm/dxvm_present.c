@@ -11,14 +11,15 @@
  * which DXVK's presenter submits its blit; DXVM_QueueSubmit/QueueSubmit2
  * log those submits while armed. A crash inside one call shows as an entry
  * line without its exit line. Logging stops after the caps below. */
-#define DXVM_AHB_DIAG_MAX_PRESENTS 20000u
+#define DXVM_AHB_DIAG_MAX_PRESENTS 200000u
 
 bool dxvm_present_armed;
 
 static unsigned dxvm_present_logged;
 static unsigned dxvm_acquire_logged;
-static unsigned dxvm_ahb_present_seq;
-static unsigned dxvm_ahb_acquire_seq;
+/* Read by the diag heartbeat to show progress past the marker cap. */
+unsigned dxvm_ahb_present_seq;
+unsigned dxvm_ahb_acquire_seq;
 
 VKAPI_ATTR VkResult VKAPI_CALL
 dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)

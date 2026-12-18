@@ -313,38 +313,84 @@ void dxvm_log_device_fault(struct dxvm_device *device, const char* call)
  * cause in the DXVM log. */
 static bool __ahb_diag_started;
 static int __ahb_diag_fd = -1;
-static unsigned __ahb_diag_signals;
+static unsigned __ahb_diag_fatal_signals;
+/* Handled faults (Wine page-protection emulation) are capped on their own
+ * counter so they cannot exhaust the budget a later fatal signal needs. */
+static unsigned dxvm_ahb_handled_signals;
+static bool __ahb_diag_handled_capped;
 #define AHB_DIAG_NSIG 64
 static struct sigaction __ahb_diag_old_sa[AHB_DIAG_NSIG];
 
+extern unsigned dxvm_ahb_present_seq;
+extern unsigned dxvm_ahb_acquire_seq;
+extern unsigned dxvm_ahb_submit_seq;
+extern unsigned dxvm_ahb_submit2_seq;
+
+static void ahb_diag_write(const char *buf, int n)
+{
+    if (n > 0 && __ahb_diag_fd >= 0)
+        (void)write(__ahb_diag_fd, buf, (size_t)n);
+}
+
 static void ahb_diag_signal(int sig, siginfo_t *sinfo, void *ctx)
 {
-    if (__ahb_diag_signals < 32 && __ahb_diag_fd >= 0) {
-        __ahb_diag_signals++;
-        char buf[192];
-        int n = snprintf(buf, sizeof(buf),
-                         "[AHB-DIAG] signal=%d code=%d addr=%p tid=%ld\n",
-                         sig, sinfo ? sinfo->si_code : 0,
-                         sinfo ? sinfo->si_addr : NULL,
-                         (long)syscall(SYS_gettid));
-        if (n > 0)
-            (void)write(__ahb_diag_fd, buf, (size_t)n);
+    struct sigaction *old = NULL;
+    if (sig > 0 && sig < AHB_DIAG_NSIG)
+        old = &__ahb_diag_old_sa[sig];
+
+    bool chained = false;
+    bool ignored = false;
+    if (old) {
+        if (old->sa_flags & SA_SIGINFO) {
+            chained = old->sa_sigaction != NULL;
+        } else if (old->sa_handler == SIG_IGN) {
+            ignored = true;
+        } else if (old->sa_handler != SIG_DFL && old->sa_handler != NULL) {
+            chained = true;
+        }
+    }
+    bool nonfatal = chained || ignored;
+
+    bool log_now;
+    if (nonfatal) {
+        log_now = dxvm_ahb_handled_signals < 32;
+        if (log_now) {
+            dxvm_ahb_handled_signals++;
+        } else if (!__ahb_diag_handled_capped) {
+            __ahb_diag_handled_capped = true;
+            char cap[80];
+            int n = snprintf(cap, sizeof(cap),
+                             "[AHB-DIAG] signal-capped handled=%u\n",
+                             dxvm_ahb_handled_signals);
+            ahb_diag_write(cap, n);
+        }
+    } else {
+        log_now = __ahb_diag_fatal_signals < 4096;
+        if (log_now)
+            __ahb_diag_fatal_signals++;
     }
 
-    if (sig > 0 && sig < AHB_DIAG_NSIG) {
-        struct sigaction *old = &__ahb_diag_old_sa[sig];
-        if (old->sa_flags & SA_SIGINFO) {
-            if (old->sa_sigaction)
-                old->sa_sigaction(sig, sinfo, ctx);
-            return;
-        }
-        if (old->sa_handler == SIG_IGN)
-            return;
-        if (old->sa_handler != SIG_DFL && old->sa_handler != NULL) {
-            old->sa_handler(sig);
-            return;
-        }
+    if (log_now) {
+        char buf[192];
+        int n = snprintf(buf, sizeof(buf),
+                         "[AHB-DIAG] signal=%d handled=%d code=%d addr=%p tid=%ld t=%.2f\n",
+                         sig, nonfatal ? 1 : 0,
+                         sinfo ? sinfo->si_code : 0,
+                         sinfo ? sinfo->si_addr : NULL,
+                         (long)syscall(SYS_gettid),
+                         get_current_seconds() - __start_ms);
+        ahb_diag_write(buf, n);
     }
+
+    if (chained) {
+        if (old->sa_flags & SA_SIGINFO)
+            old->sa_sigaction(sig, sinfo, ctx);
+        else
+            old->sa_handler(sig);
+        return;
+    }
+    if (ignored)
+        return;
 
     signal(sig, SIG_DFL);
     raise(sig);
@@ -373,8 +419,10 @@ static void *ahb_diag_heartbeat(void *arg)
         if (!fd)
             continue;
         double t = get_current_seconds() - __start_ms;
-        fprintf(fd, "[%06.2f] [AHB-DIAG] alive rss_kb=%ld tid=%ld\n",
-                t, ahb_diag_rss_kb(), (long)syscall(SYS_gettid));
+        fprintf(fd, "[%06.2f] [AHB-DIAG] alive rss_kb=%ld tid=%ld present=%u acquire=%u submit=%u submit2=%u\n",
+                t, ahb_diag_rss_kb(), (long)syscall(SYS_gettid),
+                dxvm_ahb_present_seq, dxvm_ahb_acquire_seq,
+                dxvm_ahb_submit_seq, dxvm_ahb_submit2_seq);
         fflush(fd);
     }
     return NULL;

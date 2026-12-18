@@ -1022,10 +1022,10 @@ static void dxvm_bcn_rb_drain(VkQueue queue)
 
 /* AHB crash diagnostics: armed present-window submits are logged with
  * entry/exit breadcrumbs; see dxvm_present.c. */
-#define DXVM_AHB_DIAG_MAX_SUBMITS 20000u
+#define DXVM_AHB_DIAG_MAX_SUBMITS 200000u
 extern bool dxvm_present_armed;
-static unsigned dxvm_ahb_submit_seq;
-static unsigned dxvm_ahb_submit2_seq;
+unsigned dxvm_ahb_submit_seq;
+unsigned dxvm_ahb_submit2_seq;
 
 DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
                     const VkSubmitInfo* pSubmits, VkFence fence)
