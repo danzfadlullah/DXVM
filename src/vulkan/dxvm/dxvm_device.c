@@ -1031,7 +1031,7 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
                     const VkSubmitInfo* pSubmits, VkFence fence)
 {
    unsigned ahb_seq = 0;
-   bool ahb_diag = CHECK_FLAG("DXVM_AHB_CRASH_DIAG") && dxvm_present_armed;
+   bool ahb_diag = (CHECK_FLAG("DXVM_AHB_CRASH_DIAG") || CHECK_FLAG("DXVM_DMABUF_DIAG_BREADCRUMB")) && dxvm_present_armed;
    if (ahb_diag) {
       ahb_seq = ++dxvm_ahb_submit_seq;
       if (ahb_seq > DXVM_AHB_DIAG_MAX_SUBMITS) {
@@ -1140,7 +1140,7 @@ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
                      const VkSubmitInfo2* pSubmits, VkFence fence)
 {
    unsigned ahb_seq = 0;
-   bool ahb_diag = CHECK_FLAG("DXVM_AHB_CRASH_DIAG") && dxvm_present_armed;
+   bool ahb_diag = (CHECK_FLAG("DXVM_AHB_CRASH_DIAG") || CHECK_FLAG("DXVM_DMABUF_DIAG_BREADCRUMB")) && dxvm_present_armed;
    if (ahb_diag) {
       ahb_seq = ++dxvm_ahb_submit2_seq;
       if (ahb_seq > DXVM_AHB_DIAG_MAX_SUBMITS) {

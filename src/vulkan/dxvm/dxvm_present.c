@@ -31,7 +31,7 @@ dxvm_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR *pPresentInfo)
     * (their permanent sync is not a DXVM sync type) and silently drop the
     * present waits.  The single conversion point is the submit path. */
    unsigned ahb_seq = ++dxvm_ahb_present_seq;
-   bool ahb_diag = CHECK_FLAG("DXVM_AHB_CRASH_DIAG") &&
+   bool ahb_diag = (CHECK_FLAG("DXVM_AHB_CRASH_DIAG") || CHECK_FLAG("DXVM_DMABUF_DIAG_BREADCRUMB")) &&
                    ahb_seq <= DXVM_AHB_DIAG_MAX_PRESENTS;
    if (ahb_diag) {
       WLOGE("[AHB-DIAG] present-enter seq=%u tid=%ld image=%u waits=%u armed=%d",
@@ -70,7 +70,7 @@ dxvm_AcquireNextImageKHR(VkDevice device,
    VkResult result = wsi_AcquireNextImageKHR(device, swapchain, timeout,
                                              semaphore, fence, pImageIndex);
    unsigned ahb_seq = ++dxvm_ahb_acquire_seq;
-   if (CHECK_FLAG("DXVM_AHB_CRASH_DIAG") &&
+   if ((CHECK_FLAG("DXVM_AHB_CRASH_DIAG") || CHECK_FLAG("DXVM_DMABUF_DIAG_BREADCRUMB")) &&
        ahb_seq <= DXVM_AHB_DIAG_MAX_PRESENTS) {
       WLOGE("[AHB-DIAG] acquire seq=%u tid=%ld result=%d image=%u",
             ahb_seq, dxvm_current_tid(), result,

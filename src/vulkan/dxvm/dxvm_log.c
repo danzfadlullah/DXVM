@@ -458,7 +458,8 @@ void dxvm_ahb_diag_init(void)
         return;
     __ahb_diag_started = true;
     const bool crash_diag = CHECK_FLAG("DXVM_AHB_CRASH_DIAG");
-    const bool handler_only = CHECK_FLAG("DXVM_DMABUF_DIAG_HANDLER");
+    const bool breadcrumb_diag = CHECK_FLAG("DXVM_DMABUF_DIAG_BREADCRUMB");
+    const bool handler_only = CHECK_FLAG("DXVM_DMABUF_DIAG_HANDLER") || breadcrumb_diag;
     if (!crash_diag && !handler_only)
         return;
     if (should_log() == LOG_LEVEL_NONE)
