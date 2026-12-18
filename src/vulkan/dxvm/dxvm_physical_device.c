@@ -245,6 +245,53 @@ dxvm_ahb_importable(const struct dxvm_physical_device *pdevice)
    return importable;
 }
 
+/* Ask the driver directly whether it can export the BGRA8 swapchain format as
+ * a dma-buf.  This is diagnostic only: a false result does not block physical
+ * device enumeration or swapchain creation. */
+static bool
+dxvm_dmabuf_exportable(const struct dxvm_physical_device *pdevice)
+{
+   if (pdevice->dispatch_table.GetPhysicalDeviceImageFormatProperties2 == NULL) {
+      WLOGE("dxvm_dmabuf_exportable: "
+            "GetPhysicalDeviceImageFormatProperties2 is unavailable");
+      return false;
+   }
+
+   VkPhysicalDeviceExternalImageFormatInfo external_info = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+   };
+   VkPhysicalDeviceImageFormatInfo2 format_info = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+      .pNext = &external_info,
+      .format = VK_FORMAT_B8G8R8A8_UNORM,
+      .type = VK_IMAGE_TYPE_2D,
+      .tiling = VK_IMAGE_TILING_LINEAR,
+      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+   };
+   VkExternalImageFormatProperties external_props = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+   };
+   VkImageFormatProperties2 format_props = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+      .pNext = &external_props,
+   };
+
+   VkResult result =
+      pdevice->dispatch_table.GetPhysicalDeviceImageFormatProperties2(
+         pdevice->dispatch_handle, &format_info, &format_props);
+   const bool exportable =
+      result == VK_SUCCESS &&
+      (external_props.externalMemoryProperties.externalMemoryFeatures &
+       VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) != 0;
+
+   WLOG("dma-buf BGRA8 export %s: "
+        "GetPhysicalDeviceImageFormatProperties2 result=%d, features=0x%x",
+        exportable ? "supported" : "unsupported", result,
+        external_props.externalMemoryProperties.externalMemoryFeatures);
+   return exportable;
+}
+
 VkResult enumerate_physical_device(struct vk_instance *_instance)
 {
    struct dxvm_instance *instance = (struct dxvm_instance *)_instance;
@@ -360,11 +407,16 @@ VkResult enumerate_physical_device(struct vk_instance *_instance)
       }
       pdevice->vk.wsi_device = &pdevice->wsi_device;
       pdevice->wsi_device.force_bgra8_unorm_first = true;
+      if (instance->force_dmabuf)
+         dxvm_dmabuf_exportable(pdevice);
+      pdevice->wsi_device.force_x11_xsync_fence = instance->force_dmabuf;
       /* AHB is the native present path; never silently drop to SW when it is
        * unavailable.  Forced AHB skips the probe and fails at swapchain
-       * creation with a Vulkan error if the driver cannot import it. */
+       * creation with a Vulkan error if the driver cannot import it.
+       * DXVM_WSI_DMABUF=1 selects the standard DRM path instead. */
       pdevice->wsi_device.wants_ahardware_buffer =
-         instance->force_ahb || dxvm_ahb_importable(pdevice);
+         !instance->force_dmabuf &&
+         (instance->force_ahb || dxvm_ahb_importable(pdevice));
 
       pdevice->driver_properties = (VkPhysicalDeviceDriverProperties) {
          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,

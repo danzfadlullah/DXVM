@@ -547,11 +547,32 @@ static void dxvm_register_internal_log_callback(struct dxvm_instance *instance)
  * display on the loading frame under DXVK 3.1.1 (frames keep being drawn
  * and presented successfully, but the screen never updates; DXVM_WSI_AHB=0
  * gave 5/5 normal sessions on device).  DXVM_WSI_AHB=1 opts back into the
- * faster native AHB path. */
+ * faster native AHB path.  DXVM_WSI_DMABUF=1 opts into the standard Mesa DRM
+ * WSI dma-buf path and wins when both hardware options are set. */
 static void
 dxvm_apply_wsi_env(struct dxvm_instance *instance)
 {
+   const char *dmabuf = getenv("DXVM_WSI_DMABUF");
    const char *ahb = getenv("DXVM_WSI_AHB");
+
+   if (dmabuf && strcmp(dmabuf, "1") == 0) {
+      if (ahb && strcmp(ahb, "1") == 0)
+         WLOGE("DXVM_WSI_DMABUF=1 overrides DXVM_WSI_AHB=1; using DRM WSI dma-buf path");
+      /* wsi->sw is checked before wants_ahardware_buffer, so a leftover
+       * MESA_VK_WSI_DEBUG=sw would silently override the forced DRM path. */
+      const char *wsi_debug = getenv("MESA_VK_WSI_DEBUG");
+      if (wsi_debug) {
+         WLOGE("DXVM_WSI_DMABUF=1 overriding MESA_VK_WSI_DEBUG=%s", wsi_debug);
+         unsetenv("MESA_VK_WSI_DEBUG");
+      }
+      instance->force_dmabuf = true;
+      WLOGM("DXVM_WSI_DMABUF=1: requiring standard DRM WSI dma-buf path");
+      return;
+   }
+
+   if (dmabuf)
+      WLOGE("DXVM_WSI_DMABUF=%s ignored (expected 0 or 1); probing capabilities", dmabuf);
+
    if (ahb && strcmp(ahb, "1") == 0) {
       /* wsi->sw is checked before wants_ahardware_buffer, so a leftover
        * MESA_VK_WSI_DEBUG=sw would silently override the forced AHB path. */

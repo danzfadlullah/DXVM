@@ -36,6 +36,8 @@ struct dxvm_instance {
    struct vk_debug_utils_messenger* internal_debug_messenger;
    /* DXVM_WSI_AHB=1 skips the capability probe and requires native AHB WSI. */
    bool force_ahb;
+   /* DXVM_WSI_DMABUF=1 requires the standard Mesa DRM WSI dma-buf path. */
+   bool force_dmabuf;
 };
 
 VK_DEFINE_HANDLE_CASTS(dxvm_instance, vk.base, VkInstance,
