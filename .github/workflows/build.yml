@@ -220,21 +220,34 @@ jobs:
           git -C "$MESA_DIR" config user.name "DXVM CI"
           # The series changes format at 0064. Everything before is a
           # git-format-patch mailbox that also carries Mesa-side files (module
-          # wiring, WSI). From there on the files are either plain diffs or a
-          # mailbox stacked on those diffs, and every one of them touches only
-          # src/vulkan/dxvm and tests/dxvm, which the overlay replaces. So stop
-          # at the first non-mailbox instead of mixing formats: git am reads a
-          # plain diff as a message with no headers ("empty ident name"), and
-          # git apply leaves the index stale so the next git am refuses with
-          # "does not match index". Verified locally: 63 patches apply clean to
-          # 681b4df9 and the dxvm module materialises.
+          # wiring, WSI). From there on most files are plain diffs or mailboxes
+          # stacked on those diffs, and most touch only src/vulkan/dxvm and
+          # tests/dxvm, which the overlay replaces. Plain diffs must not be fed
+          # to git am: it reads them as a message with no headers ("empty ident
+          # name"), and git apply leaves the index stale so the next git am
+          # refuses with "does not match index". After the first plain diff, a
+          # later mailbox is applied only when it touches src/vulkan/wsi/, so
+          # Mesa-side patches added after the format change still land while
+          # dxvm-only mailboxes stay skipped. Verified locally: 63 patches apply
+          # clean to 681b4df9 and the dxvm module materialises.
           series=()
           skipped=()
+          seen_plain=0
           for p in "$GITHUB_WORKSPACE"/patches/mesa-681b4df9/*.patch; do
-            if [ ${#skipped[@]} -eq 0 ] && head -1 "$p" | grep -q '^From '; then
+            is_mailbox=0
+            if head -1 "$p" | grep -q '^From '; then
+              is_mailbox=1
+            fi
+            if [ "$is_mailbox" -eq 1 ] && [ "$seen_plain" -eq 0 ]; then
+              series+=("$p")
+            elif [ "$is_mailbox" -eq 1 ] && \
+                 grep -q '^diff --git a/src/vulkan/wsi/' "$p"; then
               series+=("$p")
             else
               skipped+=("$p")
+              if [ "$is_mailbox" -eq 0 ]; then
+                seen_plain=1
+              fi
             fi
           done
           echo "applying ${#series[@]} Mesa-side patches, skipping ${#skipped[@]} dxvm-only patches"
