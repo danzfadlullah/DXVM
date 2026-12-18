@@ -457,15 +457,20 @@ void dxvm_ahb_diag_init(void)
     if (__ahb_diag_started)
         return;
     __ahb_diag_started = true;
-    if (!CHECK_FLAG("DXVM_AHB_CRASH_DIAG"))
+    const bool crash_diag = CHECK_FLAG("DXVM_AHB_CRASH_DIAG");
+    const bool handler_only = CHECK_FLAG("DXVM_DMABUF_DIAG_HANDLER");
+    if (!crash_diag && !handler_only)
         return;
     if (should_log() == LOG_LEVEL_NONE)
         return;
     if (__log_fd)
         __ahb_diag_fd = fileno(__log_fd);
 
-    WLOGM("[AHB-DIAG] watchdog start fd=%d pid=%d", __ahb_diag_fd, (int)getpid());
-    ahb_diag_dump_maps();
+    WLOGM("[AHB-DIAG] watchdog start fd=%d pid=%d mode=%s",
+          __ahb_diag_fd, (int)getpid(),
+          crash_diag ? "full" : "handler-only");
+    if (crash_diag)
+        ahb_diag_dump_maps();
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -479,6 +484,9 @@ void dxvm_ahb_diag_init(void)
         if (sigaction(sigs[i], &sa, NULL) != 0)
             WLOGE("[AHB-DIAG] failed to install handler for signal %d", sigs[i]);
     }
+
+    if (!crash_diag)
+        return;
 
     pthread_t thread;
     if (pthread_create(&thread, NULL, ahb_diag_heartbeat, NULL) == 0) {
