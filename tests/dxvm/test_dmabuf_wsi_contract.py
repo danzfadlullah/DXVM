@@ -60,4 +60,47 @@ assert "VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT" in physical_c
 assert "VK_IMAGE_TILING_LINEAR" in physical_c
 assert "!instance->force_dmabuf" in physical_c
 
+
+def function_body(text: str, name: str) -> str:
+    """Return the braced body of the first definition of name()."""
+    start = text.index(name + "(")
+    brace = text.index("{", start)
+    depth = 0
+    for i in range(brace, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace:i + 1]
+    raise AssertionError(f"unterminated body for {name}()")
+
+
+common_h = source("src/vulkan/wsi/wsi_common.h")
+x11_c = source("src/vulkan/wsi/wsi_common_x11.c")
+
+assert "force_x11_xsync_fence" in common_h
+assert "force_x11_xsync_fence" in x11_c
+
+image_init = function_body(x11_c, "x11_image_init")
+present = function_body(x11_c, "x11_present_to_x11_dri3")
+acquire = function_body(x11_c, "x11_acquire_next_image")
+
+assert "xcb_sync_create_fence" in image_init
+assert "xcb_sync_trigger_fence" in image_init
+assert "else if (image->shm_fence)" in present
+assert present.count("xcb_sync_reset_fence") >= 2
+assert "else if (chain->images[*image_index].shm_fence)" in acquire
+assert acquire.count("xcb_sync_await_fence") >= 2
+assert "xcb_dri3_fence_from_fd" in x11_c
+
+dmabuf_patches = sorted(ROOT.glob("patches/mesa-681b4df9/*dmabuf*.patch"))
+assert dmabuf_patches, "missing dma-buf Mesa patch"
+patch_text = dmabuf_patches[0].read_text(errors="replace")
+assert "force_x11_xsync_fence" in patch_text
+assert "xcb_sync_create_fence" in patch_text
+assert "xcb_sync_trigger_fence" in patch_text
+assert not any(line.startswith("+") and "xcb_dri3_fence_from_fd" in line
+               for line in patch_text.splitlines())
+
 print("PASS: DMABUF WSI contract")
