@@ -20,6 +20,7 @@
 
 #include "dxvm_private.h"
 #include "dxvm_entrypoints.h"
+#include "dxvm_sync_timeout.h"
 #include "dxvm_trampolines.h"
 #include "vk_alloc.h"
 #include "vk_common_entrypoints.h"
@@ -119,13 +120,26 @@ dxvm_timeline_wait(struct vk_device *device, struct vk_sync *sync,
       .pSemaphores = &s->semaphore,
       .pValues = &wait_value,
    };
-   uint64_t timeout = UINT64_MAX;
-   if (!(wait_flags & VK_SYNC_WAIT_PENDING) && abs_timeout_ns != 0) {
-      struct timespec ts = { 0 };
-      clock_gettime(CLOCK_MONOTONIC, &ts);
-      uint64_t now = (uint64_t) ts.tv_sec * 1000000000ull + ts.tv_nsec;
-      timeout = abs_timeout_ns > now ? (abs_timeout_ns - now) / 1000ull : 0;
+   struct timespec ts = { 0 };
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   uint64_t now_ns = (uint64_t) ts.tv_sec * 1000000000ull + ts.tv_nsec;
+   uint64_t timeout;
+   enum dxvm_sync_wait_result kind =
+      dxvm_sync_classify_wait(abs_timeout_ns, now_ns, &timeout);
+
+   if (kind == DXVM_SYNC_WAIT_PROBE || kind == DXVM_SYNC_WAIT_EXPIRED) {
+      uint64_t value;
+      VkResult result = dxvm_timeline_get_value(device, sync, &value);
+      if (result != VK_SUCCESS)
+         return result;
+      if (value >= wait_value)
+         return VK_SUCCESS;
+      return (wait_flags & VK_SYNC_WAIT_PENDING) ? VK_NOT_READY : VK_TIMEOUT;
    }
+
+   if (kind == DXVM_SYNC_WAIT_INFINITE)
+      timeout = UINT64_MAX;
+
    VkResult result = s->device->dispatch_table.WaitSemaphores(
       s->device->dispatch_handle, &info, timeout);
    if (result == VK_TIMEOUT && (wait_flags & VK_SYNC_WAIT_PENDING))
@@ -139,7 +153,6 @@ static const struct vk_sync_type dxvm_timeline_type = {
                VK_SYNC_FEATURE_GPU_WAIT |
                VK_SYNC_FEATURE_CPU_WAIT |
                VK_SYNC_FEATURE_CPU_SIGNAL |
-               VK_SYNC_FEATURE_WAIT_ANY |
                VK_SYNC_FEATURE_WAIT_PENDING |
                VK_SYNC_FEATURE_WAIT_BEFORE_SIGNAL,
    .init = dxvm_timeline_init,
@@ -241,13 +254,26 @@ dxvm_fence_sync_wait(struct vk_device *device, struct vk_sync *sync,
                      uint64_t abs_timeout_ns)
 {
    struct dxvm_sync *s = dxvm_sync(sync);
-   uint64_t timeout = UINT64_MAX;
-   if (!(wait_flags & VK_SYNC_WAIT_PENDING) && abs_timeout_ns != 0) {
-      struct timespec ts = { 0 };
-      clock_gettime(CLOCK_MONOTONIC, &ts);
-      uint64_t now = (uint64_t) ts.tv_sec * 1000000000ull + ts.tv_nsec;
-      timeout = abs_timeout_ns > now ? (abs_timeout_ns - now) / 1000ull : 0;
+   struct timespec ts = { 0 };
+   clock_gettime(CLOCK_MONOTONIC, &ts);
+   uint64_t now_ns = (uint64_t) ts.tv_sec * 1000000000ull + ts.tv_nsec;
+   uint64_t timeout;
+   enum dxvm_sync_wait_result kind =
+      dxvm_sync_classify_wait(abs_timeout_ns, now_ns, &timeout);
+
+   if (kind == DXVM_SYNC_WAIT_PROBE || kind == DXVM_SYNC_WAIT_EXPIRED) {
+      uint64_t value;
+      VkResult result = dxvm_fence_sync_get_value(device, sync, &value);
+      if (result != VK_SUCCESS)
+         return result;
+      if (value >= wait_value)
+         return VK_SUCCESS;
+      return (wait_flags & VK_SYNC_WAIT_PENDING) ? VK_NOT_READY : VK_TIMEOUT;
    }
+
+   if (kind == DXVM_SYNC_WAIT_INFINITE)
+      timeout = UINT64_MAX;
+
    VkResult result = s->device->dispatch_table.WaitForFences(
       s->device->dispatch_handle, 1, &s->fence, VK_TRUE, timeout);
    if (result == VK_TIMEOUT && (wait_flags & VK_SYNC_WAIT_PENDING))
@@ -269,7 +295,6 @@ static const struct vk_sync_type dxvm_fence_type = {
                VK_SYNC_FEATURE_GPU_WAIT |
                VK_SYNC_FEATURE_CPU_WAIT |
                VK_SYNC_FEATURE_CPU_RESET |
-               VK_SYNC_FEATURE_WAIT_ANY |
                VK_SYNC_FEATURE_WAIT_PENDING,
    .init = dxvm_fence_sync_init,
    .finish = dxvm_fence_sync_finish,
