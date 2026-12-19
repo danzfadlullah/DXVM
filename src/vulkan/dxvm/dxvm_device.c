@@ -195,6 +195,10 @@ dxvm_create_device_queue(struct dxvm_device *device,
 
          result = vk_queue_init(&queue->vk, &device->vk, create_info, j);
          if (result != VK_SUCCESS) {
+            list_del(&queue->vk.link);
+            simple_mtx_destroy(&queue->vk.lock);
+            vk_object_base_finish(&queue->vk.base);
+            device->queues[slot] = NULL;
             vk_free(&device->vk.alloc, queue);
             return result;
          }

@@ -14,6 +14,20 @@ def source(relative_path: str) -> str:
     return (ROOT / relative_path).read_text(errors="replace")
 
 
+def function_body(text: str, name: str) -> str:
+    start = text.index(name + "(")
+    brace = text.index("{", start)
+    depth = 0
+    for i in range(brace, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace:i + 1]
+    raise AssertionError(f"unterminated body for {name}()")
+
+
 device_c = source("src/vulkan/dxvm/dxvm_device.c")
 objects_h = source("src/vulkan/dxvm/dxvm_objects.h")
 
@@ -39,5 +53,16 @@ assert "device->queues" in device_c
 assert "vk_free(&device->vk.alloc, device->queues)" in device_c or \
     "vk_free2(&device->vk.alloc, pAllocator, device->queues)" in device_c, \
     "device->queues is never freed"
+
+# vk_queue_init failure cleanup.
+create_body = function_body(device_c, "dxvm_create_device_queue")
+assert "list_del(&queue->vk.link)" in create_body, \
+    "failed queue is not unlinked from device->vk.queues"
+assert "simple_mtx_destroy(&queue->vk.lock)" in create_body, \
+    "failed queue lock is not destroyed"
+assert "vk_object_base_finish(&queue->vk.base)" in create_body, \
+    "failed queue object base is not finished"
+assert "vk_queue_finish" not in create_body, \
+    "failed queue must not go through vk_queue_finish"
 
 print("PASS: DXVM queue audit contract holds")
