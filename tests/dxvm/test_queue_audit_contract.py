@@ -89,4 +89,16 @@ assert "device->graphics_queue_idx = (uint32_t) -1" in device_c, \
 assert "_device->graphics_queue != NULL" in device_c, \
     "legacy BCn compute path does not guard against a missing graphics queue"
 
+# The sentinel must be installed before the family search, so a device with no
+# matching family never keeps the zero-initialized index.
+create_device_body = function_body(device_c, "DXVM_CreateDevice")
+sentinel_at = create_device_body.index("device->graphics_queue_idx = (uint32_t) -1")
+find_at = create_device_body.index("dxvm_device_find_queue")
+assert sentinel_at < find_at, \
+    "graphics_queue_idx sentinel is not set before queue lookup"
+
+# The queue resource mutex is DXVM-owned and must be destroyed with the queue.
+assert "simple_mtx_destroy(&queue->resource_mutex)" in device_c, \
+    "queue resource_mutex is never destroyed"
+
 print("PASS: DXVM queue audit contract holds")

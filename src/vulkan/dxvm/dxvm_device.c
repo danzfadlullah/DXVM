@@ -511,6 +511,8 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    device->queues_alive = true;
 
    // Allocate a dedicated pool for graphics/compute tasks
+   device->graphics_queue = NULL;
+   device->graphics_queue_idx = (uint32_t) -1;
    int graphics_queue_idx = FindGraphicsComputeQueueFamilies(physical_device);
    if (graphics_queue_idx >= 0) {
       device->graphics_queue =
@@ -1484,6 +1486,7 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
    device->queues_alive = false;
    list_for_each_entry_safe(struct vk_queue, queue, &device->vk.queues, link) {
       vk_queue_finish(queue);
+      simple_mtx_destroy(&queue->resource_mutex);
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
    if (device->queues) {
