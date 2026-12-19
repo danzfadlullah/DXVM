@@ -232,6 +232,39 @@ dxvm_device_find_queue(struct dxvm_device *device,
    return NULL;
 }
 
+static int FindGraphicsComputeQueueFamilies(struct dxvm_physical_device* physical_device) {
+   uint32_t queueFamilyCount = 0;
+   dxvm_physical_device_trampolines.GetPhysicalDeviceQueueFamilyProperties(
+      (VkPhysicalDevice) physical_device, &queueFamilyCount, NULL);
+   if (queueFamilyCount == 0)
+      return -1;
+
+   VkQueueFamilyProperties *queueFamilies = vk_zalloc(
+      &physical_device->vk.instance->alloc,
+      sizeof(*queueFamilies) * queueFamilyCount, 8,
+      VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!queueFamilies) {
+      WLOGE("Could not allocate queue family properties for %u families",
+            queueFamilyCount);
+      return -1;
+   }
+
+   dxvm_physical_device_trampolines.GetPhysicalDeviceQueueFamilyProperties(
+      (VkPhysicalDevice) physical_device, &queueFamilyCount, queueFamilies);
+
+   int result = -1;
+   for (uint32_t i = 0; i < queueFamilyCount; i++) {
+      if ((queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0 &&
+          (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0) {
+         result = i;
+         break;
+      }
+   }
+
+   vk_free(&physical_device->vk.instance->alloc, queueFamilies);
+   return result;
+}
+
 DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
                      const VkDeviceCreateInfo* pCreateInfo,
                      const VkAllocationCallbacks* pAllocator,

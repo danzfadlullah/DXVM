@@ -75,20 +75,6 @@ extern const struct vk_instance_extension_table dxvm_instance_extensions;
 extern const struct vk_device_extension_table dxvm_device_extensions;
 extern const struct vk_device_extension_table dxvm_filter_extensions;
 
-static int FindGraphicsComputeQueueFamilies(struct dxvm_physical_device* physical_device) {
-   uint32_t queueFamilyCount = 0;
-   dxvm_physical_device_trampolines.GetPhysicalDeviceQueueFamilyProperties((VkPhysicalDevice) physical_device, &queueFamilyCount, NULL);
-   VkQueueFamilyProperties queueFamilies[32];
-   dxvm_physical_device_trampolines.GetPhysicalDeviceQueueFamilyProperties((VkPhysicalDevice) physical_device, &queueFamilyCount, queueFamilies);
-
-   for (int i = 0; i < queueFamilyCount; i++) {
-      if ((queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0 && (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0) {
-         return i;
-      }
-   }
-   return -1; // No compute queue family found
-}
-
 static bool has_bc1_support(struct dxvm_physical_device* pdevice) {
    return pdevice->bc1_format_properties.optimalTilingFeatures != 0;
 }

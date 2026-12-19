@@ -30,6 +30,7 @@ def function_body(text: str, name: str) -> str:
 
 device_c = source("src/vulkan/dxvm/dxvm_device.c")
 objects_h = source("src/vulkan/dxvm/dxvm_objects.h")
+private_h = source("src/vulkan/dxvm/dxvm_private.h")
 
 # Queue allocation and slot storage.
 assert "total_queue_count" in device_c, "queue creation lacks total queue count"
@@ -64,5 +65,15 @@ assert "vk_object_base_finish(&queue->vk.base)" in create_body, \
     "failed queue object base is not finished"
 assert "vk_queue_finish" not in create_body, \
     "failed queue must not go through vk_queue_finish"
+
+# Dynamic queue family discovery.
+assert "VkQueueFamilyProperties queueFamilies[32]" not in private_h, \
+    "fixed 32-entry queue family array still in dxvm_private.h"
+family_body = function_body(device_c, "FindGraphicsComputeQueueFamilies")
+assert "GetPhysicalDeviceQueueFamilyProperties" in family_body
+assert "vk_zalloc" in family_body or "malloc" in family_body, \
+    "queue family properties are not dynamically allocated"
+assert "vk_free" in family_body or "free" in family_body, \
+    "queue family properties are not freed"
 
 print("PASS: DXVM queue audit contract holds")
