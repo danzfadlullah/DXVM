@@ -76,4 +76,10 @@ assert "vk_zalloc" in family_body or "malloc" in family_body, \
 assert "vk_free" in family_body or "free" in family_body, \
     "queue family properties are not freed"
 
+# Dead compute-queue helpers are removed.
+assert "GetQueueForCompute" not in device_c
+assert "FindComputeQueueFamilies" not in device_c
+assert "static int compute_index" not in device_c
+assert "VkQueueFamilyProperties queueFamilies[32]" not in device_c
+
 print("PASS: DXVM queue audit contract holds")

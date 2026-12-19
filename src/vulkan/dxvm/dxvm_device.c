@@ -1968,51 +1968,6 @@ static VkResult CreateStagingBuffer(
    return WCHECK(BindBufferMemory(device, *buffer, *bufferMemory, 0));
 }
 
-static int FindComputeQueueFamilies(struct dxvm_physical_device* physical_device) {
-   // First, query the number of queue families available.
-   uint32_t queueFamilyCount = 0;
-   WPCHECKV(GetPhysicalDeviceQueueFamilyProperties(
-   (VkPhysicalDevice) physical_device, &queueFamilyCount, NULL));
-
-   VkQueueFamilyProperties queueFamilies[32];
-   WPCHECKV(GetPhysicalDeviceQueueFamilyProperties(
-   (VkPhysicalDevice) physical_device, &queueFamilyCount, queueFamilies));
-
-   int i = 0;
-   for (int i = 0; i < queueFamilyCount; i++) {
-      if (queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
-         return i;
-      }
-   }
-   return -1; // No compute queue family found
-}
-
-
-static void GetQueueForCompute(struct dxvm_device* _device, struct dxvm_queue** pQueue) {
-   // struct vk_device* device = &_device->vk;
-   static int compute_index = -1; 
-   if (compute_index < 0) {
-      compute_index = FindComputeQueueFamilies(_device->physical);
-   }
-
-   if (compute_index < 0) {
-      WLOG("ERROR: No compute queue family found");
-      *pQueue = NULL;
-      return;
-   }
-
-   struct vk_queue *queue = NULL;
-   for (int i = 0; i < _device->queueCount; i++) {
-      struct dxvm_queue *iter = _device->queues[i];
-      if (iter->vk.queue_family_index == compute_index) {
-         *pQueue = iter;
-         return;
-      }
-   }
-
-   *pQueue = NULL;
-}
-
 static VkResult SubmitOneTimeCommands(
    struct dxvm_device* _device,
    VkCommandPool commandPool,
