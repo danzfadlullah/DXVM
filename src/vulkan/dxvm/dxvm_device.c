@@ -150,15 +150,27 @@ dxvm_create_device_queue(struct dxvm_device *device,
 {
    const VkDeviceQueueCreateInfo *create_info;
    struct dxvm_queue *queue;
+   uint32_t total_queue_count = 0;
+   uint32_t slot = 0;
    VkResult result;
 
-   device->queueCount = pCreateInfo->queueCreateInfoCount;
+   for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
+      uint32_t count = pCreateInfo->pQueueCreateInfos[i].queueCount;
+      if (count > UINT32_MAX - total_queue_count)
+         return VK_ERROR_OUT_OF_HOST_MEMORY;
+      total_queue_count += count;
+   }
+
+   device->queueCount = total_queue_count;
    device->queues = vk_zalloc(&device->vk.alloc,
-                           sizeof(queue) * pCreateInfo->queueCreateInfoCount,
+                           sizeof(*device->queues) * total_queue_count,
                            8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-   for (int i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
+   if (!device->queues)
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+   for (uint32_t i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
       create_info = &pCreateInfo->pQueueCreateInfos[i];
-      for (int j = 0; j < create_info->queueCount; j++) {
+      for (uint32_t j = 0; j < create_info->queueCount; j++) {
          queue = vk_zalloc(&device->vk.alloc, sizeof(*queue), 8,
                            VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
          if (!queue)
@@ -173,21 +185,21 @@ dxvm_create_device_queue(struct dxvm_device *device,
                   .queueFamilyIndex = create_info->queueFamilyIndex,
                   .queueIndex = j,
                },
-               &queue->dispatch_handle);;
+               &queue->dispatch_handle);
          } else {
             device->dispatch_table.GetDeviceQueue(
                device->dispatch_handle, create_info->queueFamilyIndex,
                j, &queue->dispatch_handle);
          }
          queue->device = device;
-         device->queues[i] = queue;
 
          result = vk_queue_init(&queue->vk, &device->vk, create_info, j);
          if (result != VK_SUCCESS) {
             vk_free(&device->vk.alloc, queue);
             return result;
          }
-         
+
+         device->queues[slot++] = queue;
          list_inithead(&queue->staging_resources);
          simple_mtx_init(&queue->resource_mutex, mtx_plain);
          static uint32_t obj_id = 0;
@@ -196,6 +208,24 @@ dxvm_create_device_queue(struct dxvm_device *device,
    }
 
    return VK_SUCCESS;
+}
+
+struct dxvm_queue *
+dxvm_device_find_queue(struct dxvm_device *device,
+                       uint32_t queue_family_index,
+                       uint32_t queue_index)
+{
+   for (uint32_t i = 0; i < device->queueCount; i++) {
+      struct dxvm_queue *queue = device->queues[i];
+      if (!queue)
+         continue;
+      if (queue->vk.queue_family_index != queue_family_index)
+         continue;
+      if (queue->vk.index_in_family != queue_index)
+         continue;
+      return queue;
+   }
+   return NULL;
 }
 
 DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
@@ -446,15 +476,21 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
    // Allocate a dedicated pool for graphics/compute tasks
    int graphics_queue_idx = FindGraphicsComputeQueueFamilies(physical_device);
    if (graphics_queue_idx >= 0) {
-      device->graphics_queue = device->queues[graphics_queue_idx];
-      device->graphics_queue_idx = graphics_queue_idx;
-      VkCommandPoolCreateInfo commandPoolInfo = {
-         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
-         .queueFamilyIndex = graphics_queue_idx,
-      };
+      device->graphics_queue =
+         dxvm_device_find_queue(device, (uint32_t) graphics_queue_idx, 0);
+      if (!device->graphics_queue) {
+         WLOGE("Graphics & compute queue family %d was not created",
+               graphics_queue_idx);
+      } else {
+         device->graphics_queue_idx = graphics_queue_idx;
+         VkCommandPoolCreateInfo commandPoolInfo = {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+            .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+            .queueFamilyIndex = graphics_queue_idx,
+         };
 
-      WCHECK(CreateCommandPool((VkDevice) device, &commandPoolInfo, NULL, &device->computePool));
+         WCHECK(CreateCommandPool((VkDevice) device, &commandPoolInfo, NULL, &device->computePool));
+      }
    } else {
       WLOGE("Could not find a graphics & compute queue");
    }
@@ -1411,6 +1447,10 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
    list_for_each_entry_safe(struct vk_queue, queue, &device->vk.queues, link) {
       vk_queue_finish(queue);
       vk_free2(&device->vk.alloc, pAllocator, queue);
+   }
+   if (device->queues) {
+      vk_free(&device->vk.alloc, device->queues);
+      device->queues = NULL;
    }
 
    if (device->query_pool_map) {

@@ -229,6 +229,11 @@ struct dxvm_device {
 VK_DEFINE_HANDLE_CASTS(dxvm_device, vk.base, VkDevice,
                        VK_OBJECT_TYPE_DEVICE)
 
+struct dxvm_queue *
+dxvm_device_find_queue(struct dxvm_device *device,
+                       uint32_t queue_family_index,
+                       uint32_t queue_index);
+
 struct dxvm_command_buffer {
    struct vk_command_buffer vk;
 
