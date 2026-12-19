@@ -1485,8 +1485,9 @@ DXVM_DestroyDevice(VkDevice _device, const VkAllocationCallbacks* pAllocator)
 
    device->queues_alive = false;
    list_for_each_entry_safe(struct vk_queue, queue, &device->vk.queues, link) {
+      struct dxvm_queue *dqueue = (struct dxvm_queue *) queue;
       vk_queue_finish(queue);
-      simple_mtx_destroy(&queue->resource_mutex);
+      simple_mtx_destroy(&dqueue->resource_mutex);
       vk_free2(&device->vk.alloc, pAllocator, queue);
    }
    if (device->queues) {

@@ -98,7 +98,7 @@ assert sentinel_at < find_at, \
     "graphics_queue_idx sentinel is not set before queue lookup"
 
 # The queue resource mutex is DXVM-owned and must be destroyed with the queue.
-assert "simple_mtx_destroy(&queue->resource_mutex)" in device_c, \
+assert "simple_mtx_destroy(&dqueue->resource_mutex)" in device_c, \
     "queue resource_mutex is never destroyed"
 
 print("PASS: DXVM queue audit contract holds")
