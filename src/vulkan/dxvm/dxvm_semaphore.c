@@ -153,7 +153,6 @@ static const struct vk_sync_type dxvm_timeline_type = {
                VK_SYNC_FEATURE_GPU_WAIT |
                VK_SYNC_FEATURE_CPU_WAIT |
                VK_SYNC_FEATURE_CPU_SIGNAL |
-               VK_SYNC_FEATURE_WAIT_PENDING |
                VK_SYNC_FEATURE_WAIT_BEFORE_SIGNAL,
    .init = dxvm_timeline_init,
    .finish = dxvm_timeline_finish,
@@ -294,8 +293,7 @@ static const struct vk_sync_type dxvm_fence_type = {
    .features = VK_SYNC_FEATURE_BINARY |
                VK_SYNC_FEATURE_GPU_WAIT |
                VK_SYNC_FEATURE_CPU_WAIT |
-               VK_SYNC_FEATURE_CPU_RESET |
-               VK_SYNC_FEATURE_WAIT_PENDING,
+               VK_SYNC_FEATURE_CPU_RESET,
    .init = dxvm_fence_sync_init,
    .finish = dxvm_fence_sync_finish,
    .get_value = dxvm_fence_sync_get_value,

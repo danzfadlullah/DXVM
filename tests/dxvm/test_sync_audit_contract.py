@@ -55,6 +55,14 @@ for name, body in (("dxvm_timeline_wait", timeline_wait),
     assert "dxvm_sync_classify_wait" in body, f"{name} does not use classifier"
     assert "/ 1000ull" not in body, f"{name} still divides timeout by 1000"
 
+# The classified nanosecond timeout must reach the downstream Vulkan wait
+# unchanged. This cannot host-mock the dispatch table without a test seam, so
+# pin the call shape instead.
+assert "&info, timeout)" in timeline_wait, \
+    "timeline wait does not pass the classified timeout downstream"
+assert ", timeout)" in fence_wait, \
+    "fence wait does not pass the classified timeout downstream"
+
 # Binary fence sync has wait_value 0; comparing the fetched value against
 # wait_value would report an unsignaled fence as signaled.
 assert "value != 0" in fence_wait, \
@@ -69,9 +77,13 @@ fence_type = struct_body(semaphore_c, "dxvm_fence_type")
 binary_type = struct_body(semaphore_c, "dxvm_binary_type")
 
 assert "VK_SYNC_FEATURE_WAIT_ANY" not in timeline_type
-assert "VK_SYNC_FEATURE_WAIT_PENDING" in timeline_type
+assert "VK_SYNC_FEATURE_WAIT_PENDING" not in timeline_type, \
+    "timeline advertises WAIT_PENDING without a pending-submitted implementation"
 assert "VK_SYNC_FEATURE_WAIT_ANY" not in fence_type
-assert "VK_SYNC_FEATURE_WAIT_PENDING" in fence_type
+assert "VK_SYNC_FEATURE_WAIT_PENDING" not in fence_type, \
+    "fence advertises WAIT_PENDING without a pending-submitted implementation"
+assert "VK_SYNC_FEATURE_WAIT_BEFORE_SIGNAL" in timeline_type, \
+    "timeline must keep WAIT_BEFORE_SIGNAL for vk_sync_type_validate"
 
 assert "VK_SYNC_FEATURE_BINARY" in binary_type
 assert "VK_SYNC_FEATURE_GPU_WAIT" in binary_type
