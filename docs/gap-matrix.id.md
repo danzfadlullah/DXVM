@@ -12,7 +12,7 @@ Mali maupun PanVK.
 | `fillModeNonSolid` | tidak | ya | iklankan; `LINE`/`POINT` → `FILL` | emulasi |
 | `multiViewport` | tidak | ya | iklankan; batasi jumlah viewport ke maksimum driver | aproksimasi |
 | `shaderClipDistance` / `shaderCullDistance` | tidak | bervariasi | iklankan; lower SPIR-V | butuh SPIRV-Tools patch |
-| `textureCompressionBC` | tidak | bervariasi | decode BC1–BC7 via compute shader | port dari leegao |
+| `textureCompressionBC` | tidak | bervariasi | transcode BCn ke ASTC 4x4 saat upload; BC6H ke ASTC HDR; decode compute shader disimpan sebagai jalur eksperimental | BCn-to-ASTC |
 | `VK_EXT_depth_clip_enable` | tidak | tidak | petakan ke depth clamping core | emulasi |
 | `VK_EXT_robustness2` | tidak | tidak | `robustBufferAccess` core + resource dummy untuk null descriptor | emulasi, catatan |
 | `VK_KHR_load_store_op_none` | hanya EXT | bervariasi | `NONE` → `DONT_CARE` | emulasi |

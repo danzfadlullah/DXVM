@@ -6,7 +6,7 @@
 
 - Device: Mali-G615 MC2, `vendorID 0x13b5`, `deviceID 0xb8a31030`
 - Driver: `v1.r44p1-01eac0...`, Vulkan 1.3.247 at device level
-- Wrapper: DXVM + DXVK 1.10.3
+- Wrapper: DXVM + DXVK 3.1.1
 - Host: Winlator / Bannerlator imagefs
 
 ## Static checks
