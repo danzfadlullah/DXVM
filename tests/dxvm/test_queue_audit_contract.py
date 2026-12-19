@@ -82,4 +82,11 @@ assert "FindComputeQueueFamilies" not in device_c
 assert "static int compute_index" not in device_c
 assert "VkQueueFamilyProperties queueFamilies[32]" not in device_c
 
+# A discovered graphics/compute family that was not created must not leave a
+# NULL graphics_queue that the legacy BCn compute path can dereference.
+assert "device->graphics_queue_idx = (uint32_t) -1" in device_c, \
+    "missing graphics queue does not invalidate graphics_queue_idx"
+assert "_device->graphics_queue != NULL" in device_c, \
+    "legacy BCn compute path does not guard against a missing graphics queue"
+
 print("PASS: DXVM queue audit contract holds")

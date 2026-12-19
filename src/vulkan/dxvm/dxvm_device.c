@@ -518,6 +518,7 @@ DXVM_CreateDevice(VkPhysicalDevice physicalDevice,
       if (!device->graphics_queue) {
          WLOGE("Graphics & compute queue family %d was not created",
                graphics_queue_idx);
+         device->graphics_queue_idx = (uint32_t) -1;
       } else {
          device->graphics_queue_idx = graphics_queue_idx;
          VkCommandPoolCreateInfo commandPoolInfo = {
@@ -3015,7 +3016,8 @@ if (dxvm_bcn_path() != DXVM_BCN_PATH_PURE) {
    bool validate_bcn = (get_validate_bcn_masks() & (1 << (wimg->original_format - 131))) != 0;
    bool dump_artifacts = ((get_dump_bcn_masks() & (1 << (wimg->original_format - 131))) != 0) || validate_bcn;
    bool use_cpu_bcn = (get_host_decoding_bcn_masks() & (1 << (wimg->original_format - 131))) != 0;
-   bool use_compute_shader = use_compute_shader_mode() && !use_cpu_bcn;
+   bool use_compute_shader = use_compute_shader_mode() && !use_cpu_bcn &&
+                             _device->graphics_queue != NULL;
    bool use_image_view = use_image_view_mode() && !use_cpu_bcn && get_validate_bcn_masks() == 0 && get_dump_bcn_masks() == 0;
    bool check_for_striping = CHECK_FLAG("CHECK_FOR_STRIPING");
    // Check if the queues are the same

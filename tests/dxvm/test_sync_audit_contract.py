@@ -55,6 +55,15 @@ for name, body in (("dxvm_timeline_wait", timeline_wait),
     assert "dxvm_sync_classify_wait" in body, f"{name} does not use classifier"
     assert "/ 1000ull" not in body, f"{name} still divides timeout by 1000"
 
+# Binary fence sync has wait_value 0; comparing the fetched value against
+# wait_value would report an unsignaled fence as signaled.
+assert "value != 0" in fence_wait, \
+    "fence probe does not test the binary fence value"
+assert "value >= wait_value" not in fence_wait, \
+    "fence probe compares against wait_value, wrong for binary sync"
+assert "value >= wait_value" in timeline_wait, \
+    "timeline probe should compare against wait_value"
+
 timeline_type = struct_body(semaphore_c, "dxvm_timeline_type")
 fence_type = struct_body(semaphore_c, "dxvm_fence_type")
 binary_type = struct_body(semaphore_c, "dxvm_binary_type")

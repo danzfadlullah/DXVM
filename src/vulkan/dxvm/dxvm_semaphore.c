@@ -266,7 +266,7 @@ dxvm_fence_sync_wait(struct vk_device *device, struct vk_sync *sync,
       VkResult result = dxvm_fence_sync_get_value(device, sync, &value);
       if (result != VK_SUCCESS)
          return result;
-      if (value >= wait_value)
+      if (value != 0)
          return VK_SUCCESS;
       return (wait_flags & VK_SYNC_WAIT_PENDING) ? VK_NOT_READY : VK_TIMEOUT;
    }
