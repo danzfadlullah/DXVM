@@ -329,7 +329,8 @@ static _Atomic uint64_t __hitch_inside_since_ns[DXVM_HITCH_SITE_COUNT];
 static _Atomic uint64_t __hitch_prev_present_ns;
 static _Atomic unsigned __hitch_present_count;
 static unsigned __hitch_last_presents_seen;
-static bool __hitch_stall_dumped;
+static unsigned __hitch_stall_dumps;
+#define DXVM_HITCH_MAX_STALL_DUMPS 10u
 
 uint64_t
 dxvm_hitch_now_ns(void)
@@ -487,17 +488,36 @@ dxvm_hitch_dump_threads(void)
 
         snprintf(path, sizeof(path), "/proc/self/task/%s/comm", entry->d_name);
         dxvm_hitch_read_small(path, comm, sizeof(comm));
+        unsigned long long utime = 0, stime = 0;
         snprintf(path, sizeof(path), "/proc/self/task/%s/stat", entry->d_name);
         if (dxvm_hitch_read_small(path, stat_buf, sizeof(stat_buf))) {
             const char *close_paren = strrchr(stat_buf, ')');
             if (close_paren && close_paren[1] == ' ' && close_paren[2])
                 state = close_paren[2];
+            if (close_paren) {
+                /* stat fields after comm: field 3 is state, 14 is utime,
+                 * 15 is stime. Parsing whitespace-separated tokens after the
+                 * last ')' keeps this robust for names containing spaces. */
+                const char *p = close_paren + 2;
+                for (int field = 3; field <= 15 && p; field++) {
+                    char *endp = NULL;
+                    if (field == 14)
+                        utime = strtoull(p, &endp, 10);
+                    else if (field == 15)
+                        stime = strtoull(p, &endp, 10);
+                    else
+                        (void) strtoull(p, &endp, 10);
+                    if (!endp || endp == p)
+                        break;
+                    p = (*endp == ' ') ? endp + 1 : endp;
+                }
+            }
         }
         snprintf(path, sizeof(path), "/proc/self/task/%s/wchan", entry->d_name);
         dxvm_hitch_read_small(path, wchan, sizeof(wchan));
 
-        WLOGM("[HITCH] thread tid=%s comm=%s state=%c wchan=%s",
-              entry->d_name, comm, state, wchan);
+        WLOGM("[HITCH] thread tid=%s comm=%s state=%c wchan=%s cpu_ticks=%llu",
+              entry->d_name, comm, state, wchan, utime + stime);
 
         snprintf(path, sizeof(path), "/proc/self/task/%s/stack", entry->d_name);
         FILE *stack = fopen(path, "r");
@@ -552,9 +572,9 @@ dxvm_hitch_heartbeat(void *arg)
 
         if (presents != __hitch_last_presents_seen) {
             __hitch_last_presents_seen = presents;
-            __hitch_stall_dumped = false;
-        } else if (!__hitch_stall_dumped) {
-            __hitch_stall_dumped = true;
+            __hitch_stall_dumps = 0;
+        } else if (__hitch_stall_dumps < DXVM_HITCH_MAX_STALL_DUMPS) {
+            __hitch_stall_dumps++;
             dxvm_hitch_dump_threads();
         }
     }

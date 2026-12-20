@@ -68,6 +68,13 @@ assert "__hitch_inside[" in log_c, "inside breadcrumb is not per site"
 assert "/proc/self/task" in log_c, "thread snapshot path missing"
 assert "[HITCH] thread" in log_c, "thread snapshot line missing"
 
+# While the stall lasts the heartbeat repeats the snapshot, bounded, and each
+# thread line carries cumulative CPU ticks so a spinning thread keeps growing
+# instead of merely appearing once with state R.
+assert "DXVM_HITCH_MAX_STALL_DUMPS" in log_c, "stall dump cap missing"
+assert "cpu_ticks=" in log_c, "thread CPU ticks missing from snapshot"
+assert "__hitch_stall_dumps" in log_c, "stall dump counter missing"
+
 # With hitch diag on, the name-level command log must be unbuffered so its
 # tail survives a hang.
 assert "setvbuf(__cmd_log_fd" in log_c, "cmd log is not unbuffered under hitch diag"
