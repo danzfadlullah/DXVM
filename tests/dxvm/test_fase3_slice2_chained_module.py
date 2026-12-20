@@ -22,7 +22,7 @@ assert device_c.count("dxvm_materialize_chained_shader_module(") >= 3, (
     "helper must be defined once and called from both graphics and compute paths"
 )
 
-start = device_c.index("DXVM_CreateGraphicsPipelines(")
+start = device_c.index("dxvm_create_graphics_pipelines_impl(")
 end = device_c.index("DXVM_CreateComputePipelines(", start)
 graphics = device_c[start:end]
 compute = device_c[end:end + 4000]

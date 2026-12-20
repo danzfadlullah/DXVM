@@ -12,8 +12,8 @@ from pathlib import Path
 MESA_ROOT = Path(__file__).resolve().parents[2]
 src = (MESA_ROOT / "src/vulkan/dxvm/dxvm_device_memory.c").read_text(errors="replace")
 
-start = src.index("DXVM_AllocateMemory(")
-end = src.index("DXVM_MapMemory2(", start)
+start = src.index("dxvm_allocate_memory_impl(")
+end = src.index("DXVM_AllocateMemory(", start)
 body = src[start:end]
 
 assert "allocate_info = *pAllocateInfo;" in body[:body.index("bool debug") + 400], (
