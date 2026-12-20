@@ -600,10 +600,12 @@ dxvm_trim_staging_graveyard(struct dxvm_device *device)
       return;
    /* Staging copies may be recorded on any queue (graphics, compute,
     * copy); wait for all of them before destroying tracked resources. */
+   uint64_t hitch_start = dxvm_hitch_begin(DXVM_HITCH_SUBMIT);
    for (uint32_t i = 0; i < device->queueCount; i++) {
       if (device->queues[i])
          CHECKV(QueueWaitIdle((VkQueue) device->queues[i]));
    }
+   dxvm_hitch_end(DXVM_HITCH_SUBMIT, hitch_start, "staging_drain");
    dxvm_drain_staging_graveyard(device);
 }
 

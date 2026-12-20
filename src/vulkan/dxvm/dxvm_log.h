@@ -117,6 +117,7 @@ enum dxvm_hitch_site {
    DXVM_HITCH_APP_WAIT,
    DXVM_HITCH_ACQUIRE,
    DXVM_HITCH_PRESENT,
+   DXVM_HITCH_SUBMIT,
 };
 
 uint64_t dxvm_hitch_now_ns(void);

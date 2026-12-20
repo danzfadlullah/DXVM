@@ -1096,8 +1096,9 @@ static void dxvm_bcn_rb_drain(VkQueue queue)
    dxvm_bcn_rb_count = 0;
 }
 
-DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
-                    const VkSubmitInfo* pSubmits, VkFence fence)
+static VkResult
+dxvm_queue_submit_impl(VkQueue _queue, uint32_t submitCount,
+                       const VkSubmitInfo* pSubmits, VkFence fence)
 {
    VK_FROM_HANDLE(dxvm_queue, queue, _queue);
    struct dxvm_device *device = queue->device;
@@ -1186,8 +1187,18 @@ DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
    return result;
 }
 
-DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
-                     const VkSubmitInfo2* pSubmits, VkFence fence)
+DXVM_QueueSubmit(VkQueue _queue, uint32_t submitCount,
+                 const VkSubmitInfo* pSubmits, VkFence fence)
+{
+   uint64_t hitch_start = dxvm_hitch_begin(DXVM_HITCH_SUBMIT);
+   VkResult result = dxvm_queue_submit_impl(_queue, submitCount, pSubmits, fence);
+   dxvm_hitch_end(DXVM_HITCH_SUBMIT, hitch_start, "QueueSubmit");
+   return result;
+}
+
+static VkResult
+dxvm_queue_submit2_impl(VkQueue _queue, uint32_t submitCount,
+                        const VkSubmitInfo2* pSubmits, VkFence fence)
 {
    VK_FROM_HANDLE(dxvm_queue, queue, _queue);
    struct dxvm_device *device = queue->device;
@@ -1277,7 +1288,14 @@ DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
    return result;
 }
 
-
+DXVM_QueueSubmit2(VkQueue _queue, uint32_t submitCount,
+                  const VkSubmitInfo2* pSubmits, VkFence fence)
+{
+   uint64_t hitch_start = dxvm_hitch_begin(DXVM_HITCH_SUBMIT);
+   VkResult result = dxvm_queue_submit2_impl(_queue, submitCount, pSubmits, fence);
+   dxvm_hitch_end(DXVM_HITCH_SUBMIT, hitch_start, "QueueSubmit2");
+   return result;
+}
 
 DXVM_CmdExecuteCommands(VkCommandBuffer commandBuffer,
                            uint32_t commandBufferCount,

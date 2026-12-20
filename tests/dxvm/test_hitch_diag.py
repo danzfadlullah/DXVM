@@ -20,6 +20,8 @@ log_h = source("src/vulkan/dxvm/dxvm_log.h")
 instance_c = source("src/vulkan/dxvm/dxvm_instance.c")
 present_c = source("src/vulkan/dxvm/dxvm_present.c")
 semaphore_c = source("src/vulkan/dxvm/dxvm_semaphore.c")
+device_c = source("src/vulkan/dxvm/dxvm_device.c")
+objects_c = source("src/vulkan/dxvm/dxvm_objects.c")
 
 assert "DXVM_HITCH_DIAG" in log_c, "hitch diag gate missing in log"
 assert "DXVM_HITCH_MS" in log_c, "hitch threshold env missing in log"
@@ -29,6 +31,8 @@ assert "dxvm_hitch_init()" in instance_c, "hitch init not started"
 assert "DXVM_HITCH_APP_WAIT" in log_h, "app_wait category missing"
 assert "DXVM_HITCH_ACQUIRE" in log_h, "acquire category missing"
 assert "DXVM_HITCH_PRESENT" in log_h, "present category missing"
+assert "DXVM_HITCH_SUBMIT" in log_h, "submit category missing"
+assert "submit_ms=%llu" in log_c, "submit category not reported"
 
 assert "[HITCH] alive" in log_c, "heartbeat line missing"
 assert "[HITCH] window" in log_c, "window line missing"
@@ -43,5 +47,13 @@ assert "dxvm_hitch_on_present" in present_c, \
     "present window accounting missing"
 assert semaphore_c.count("DXVM_HITCH_APP_WAIT") >= 2, \
     "fence and semaphore waits are not timed"
+assert device_c.count("dxvm_hitch_begin(DXVM_HITCH_SUBMIT)") >= 2, \
+    "both submit entrypoints are not timed"
+assert "DXVM_HITCH_SUBMIT" in objects_c, \
+    "staging drain wait is not timed"
+
+# With hitch diag on, the name-level command log must be unbuffered so its
+# tail survives a hang.
+assert "setvbuf(__cmd_log_fd" in log_c, "cmd log is not unbuffered under hitch diag"
 
 print("PASS: DXVM hitch diagnostic contract holds")
