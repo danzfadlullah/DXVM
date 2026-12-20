@@ -397,8 +397,9 @@ DXVM_DestroyFence(VkDevice _device, VkFence _fence,
 /* Semaphore commands                                                  */
 /* ------------------------------------------------------------------ */
 
-DXVM_WaitSemaphores(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
-                    uint64_t timeout)
+static VkResult
+dxvm_wait_semaphores_impl(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
+                          uint64_t timeout)
 {
    VK_FROM_HANDLE(dxvm_device, device, _device);
    static unsigned sync_diag_waits;
@@ -449,6 +450,15 @@ DXVM_WaitSemaphores(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
    return result;
 }
 
+DXVM_WaitSemaphores(VkDevice _device, const VkSemaphoreWaitInfo *pWaitInfo,
+                    uint64_t timeout)
+{
+   uint64_t hitch_start = dxvm_hitch_begin(DXVM_HITCH_APP_WAIT);
+   VkResult result = dxvm_wait_semaphores_impl(_device, pWaitInfo, timeout);
+   dxvm_hitch_end(DXVM_HITCH_APP_WAIT, hitch_start, "WaitSemaphores");
+   return result;
+}
+
 DXVM_SignalSemaphore(VkDevice _device, const VkSemaphoreSignalInfo *pSignalInfo)
 {
    VK_FROM_HANDLE(dxvm_device, device, _device);
@@ -477,8 +487,10 @@ DXVM_GetSemaphoreCounterValue(VkDevice _device, VkSemaphore semaphore,
 /* Fence commands                                                      */
 /* ------------------------------------------------------------------ */
 
-DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
-                   const VkFence *pFences, VkBool32 waitAll, uint64_t timeout)
+static VkResult
+dxvm_wait_for_fences_impl(VkDevice _device, uint32_t fenceCount,
+                          const VkFence *pFences, VkBool32 waitAll,
+                          uint64_t timeout)
 {
    VK_FROM_HANDLE(dxvm_device, device, _device);
    static unsigned sync_diag_fences;
@@ -518,6 +530,16 @@ DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
    if (sync_diag)
       WLOG("[SYNC-DIAG] WaitForFences exit result=%d downstreamCount=%u",
            result, count);
+   return result;
+}
+
+DXVM_WaitForFences(VkDevice _device, uint32_t fenceCount,
+                   const VkFence *pFences, VkBool32 waitAll, uint64_t timeout)
+{
+   uint64_t hitch_start = dxvm_hitch_begin(DXVM_HITCH_APP_WAIT);
+   VkResult result = dxvm_wait_for_fences_impl(_device, fenceCount, pFences,
+                                               waitAll, timeout);
+   dxvm_hitch_end(DXVM_HITCH_APP_WAIT, hitch_start, "WaitForFences");
    return result;
 }
 

@@ -112,6 +112,21 @@ struct dxvm_device;
 
 void dxvm_log_device_fault(struct dxvm_device *device, const char* call);
 
+enum dxvm_hitch_site {
+   DXVM_HITCH_NONE = 0,
+   DXVM_HITCH_APP_WAIT,
+   DXVM_HITCH_ACQUIRE,
+   DXVM_HITCH_PRESENT,
+};
+
+uint64_t dxvm_hitch_now_ns(void);
+bool dxvm_hitch_enabled(void);
+void dxvm_hitch_init(void);
+uint64_t dxvm_hitch_begin(enum dxvm_hitch_site site);
+void dxvm_hitch_end(enum dxvm_hitch_site site, uint64_t start_ns,
+                    const char *fn);
+void dxvm_hitch_on_present(uint32_t image_index);
+
 #ifdef __cplusplus
 }
 #endif

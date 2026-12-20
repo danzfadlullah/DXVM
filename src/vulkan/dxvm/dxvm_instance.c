@@ -392,6 +392,8 @@ static VkResult dxvm_vulkan_init()
    if (!vulkan_library_init())
       return VK_ERROR_INCOMPATIBLE_DRIVER;
 
+   dxvm_hitch_init();
+
    result = enumerate_instance_extension_properties(NULL, &prop_count, props);
    if (result != VK_SUCCESS)
       return result;

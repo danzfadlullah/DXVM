@@ -1,4 +1,9 @@
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "dxvm_private.h"
 #include "dxvm_log.h"
@@ -292,4 +297,171 @@ void dxvm_log_device_fault(struct dxvm_device *device, const char* call)
         vk_free(&device->vk.alloc, fault_info.pVendorInfos);
     if (fault_info.pVendorBinaryData)
         vk_free(&device->vk.alloc, fault_info.pVendorBinaryData);
+}
+
+/* Hitch-style wait diagnostics (DXVM_HITCH_DIAG=1): time spent in the
+ * handwritten acquire, present, and app wait entrypoints is accumulated per
+ * category. A one-second heartbeat snapshots the sums and the currently
+ * inside tracked call, so a hang inside one of them stays visible in the log
+ * after the process is killed. */
+static bool __hitch_started;
+static bool __hitch_enabled;
+static uint64_t __hitch_threshold_ns = 100000000ull;
+static _Atomic uint64_t __hitch_app_wait_ns;
+static _Atomic uint64_t __hitch_acquire_ns;
+static _Atomic uint64_t __hitch_present_ns;
+static _Atomic uint64_t __hitch_inside;
+static _Atomic uint64_t __hitch_inside_since_ns;
+static _Atomic uint64_t __hitch_prev_present_ns;
+static _Atomic unsigned __hitch_present_count;
+
+uint64_t
+dxvm_hitch_now_ns(void)
+{
+    struct timespec ts = { 0 };
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t) ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+
+bool
+dxvm_hitch_enabled(void)
+{
+    return __hitch_enabled;
+}
+
+static const char *
+dxvm_hitch_site_name(enum dxvm_hitch_site site)
+{
+    switch (site) {
+    case DXVM_HITCH_APP_WAIT: return "app_wait";
+    case DXVM_HITCH_ACQUIRE: return "acquire";
+    case DXVM_HITCH_PRESENT: return "present";
+    default: return "none";
+    }
+}
+
+static long
+dxvm_hitch_tid(void)
+{
+    return (long) syscall(SYS_gettid);
+}
+
+uint64_t
+dxvm_hitch_begin(enum dxvm_hitch_site site)
+{
+    if (!__hitch_enabled)
+        return 0;
+    uint64_t now = dxvm_hitch_now_ns();
+    uint64_t packed = ((uint64_t) site << 32) | (uint32_t) dxvm_hitch_tid();
+    atomic_store(&__hitch_inside, packed);
+    atomic_store(&__hitch_inside_since_ns, now);
+    return now;
+}
+
+void
+dxvm_hitch_end(enum dxvm_hitch_site site, uint64_t start_ns, const char *fn)
+{
+    if (!__hitch_enabled || start_ns == 0)
+        return;
+    uint64_t now = dxvm_hitch_now_ns();
+    uint64_t dur = now >= start_ns ? now - start_ns : 0;
+
+    switch (site) {
+    case DXVM_HITCH_APP_WAIT:
+        atomic_fetch_add(&__hitch_app_wait_ns, dur);
+        break;
+    case DXVM_HITCH_ACQUIRE:
+        atomic_fetch_add(&__hitch_acquire_ns, dur);
+        break;
+    case DXVM_HITCH_PRESENT:
+        atomic_fetch_add(&__hitch_present_ns, dur);
+        break;
+    default:
+        break;
+    }
+
+    uint64_t packed = atomic_load(&__hitch_inside);
+    if ((uint32_t) packed == (uint32_t) dxvm_hitch_tid())
+        atomic_store(&__hitch_inside, 0);
+
+    if (site != DXVM_HITCH_PRESENT && dur > __hitch_threshold_ns) {
+        WLOGE("[HITCH] long fn=%s ms=%llu tid=%ld",
+              fn ? fn : dxvm_hitch_site_name(site),
+              (unsigned long long) (dur / 1000000ull), dxvm_hitch_tid());
+    }
+}
+
+void
+dxvm_hitch_on_present(uint32_t image_index)
+{
+    if (!__hitch_enabled)
+        return;
+    uint64_t now = dxvm_hitch_now_ns();
+    unsigned count = atomic_fetch_add(&__hitch_present_count, 1) + 1;
+    uint64_t prev = atomic_exchange(&__hitch_prev_present_ns, now);
+    if (prev == 0)
+        return;
+    uint64_t interval = now >= prev ? now - prev : 0;
+    if (interval <= __hitch_threshold_ns)
+        return;
+    uint64_t app_wait = atomic_exchange(&__hitch_app_wait_ns, 0);
+    uint64_t acquire = atomic_exchange(&__hitch_acquire_ns, 0);
+    uint64_t present = atomic_exchange(&__hitch_present_ns, 0);
+    WLOGE("[HITCH] window presents=%u image=%u window_ms=%llu app_wait_ms=%llu acquire_ms=%llu present_ms=%llu",
+          count, image_index,
+          (unsigned long long) (interval / 1000000ull),
+          (unsigned long long) (app_wait / 1000000ull),
+          (unsigned long long) (acquire / 1000000ull),
+          (unsigned long long) (present / 1000000ull));
+}
+
+static void *
+dxvm_hitch_heartbeat(void *arg)
+{
+    (void) arg;
+    for (;;) {
+        sleep(1);
+        uint64_t packed = atomic_load(&__hitch_inside);
+        enum dxvm_hitch_site site = (enum dxvm_hitch_site) (packed >> 32);
+        uint64_t since = atomic_load(&__hitch_inside_since_ns);
+        uint64_t now = dxvm_hitch_now_ns();
+        uint64_t inside_ms = 0;
+        if (site != DXVM_HITCH_NONE && since != 0 && now >= since)
+            inside_ms = (now - since) / 1000000ull;
+        WLOGM("[HITCH] alive presents=%u app_wait_ms=%llu acquire_ms=%llu present_ms=%llu inside=%s tid=%lu inside_ms=%llu",
+              atomic_load(&__hitch_present_count),
+              (unsigned long long) (atomic_load(&__hitch_app_wait_ns) / 1000000ull),
+              (unsigned long long) (atomic_load(&__hitch_acquire_ns) / 1000000ull),
+              (unsigned long long) (atomic_load(&__hitch_present_ns) / 1000000ull),
+              dxvm_hitch_site_name(site), (unsigned long) (uint32_t) packed,
+              (unsigned long long) inside_ms);
+    }
+    return NULL;
+}
+
+void
+dxvm_hitch_init(void)
+{
+    if (__hitch_started)
+        return;
+    __hitch_started = true;
+    if (!CHECK_FLAG("DXVM_HITCH_DIAG"))
+        return;
+    if (should_log() == LOG_LEVEL_NONE)
+        return;
+    __hitch_enabled = true;
+
+    const char *ms = getenv("DXVM_HITCH_MS");
+    if (ms && atoi(ms) > 0)
+        __hitch_threshold_ns = (uint64_t) atoi(ms) * 1000000ull;
+
+    WLOGM("[HITCH] diag start threshold_ms=%llu",
+          (unsigned long long) (__hitch_threshold_ns / 1000000ull));
+
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, dxvm_hitch_heartbeat, NULL) == 0) {
+        pthread_detach(thread);
+    } else {
+        WLOGE("[HITCH] failed to start heartbeat thread");
+    }
 }
