@@ -118,6 +118,9 @@ enum dxvm_hitch_site {
    DXVM_HITCH_ACQUIRE,
    DXVM_HITCH_PRESENT,
    DXVM_HITCH_SUBMIT,
+   DXVM_HITCH_PIPELINE,
+   DXVM_HITCH_MAP,
+   DXVM_HITCH_ALLOC,
 };
 
 uint64_t dxvm_hitch_now_ns(void);

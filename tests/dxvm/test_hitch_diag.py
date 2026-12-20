@@ -22,6 +22,7 @@ present_c = source("src/vulkan/dxvm/dxvm_present.c")
 semaphore_c = source("src/vulkan/dxvm/dxvm_semaphore.c")
 device_c = source("src/vulkan/dxvm/dxvm_device.c")
 objects_c = source("src/vulkan/dxvm/dxvm_objects.c")
+memory_c = source("src/vulkan/dxvm/dxvm_device_memory.c")
 
 assert "DXVM_HITCH_DIAG" in log_c, "hitch diag gate missing in log"
 assert "DXVM_HITCH_MS" in log_c, "hitch threshold env missing in log"
@@ -33,6 +34,9 @@ assert "DXVM_HITCH_ACQUIRE" in log_h, "acquire category missing"
 assert "DXVM_HITCH_PRESENT" in log_h, "present category missing"
 assert "DXVM_HITCH_SUBMIT" in log_h, "submit category missing"
 assert "submit_ms=%llu" in log_c, "submit category not reported"
+assert "DXVM_HITCH_PIPELINE" in log_h, "pipeline category missing"
+assert "DXVM_HITCH_MAP" in log_h, "map category missing"
+assert "DXVM_HITCH_ALLOC" in log_h, "alloc category missing"
 
 assert "[HITCH] alive" in log_c, "heartbeat line missing"
 assert "[HITCH] window" in log_c, "window line missing"
@@ -51,6 +55,18 @@ assert device_c.count("dxvm_hitch_begin(DXVM_HITCH_SUBMIT)") >= 2, \
     "both submit entrypoints are not timed"
 assert "DXVM_HITCH_SUBMIT" in objects_c, \
     "staging drain wait is not timed"
+assert "dxvm_hitch_begin(DXVM_HITCH_PIPELINE)" in device_c, \
+    "graphics pipeline creation is not timed"
+assert "dxvm_hitch_begin(DXVM_HITCH_MAP)" in memory_c, \
+    "MapMemory2 is not timed"
+assert "dxvm_hitch_begin(DXVM_HITCH_ALLOC)" in memory_c, \
+    "AllocateMemory is not timed"
+
+# Currently-inside tracking is per site, and a stalled heartbeat dumps the
+# process thread snapshot from inside the wrapper.
+assert "__hitch_inside[" in log_c, "inside breadcrumb is not per site"
+assert "/proc/self/task" in log_c, "thread snapshot path missing"
+assert "[HITCH] thread" in log_c, "thread snapshot line missing"
 
 # With hitch diag on, the name-level command log must be unbuffered so its
 # tail survives a hang.

@@ -4506,7 +4506,8 @@ DXVM_DestroyPipeline(VkDevice device,
    wdev->dispatch_table.DestroyPipeline(wdev->dispatch_handle, pipeline, pAllocator);
 }
 
-DXVM_CreateGraphicsPipelines(
+static VkResult
+dxvm_create_graphics_pipelines_impl(
     VkDevice device,
     VkPipelineCache pipelineCache,
     uint32_t createInfoCount,
@@ -4662,6 +4663,22 @@ DXVM_CreateGraphicsPipelines(
       CHECKV(DestroyShaderModule(device, chained_modules[i], NULL));
 
    free_temp_objects(&temp);
+   return result;
+}
+
+DXVM_CreateGraphicsPipelines(
+    VkDevice device,
+    VkPipelineCache pipelineCache,
+    uint32_t createInfoCount,
+    const VkGraphicsPipelineCreateInfo* pCreateInfos,
+    const VkAllocationCallbacks* pAllocator,
+    VkPipeline* pPipelines)
+{
+   uint64_t hitch_start = dxvm_hitch_begin(DXVM_HITCH_PIPELINE);
+   VkResult result = dxvm_create_graphics_pipelines_impl(
+      device, pipelineCache, createInfoCount, pCreateInfos, pAllocator,
+      pPipelines);
+   dxvm_hitch_end(DXVM_HITCH_PIPELINE, hitch_start, "CreateGraphicsPipelines");
    return result;
 }
 

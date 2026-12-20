@@ -343,10 +343,11 @@ dxvm_device_memory_from_handle(struct dxvm_device *device,
 _Atomic static uint64_t allocations;
 
 // TODO: track all memory associated with host visible data
-DXVM_AllocateMemory(VkDevice _device,
-                       const VkMemoryAllocateInfo* pAllocateInfo,
-                       const VkAllocationCallbacks* pAllocator,
-                       VkDeviceMemory* pMemory) {
+static VkResult
+dxvm_allocate_memory_impl(VkDevice _device,
+                          const VkMemoryAllocateInfo* pAllocateInfo,
+                          const VkAllocationCallbacks* pAllocator,
+                          VkDeviceMemory* pMemory) {
     VK_FROM_HANDLE(dxvm_device, device, _device);
     struct dxvm_device_memory *mem;
     VkMemoryAllocateInfo allocate_info = *pAllocateInfo;
@@ -494,6 +495,18 @@ tracking:
     return result;
 }
 
+DXVM_AllocateMemory(VkDevice _device,
+                       const VkMemoryAllocateInfo* pAllocateInfo,
+                       const VkAllocationCallbacks* pAllocator,
+                       VkDeviceMemory* pMemory)
+{
+   uint64_t hitch_start = dxvm_hitch_begin(DXVM_HITCH_ALLOC);
+   VkResult result = dxvm_allocate_memory_impl(_device, pAllocateInfo,
+                                               pAllocator, pMemory);
+   dxvm_hitch_end(DXVM_HITCH_ALLOC, hitch_start, "AllocateMemory");
+   return result;
+}
+
 DXVM_FreeMemory(VkDevice _device, VkDeviceMemory _memory,
                    const VkAllocationCallbacks* pAllocator)
 {
@@ -510,7 +523,8 @@ DXVM_FreeMemory(VkDevice _device, VkDeviceMemory _memory,
     CHECKV(FreeMemory((VkDevice) device, _memory, pAllocator));
 }
 
-DXVM_MapMemory2(VkDevice _device,
+static VkResult
+dxvm_map_memory2_impl(VkDevice _device,
                       const VkMemoryMapInfoKHR* pMemoryMapInfo,
                       void** ppData)
 {
@@ -624,6 +638,16 @@ DXVM_MapMemory2(VkDevice _device,
    if (debug) WLOGD("mem %p successfully mapped to %p", pMemoryMapInfo->memory, *ppData);
 
    return VK_SUCCESS;
+}
+
+DXVM_MapMemory2(VkDevice _device,
+                const VkMemoryMapInfoKHR* pMemoryMapInfo,
+                void** ppData)
+{
+   uint64_t hitch_start = dxvm_hitch_begin(DXVM_HITCH_MAP);
+   VkResult result = dxvm_map_memory2_impl(_device, pMemoryMapInfo, ppData);
+   dxvm_hitch_end(DXVM_HITCH_MAP, hitch_start, "MapMemory2");
+   return result;
 }
 
 DXVM_UnmapMemory(VkDevice _device, VkDeviceMemory _memory) {

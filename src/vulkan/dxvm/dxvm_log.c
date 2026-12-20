@@ -1,6 +1,9 @@
+#include <ctype.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -317,10 +320,16 @@ static _Atomic uint64_t __hitch_app_wait_ns;
 static _Atomic uint64_t __hitch_acquire_ns;
 static _Atomic uint64_t __hitch_present_ns;
 static _Atomic uint64_t __hitch_submit_ns;
-static _Atomic uint64_t __hitch_inside;
-static _Atomic uint64_t __hitch_inside_since_ns;
+static _Atomic uint64_t __hitch_pipeline_ns;
+static _Atomic uint64_t __hitch_map_ns;
+static _Atomic uint64_t __hitch_alloc_ns;
+#define DXVM_HITCH_SITE_COUNT 8
+static _Atomic uint64_t __hitch_inside[DXVM_HITCH_SITE_COUNT];
+static _Atomic uint64_t __hitch_inside_since_ns[DXVM_HITCH_SITE_COUNT];
 static _Atomic uint64_t __hitch_prev_present_ns;
 static _Atomic unsigned __hitch_present_count;
+static unsigned __hitch_last_presents_seen;
+static bool __hitch_stall_dumped;
 
 uint64_t
 dxvm_hitch_now_ns(void)
@@ -344,6 +353,9 @@ dxvm_hitch_site_name(enum dxvm_hitch_site site)
     case DXVM_HITCH_ACQUIRE: return "acquire";
     case DXVM_HITCH_PRESENT: return "present";
     case DXVM_HITCH_SUBMIT: return "submit";
+    case DXVM_HITCH_PIPELINE: return "pipeline";
+    case DXVM_HITCH_MAP: return "map";
+    case DXVM_HITCH_ALLOC: return "alloc";
     default: return "none";
     }
 }
@@ -357,12 +369,11 @@ dxvm_hitch_tid(void)
 uint64_t
 dxvm_hitch_begin(enum dxvm_hitch_site site)
 {
-    if (!__hitch_enabled)
+    if (!__hitch_enabled || site <= DXVM_HITCH_NONE || site >= DXVM_HITCH_SITE_COUNT)
         return 0;
     uint64_t now = dxvm_hitch_now_ns();
-    uint64_t packed = ((uint64_t) site << 32) | (uint32_t) dxvm_hitch_tid();
-    atomic_store(&__hitch_inside, packed);
-    atomic_store(&__hitch_inside_since_ns, now);
+    atomic_store(&__hitch_inside[site], (uint64_t) (uint32_t) dxvm_hitch_tid());
+    atomic_store(&__hitch_inside_since_ns[site], now);
     return now;
 }
 
@@ -387,13 +398,22 @@ dxvm_hitch_end(enum dxvm_hitch_site site, uint64_t start_ns, const char *fn)
     case DXVM_HITCH_SUBMIT:
         atomic_fetch_add(&__hitch_submit_ns, dur);
         break;
+    case DXVM_HITCH_PIPELINE:
+        atomic_fetch_add(&__hitch_pipeline_ns, dur);
+        break;
+    case DXVM_HITCH_MAP:
+        atomic_fetch_add(&__hitch_map_ns, dur);
+        break;
+    case DXVM_HITCH_ALLOC:
+        atomic_fetch_add(&__hitch_alloc_ns, dur);
+        break;
     default:
         break;
     }
 
-    uint64_t packed = atomic_load(&__hitch_inside);
-    if ((uint32_t) packed == (uint32_t) dxvm_hitch_tid())
-        atomic_store(&__hitch_inside, 0);
+    if (site > DXVM_HITCH_NONE && site < DXVM_HITCH_SITE_COUNT &&
+        atomic_load(&__hitch_inside[site]) == (uint64_t) (uint32_t) dxvm_hitch_tid())
+        atomic_store(&__hitch_inside[site], 0);
 
     if (site != DXVM_HITCH_PRESENT && dur > __hitch_threshold_ns) {
         WLOGE("[HITCH] long fn=%s ms=%llu tid=%ld",
@@ -419,13 +439,80 @@ dxvm_hitch_on_present(uint32_t image_index)
     uint64_t acquire = atomic_exchange(&__hitch_acquire_ns, 0);
     uint64_t present = atomic_exchange(&__hitch_present_ns, 0);
     uint64_t submit = atomic_exchange(&__hitch_submit_ns, 0);
-    WLOGE("[HITCH] window presents=%u image=%u window_ms=%llu app_wait_ms=%llu acquire_ms=%llu present_ms=%llu submit_ms=%llu",
+    uint64_t pipeline = atomic_exchange(&__hitch_pipeline_ns, 0);
+    uint64_t map = atomic_exchange(&__hitch_map_ns, 0);
+    uint64_t alloc = atomic_exchange(&__hitch_alloc_ns, 0);
+    WLOGE("[HITCH] window presents=%u image=%u window_ms=%llu app_wait_ms=%llu acquire_ms=%llu present_ms=%llu submit_ms=%llu pipeline_ms=%llu map_ms=%llu alloc_ms=%llu",
           count, image_index,
           (unsigned long long) (interval / 1000000ull),
           (unsigned long long) (app_wait / 1000000ull),
           (unsigned long long) (acquire / 1000000ull),
           (unsigned long long) (present / 1000000ull),
-          (unsigned long long) (submit / 1000000ull));
+          (unsigned long long) (submit / 1000000ull),
+          (unsigned long long) (pipeline / 1000000ull),
+          (unsigned long long) (map / 1000000ull),
+          (unsigned long long) (alloc / 1000000ull));
+}
+
+static bool
+dxvm_hitch_read_small(const char *path, char *buf, size_t size)
+{
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return false;
+    size_t n = fread(buf, 1, size - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    size_t len = strlen(buf);
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
+        buf[--len] = '\0';
+    return true;
+}
+
+static void
+dxvm_hitch_dump_threads(void)
+{
+    DIR *dir = opendir("/proc/self/task");
+    if (!dir)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (!isdigit((unsigned char) entry->d_name[0]))
+            continue;
+        char path[256];
+        char comm[128] = "?";
+        char stat_buf[512] = "";
+        char wchan[128] = "?";
+        char state = '?';
+
+        snprintf(path, sizeof(path), "/proc/self/task/%s/comm", entry->d_name);
+        dxvm_hitch_read_small(path, comm, sizeof(comm));
+        snprintf(path, sizeof(path), "/proc/self/task/%s/stat", entry->d_name);
+        if (dxvm_hitch_read_small(path, stat_buf, sizeof(stat_buf))) {
+            const char *close_paren = strrchr(stat_buf, ')');
+            if (close_paren && close_paren[1] == ' ' && close_paren[2])
+                state = close_paren[2];
+        }
+        snprintf(path, sizeof(path), "/proc/self/task/%s/wchan", entry->d_name);
+        dxvm_hitch_read_small(path, wchan, sizeof(wchan));
+
+        WLOGM("[HITCH] thread tid=%s comm=%s state=%c wchan=%s",
+              entry->d_name, comm, state, wchan);
+
+        snprintf(path, sizeof(path), "/proc/self/task/%s/stack", entry->d_name);
+        FILE *stack = fopen(path, "r");
+        if (stack) {
+            char line[256];
+            for (int i = 0; i < 6 && fgets(line, sizeof(line), stack); i++) {
+                size_t len = strlen(line);
+                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
+                    line[--len] = '\0';
+                WLOGM("[HITCH] stack tid=%s %s", entry->d_name, line);
+            }
+            fclose(stack);
+        }
+    }
+    closedir(dir);
 }
 
 static void *
@@ -434,21 +521,42 @@ dxvm_hitch_heartbeat(void *arg)
     (void) arg;
     for (;;) {
         sleep(1);
-        uint64_t packed = atomic_load(&__hitch_inside);
-        enum dxvm_hitch_site site = (enum dxvm_hitch_site) (packed >> 32);
-        uint64_t since = atomic_load(&__hitch_inside_since_ns);
         uint64_t now = dxvm_hitch_now_ns();
-        uint64_t inside_ms = 0;
-        if (site != DXVM_HITCH_NONE && since != 0 && now >= since)
-            inside_ms = (now - since) / 1000000ull;
-        WLOGM("[HITCH] alive presents=%u app_wait_ms=%llu acquire_ms=%llu present_ms=%llu submit_ms=%llu inside=%s tid=%lu inside_ms=%llu",
-              atomic_load(&__hitch_present_count),
+        char inside[512] = "";
+        for (int i = DXVM_HITCH_APP_WAIT; i < DXVM_HITCH_SITE_COUNT; i++) {
+            uint64_t tid = atomic_load(&__hitch_inside[i]);
+            if (!tid)
+                continue;
+            uint64_t since = atomic_load(&__hitch_inside_since_ns[i]);
+            uint64_t inside_ms =
+                (since != 0 && now >= since) ? (now - since) / 1000000ull : 0;
+            char seg[96];
+            snprintf(seg, sizeof(seg), "%s%s:%lu:%llu",
+                     inside[0] ? "," : "",
+                     dxvm_hitch_site_name((enum dxvm_hitch_site) i),
+                     (unsigned long) tid,
+                     (unsigned long long) inside_ms);
+            strncat(inside, seg, sizeof(inside) - strlen(inside) - 1);
+        }
+        unsigned presents = atomic_load(&__hitch_present_count);
+        WLOGM("[HITCH] alive presents=%u app_wait_ms=%llu acquire_ms=%llu present_ms=%llu submit_ms=%llu pipeline_ms=%llu map_ms=%llu alloc_ms=%llu inside=%s",
+              presents,
               (unsigned long long) (atomic_load(&__hitch_app_wait_ns) / 1000000ull),
               (unsigned long long) (atomic_load(&__hitch_acquire_ns) / 1000000ull),
               (unsigned long long) (atomic_load(&__hitch_present_ns) / 1000000ull),
               (unsigned long long) (atomic_load(&__hitch_submit_ns) / 1000000ull),
-              dxvm_hitch_site_name(site), (unsigned long) (uint32_t) packed,
-              (unsigned long long) inside_ms);
+              (unsigned long long) (atomic_load(&__hitch_pipeline_ns) / 1000000ull),
+              (unsigned long long) (atomic_load(&__hitch_map_ns) / 1000000ull),
+              (unsigned long long) (atomic_load(&__hitch_alloc_ns) / 1000000ull),
+              inside[0] ? inside : "none");
+
+        if (presents != __hitch_last_presents_seen) {
+            __hitch_last_presents_seen = presents;
+            __hitch_stall_dumped = false;
+        } else if (!__hitch_stall_dumped) {
+            __hitch_stall_dumped = true;
+            dxvm_hitch_dump_threads();
+        }
     }
     return NULL;
 }
